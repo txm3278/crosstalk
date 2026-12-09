@@ -1,0 +1,262 @@
+// Entry point: connects the network to the screen, handles clicks and forms,
+// runs the countdown and sound cues, and rejoins the game this tab was in
+// after a reload.
+import * as net from './net.js';
+import { state, render, toast, showError, showRejoin, setHash, clockText } from './ui.js';
+import { clean, OPP, TIMEOUT_CLUE } from './rules.js';
+import { session, local, load, KEYS } from './storage.js';
+import { play, soundOn, setSound, unlockAudio } from './sound.js';
+
+const $ = (s) => document.querySelector(s);
+const NO_LIBRARY = 'The connection library didn’t load. Check your internet connection and reload.';
+
+net.init({
+  onUpdate(patch) {
+    const before = state.view;
+    Object.assign(state, patch);
+    if ('view' in patch) {
+      const v = patch.view;
+      // Each device counts down on its own clock from "ms left" in the view.
+      state.deadlineAt = v && v.deadlineIn != null ? Date.now() + v.deadlineIn : null;
+      soundsFor(before, v);
+    }
+    render();
+  },
+  onError: toast,
+  onFail: showError,
+  onRoom: setHash,
+  onLeft() {
+    state.view = null;
+    state.status = '';
+    state.deadlineAt = null;
+    for (const key in state.local) delete state.local[key];
+    setHash('');
+    render();
+    showRejoin();
+  },
+});
+
+// ---------------------------------------------------------------- sound cues
+
+const lastMessageTs = (list) => (list.length ? list[list.length - 1] : null);
+
+/** Plays a cue for whatever changed between two views. */
+function soundsFor(before, after) {
+  if (!before || !after || before.room !== after.room) return;
+  const k = after.myTeam;
+  if (before.phase !== after.phase || before.round !== after.round) {
+    if (after.phase === 'clue' && k && after.teams[k].enc === after.me) play('turn');
+    else if (after.phase === 'guess') play('clues');
+    else if (after.phase === 'reveal') {
+      const mine = k && after.result[k];
+      play(!mine || (mine.decOk && !mine.icpOk) ? 'good' : 'bad');
+    } else if (after.phase === 'over') play(after.winner && k && after.winner !== k ? 'lose' : 'win');
+    return;
+  }
+  const channels = (v) => [v.chat, k ? v.teams[k].chat : []];
+  const fresh = channels(after).some((list, i) => {
+    const m = lastMessageTs(list);
+    const old = lastMessageTs(channels(before)[i]);
+    return m && m.from !== after.me && (!old || m.ts > old.ts);
+  });
+  if (fresh) play('chat');
+  else if (after.phase === 'lobby' && Object.keys(after.players).length > Object.keys(before.players).length) play('join');
+}
+
+// Browsers only start audio after a click or key press.
+document.addEventListener('pointerdown', unlockAudio, { capture: true });
+document.addEventListener('keydown', unlockAudio, { capture: true });
+
+// ---------------------------------------------------------------- round timer
+
+let lastSecond = null;
+
+setInterval(() => {
+  const V = state.view;
+  if (!V || state.deadlineAt == null) return;
+  const left = Math.max(0, state.deadlineAt - Date.now());
+  const secs = Math.ceil(left / 1000);
+  for (const el of document.querySelectorAll('[data-countdown]')) {
+    el.querySelector('b').textContent = clockText(secs);
+    el.classList.toggle('urgent', secs <= 10);
+  }
+  if (secs !== lastSecond) {
+    lastSecond = secs;
+    if (secs > 0 && secs <= 5) play('tick');
+  }
+  if (left === 0) sendTypedCluesIfOutOfTime(V);
+}, 250);
+
+/** When the clock runs out on an encryptor, send whatever they've typed (blanks become dashes). */
+function sendTypedCluesIfOutOfTime(V) {
+  const k = V.myTeam;
+  if (V.phase !== 'clue' || !k || V.teams[k].enc !== V.me || V.teams[k].sent) return;
+  if (state.local.autoSent === V.round) return;
+  state.local.autoSent = V.round;
+  const clues = [0, 1, 2].map((i) => clean(state.local['clue' + i], 40) || TIMEOUT_CLUE);
+  net.send({ type: 'clues', clues });
+}
+
+// ---------------------------------------------------------------- landing
+
+function enteredName() {
+  const name = clean($('#name').value, 20);
+  if (!name) {
+    showError('Type your name first.');
+    $('#name').focus();
+    return null;
+  }
+  showError('');
+  return name;
+}
+
+function createRoom() {
+  const name = enteredName();
+  if (!name) return;
+  if (!net.hasPeerLibrary()) return showError(NO_LIBRARY);
+  net.host({ cid: net.newPlayerId(), name, room: null, host: true }, net.newRoomCode(), false);
+}
+
+function joinRoom() {
+  const name = enteredName();
+  if (!name) return;
+  const code = $('#code').value.toUpperCase().replace(/[^A-Z]/g, '');
+  if (code.length !== 5) {
+    showError('Room codes are five letters.');
+    $('#code').focus();
+    return;
+  }
+  if (!net.hasPeerLibrary()) return showError(NO_LIBRARY);
+  // Same person rejoining the same room on this browser gets their old seat back.
+  const last = load(local, KEYS.last);
+  const sameSeat = last && last.room === code && !last.host && last.cid && last.name === name;
+  net.join({ cid: sameSeat ? last.cid : net.newPlayerId(), name, room: null, host: false }, code);
+}
+
+function rejoin() {
+  const last = load(local, KEYS.last);
+  if (!last || !last.room) return;
+  if (!net.hasPeerLibrary()) return showError(NO_LIBRARY);
+  if (last.host) net.host(last, last.room, true);
+  else net.join(last, last.room);
+}
+
+function copyInvite() {
+  const room = state.view.room;
+  const link = `${location.origin}${location.pathname}#${room}`;
+  try {
+    navigator.clipboard.writeText(link).then(
+      () => toast('Invite link copied. Send it to your friends.'),
+      () => toast(`Room code: ${room}`),
+    );
+  } catch {
+    toast(`Room code: ${room}`);
+  }
+}
+
+function askToLeave() {
+  const L = state.local;
+  if (L.leaveArm && Date.now() - L.leaveArm < 3000) {
+    L.leaveArm = 0;
+    net.leave();
+    return;
+  }
+  L.leaveArm = Date.now();
+  render();
+  setTimeout(() => state.view && render(), 3100); // turn "Sure? Leave" back into "Leave"
+}
+
+// ---------------------------------------------------------------- events
+
+// Buttons that send an action with no extra data.
+const SIMPLE_ACTIONS = ['start', 'shuffle', 'pass', 'takeover', 'lock', 'unlock', 'next', 'reset', 'clearStats'];
+
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-act],[data-pick]');
+  if (!b || b.disabled) return;
+  if (b.dataset.pick) {
+    net.send({ type: 'pick', k: b.dataset.pick, i: +b.dataset.i, v: +b.dataset.v });
+    return;
+  }
+  const a = b.dataset.act;
+  if (SIMPLE_ACTIONS.includes(a)) net.send({ type: a });
+  else if (a === 'create') createRoom();
+  else if (a === 'rejoin') rejoin();
+  else if (a === 'team') net.send({ type: 'team', team: b.dataset.team });
+  else if (a === 'watch') net.send({ type: 'team', team: null });
+  else if (a === 'kick') net.send({ type: 'kick', id: b.dataset.id });
+  else if (a === 'copy') copyInvite();
+  else if (a === 'leave') askToLeave();
+  else if (a === 'sound') {
+    setSound(!soundOn());
+    render();
+  } else if (a === 'tab') {
+    state.local.tab = b.dataset.tab;
+    render();
+    $('#chatin')?.focus();
+  }
+});
+
+document.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const f = e.target;
+  if (f.id === 'enter') joinRoom();
+  else if (f.id === 'clueform') {
+    const clues = [0, 1, 2].map((i) => ($('#clue' + i).value || '').trim());
+    if (clues.some((c) => !c)) return toast('Write all three clues.');
+    net.send({ type: 'clues', clues });
+  } else if (f.id === 'chatform') {
+    const input = $('#chatin');
+    const text = input.value.trim();
+    if (!text) return;
+    const toTeam = state.local.tab !== 'all' && state.view.myTeam;
+    net.send({ type: 'chat', ch: toTeam ? 'team' : 'all', text });
+    state.local.chatin = '';
+    input.value = '';
+  } else if (f.id === 'tbform') {
+    net.send({ type: 'tb', words: [0, 1, 2, 3].map((i) => $('#tb' + i).value) });
+  }
+});
+
+document.addEventListener('input', (e) => {
+  const el = e.target;
+  if (el.matches('[data-keep]')) state.local[el.id] = el.value; // survives re-renders
+  if (el.id === 'code') {
+    const caret = el.selectionStart;
+    el.value = el.value.toUpperCase();
+    try {
+      el.setSelectionRange(caret, caret);
+    } catch {
+      // ignore
+    }
+  }
+});
+
+document.addEventListener('change', (e) => {
+  const el = e.target;
+  if (el.id === 'rounds') net.send({ type: 'rounds', n: +el.value });
+  else if (el.id === 'timer') net.send({ type: 'settings', timer: +el.value });
+  else if (el.id === 'customWords') net.send({ type: 'settings', custom: el.value });
+  else if (el.dataset.pack) {
+    const packs = [...document.querySelectorAll('[data-pack]')].filter((x) => x.checked).map((x) => x.dataset.pack);
+    net.send({ type: 'settings', packs });
+  }
+});
+
+// ---------------------------------------------------------------- start up
+
+const savedName = load(local, KEYS.name);
+if (savedName) $('#name').value = savedName;
+const hashCode = location.hash.slice(1).toUpperCase().replace(/[^A-Z]/g, '');
+if (hashCode.length === 5) $('#code').value = hashCode;
+if (!net.hasPeerLibrary()) showError(NO_LIBRARY);
+
+const me = load(session, KEYS.me); // this tab was in a game before a reload
+if (me && me.room && me.cid && net.hasPeerLibrary()) {
+  if (me.host) net.host(me, me.room, true);
+  else net.join(me, me.room);
+} else {
+  showRejoin();
+  render();
+  if (hashCode.length === 5 && !savedName) $('#name').focus();
+}
