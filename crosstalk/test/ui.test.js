@@ -45,6 +45,17 @@ describe('Crosstalk screens', () => {
     look();
   });
 
+  test('the waiting room has the invite box, with its QR code on request', () => {
+    const S = newGame('ABCDE', 'h');
+    addPlayer(S, 'h', 'Host');
+    let html = draw(S, 'h');
+    assert.match(html, /data-act="copy">Copy invite link/);
+    assert.match(html, /data-act="qr" aria-expanded="false"/);
+    state.local.qr = true;
+    html = draw(S, 'h');
+    assert.match(html, /<svg class="qr" [^>]*aria-label="QR code for the invite link to room ABCDE"/);
+  });
+
   test('a custom word shown in a clue warning can’t put markup on the page', () => {
     const S = newGame('ABCDE', 'h');
     for (const [id, name] of [['h', 'Host'], ['p2', 'Pat'], ['p3', 'Sam'], ['p4', 'Alex']]) addPlayer(S, id, name);

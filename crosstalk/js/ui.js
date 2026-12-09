@@ -6,9 +6,9 @@
 // passed through esc() before it goes into HTML.
 import { TEAMS, OPP, TEAM_NAMES as TN, WIN_TOKENS, INTERCEPT_FROM, ROUND_CHOICES, TIMER_CHOICES, NOTE_MAX, clueProblem } from './rules.js';
 import { PACKS } from './words.js';
-import { local, load, KEYS } from './storage.js';
-import { soundOn } from './sound.js';
-import { rememberFocus, restoreFocus, announce, holdWhileBusy, coerceView } from '../../common/dom.js';
+import { soundOn } from '../../common/sound.js';
+import { rememberFocus, restoreFocus, announce, holdWhileBusy, coerceView, esc } from '../../common/dom.js';
+import { armed, inviteBox } from '../../common/page.js';
 /** @import { View, Local, PageState } from './types.d.ts' */
 
 /** @type {PageState} */
@@ -21,8 +21,6 @@ export const state = {
 };
 
 const $ = (s) => document.querySelector(s);
-const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
-export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ESCAPES[c]);
 
 // What the fields of a view may hold, so a doctored view can't put markup on the page (see coerceView).
 export const VIEW_SHAPE = {
@@ -48,7 +46,6 @@ const SIGNAL = '<span class="sig" aria-hidden="true"><i></i><i></i><i></i><i></i
 const codeText = (code) => esc(code.map((d) => d || '?').join('·'));
 const timerLabel = (s) => (s ? `${s} seconds` : 'Off');
 const roundLabel = (/** @type {View} */ V) => `Round ${esc(V.round)}${V.maxRounds ? ` of ${esc(V.maxRounds)}` : ''}`;
-const armed = (arm, key) => !!arm && arm.key === key && Date.now() - arm.at < 3000;
 
 /** A team's past clues grouped by number: [[{ r, clue }], …] for words 1 to 4. */
 function cluesByNumber(history) {
@@ -207,7 +204,7 @@ function lobby(/** @type {View} */ V, /** @type {Local} */ L) {
       <div style="flex:1 1 280px"><h2>Waiting room</h2>
         <p class="mute">Friends open this page, enter their name and the room code, then pick a team. You need at least two players per team. Anyone else can watch.</p>
         ${isHost(V) ? '<p class="mute">Keep this tab open: your browser is running the game for everyone. If you need to go, click Leave and the game moves to another player’s browser.</p>' : ''}</div>
-      <div class="codebox"><span>Room code</span><b>${esc(V.room)}</b><button class="btn sm" data-act="copy">Copy invite link</button></div>
+      ${inviteBox(V.room, state.local.qr)}
     </div>
     <div class="tcols">${column('A')}${column('B')}</div>${watchRow}
     ${settingsPanel(V, L)}
@@ -561,42 +558,4 @@ export function render() {
   announce($('#game .panel h2')?.textContent);
   const newLog = $('#chatlog');
   if (newLog && chatAtBottom) newLog.scrollTop = newLog.scrollHeight;
-}
-
-// ---------------------------------------------------------------- landing helpers
-
-let toastTimer = null;
-export function toast(msg) {
-  const t = $('#toast');
-  t.textContent = msg;
-  t.hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    t.hidden = true;
-  }, 3800);
-}
-
-export function showError(msg) {
-  const e = $('#err');
-  e.textContent = msg || '';
-  e.hidden = !msg;
-}
-
-/** Puts the room code in the address bar (#CODE), so the URL doubles as an invite link. */
-export function setHash(code) {
-  try {
-    if (code) history.replaceState(null, '', '#' + code);
-    else history.replaceState(null, '', location.pathname + location.search);
-  } catch {
-    // ignore
-  }
-}
-
-export function showRejoin() {
-  const last = load(local, KEYS.last);
-  const b = $('#rejoin');
-  if (last && last.room && last.cid) {
-    b.textContent = `Rejoin room ${last.room} as ${last.name}`;
-    b.hidden = false;
-  } else b.hidden = true;
 }

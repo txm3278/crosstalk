@@ -37,7 +37,33 @@ beforeEach(() => {
   for (const key of Object.keys(state.local)) delete state.local[key];
 });
 
+/** Draws with a share sheet on the device, as on most phones. */
+function withShareSheet(draw_) {
+  const had = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { value: { share() {} }, configurable: true });
+  try {
+    return draw_();
+  } finally {
+    if (had) Object.defineProperty(globalThis, 'navigator', had);
+    else delete globalThis.navigator;
+  }
+}
+
 describe('Outrank screens', () => {
+  test('the waiting room’s invite: copy, a QR code on request, and Share where the device has a share sheet', () => {
+    const S = lobby();
+    let html = draw(S, 'h');
+    assert.match(html, /data-act="copy">Copy invite link/);
+    assert.match(html, /data-act="qr" aria-expanded="false">QR code/);
+    assert.ok(!html.includes('<svg class="qr"'));
+    assert.ok(!html.includes('data-act="share"'), 'no Share button without a share sheet');
+    state.local.qr = true;
+    html = draw(S, 'h');
+    assert.match(html, /<svg class="qr" [^>]*aria-label="QR code for the invite link to room ABCDE"/);
+    assert.match(html, /aria-expanded="true">Hide QR code/);
+    assert.match(withShareSheet(() => draw(S, 'b')), /data-act="share">Share/);
+  });
+
   test('in the waiting room, a seat whose player is offline can be taken', () => {
     const S = lobby();
     assert.ok(!draw(S, 'w').includes('data-seat="B"'));

@@ -45,6 +45,10 @@
   .or-art span i{font:700 20px/1 var(--body);font-style:normal}
   .or-art .r{color:#cf1d37;transform:rotate(-8deg)}.or-art .k{color:#1b1526;transform:rotate(6deg) translateY(6px)}
   .go{margin-top:auto;font-weight:700}
+  .back{margin:28px 0 0;padding:16px 18px;border-radius:18px;background:var(--panel);border:1px solid var(--line);max-width:640px}
+  .back h2{font:700 17px/1.3 var(--body);margin:0 0 10px}
+  .back ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px;align-items:flex-start}
+  .back .btn{text-decoration:none;white-space:normal;text-align:left}
   .hubfoot{max-width:1100px;margin:0 auto;padding:0 max(5vw,16px) 40px;color:var(--mute);font-size:14px}
 </style>
 </head>
@@ -52,6 +56,7 @@
 <main class="hub">
   <h1 class="logo">Game <span>Night</span></h1>
   <p class="lede">Small games to play with friends, each on your own screen. Pick one, create a room, and send the link. No accounts, nothing to install.</p>
+  <section class="back" id="back" aria-labelledby="back-h" hidden><h2 id="back-h">Still playing?</h2><ul></ul></section>
   <ul class="games">
     <li class="game">
       <div class="art ct-art" aria-hidden="true"><b>3</b><b>1</b><b>4</b></div>
@@ -70,5 +75,9 @@
   </ul>
 </main>
 <footer class="hubfoot">Players connect to each other directly through the free PeerJS service. Whoever creates a room keeps their tab open: their browser runs the game. Nothing is stored online.</footer>
+<script type="module">
+  import { showRooms } from './common/home.js';
+  showRooms();
+</script>
 </body>
 </html>

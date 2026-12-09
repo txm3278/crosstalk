@@ -73,6 +73,11 @@ select{width:auto}
 .codebox span{font-size:14px;font-weight:600}
 .codebox b{font:400 44px/1 var(--disp);letter-spacing:.12em}
 .codebox .btn{border-color:#1b1526;color:#1b1526;background:transparent}
+.codebox .invite{display:flex;flex-wrap:wrap;gap:6px}
+/* the QR code sits straight (the box is tilted) and dark on white, as scanners like */
+.qrwrap{display:flex;flex-direction:column;align-items:center;gap:6px;margin-top:8px;transform:rotate(-1deg)}
+.qrwrap small{font-size:13px;font-weight:600;max-width:200px;text-align:center}
+.qr{display:block;width:min(200px,60vw);height:auto;border-radius:6px}
 .lobby-top{display:flex;flex-wrap:wrap;justify-content:space-between;gap:16px;align-items:flex-start}
 .banner{border-radius:18px;padding:18px 20px;background:var(--t,var(--ink));color:var(--tink,var(--bg))}
 .banner h2{font:400 clamp(40px,6vw,56px)/1 var(--disp);margin:0 0 6px}

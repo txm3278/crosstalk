@@ -5,10 +5,9 @@
 import {
   SEATS, OTHER, SEAT_NAMES as SN, SIZE, HAND, HOME, legalCells, linked, cellAt, rankOf, suitOf, rankName, cardName, cardLabel, SUIT_SYMBOLS,
 } from './rules.js';
-import { local, load } from '../../common/storage.js';
 import { soundOn } from '../../common/sound.js';
-import { rememberFocus, restoreFocus, announce, holdWhileBusy, coerceView } from '../../common/dom.js';
-import { KEYS } from './keys.js';
+import { rememberFocus, restoreFocus, announce, holdWhileBusy, coerceView, esc } from '../../common/dom.js';
+import { armed as armedFor, inviteBox } from '../../common/page.js';
 
 /** @import { View, PageState } from './types.d.ts' */
 /** @type {PageState} */
@@ -20,20 +19,15 @@ export const state = {
 };
 
 const $ = (s) => document.querySelector(s);
-const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
-export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ESCAPES[c]);
 
 const nameOf = (/** @type {View} */ V, id) => V.players[id]?.name || 'Someone';
 const isHost = (/** @type {View} */ V) => V.host === V.me;
-const armed = (key) => {
-  const arm = state.local.arm;
-  return !!arm && arm.key === key && Date.now() - arm.at < 3000;
-};
+const armed = (key) => armedFor(state.local.arm, key);
 const SIGNAL = '<span class="sig" aria-hidden="true">●</span>';
 
 // What the fields of a view may hold, so a doctored view can't put markup on the page or break it (see coerceView).
 export const VIEW_SHAPE = {
-  numbers: ['depth', 'held', 'deck', 'discards', 'cell', 'round', 'cols', 'games', 'draws', 'won', 'played', 'spaces', 'ts', 'wait'],
+  numbers: ['depth', 'held', 'deck', 'discards', 'cell', 'round', 'cols', 'games', 'draws', 'won', 'played', 'spaces', 'ts', 'n', 'wait'],
   oneOf: { seat: SEATS, mySeat: SEATS, turn: SEATS, winner: [...SEATS, 'draw'], phase: ['lobby', 'opening', 'play', 'over'], kind: ['open', 'play', 'discard'] },
   text: ['room', 'host', 'me', 'name', 'watchers', 'hand', 'mine', 'reason', 'card', 'took', 'from', 'text', 'R', 'B'],
   flags: ['online', 'left', 'underdog'],
@@ -252,7 +246,7 @@ function lobby(/** @type {View} */ V) {
       <div style="flex:1 1 280px"><h2>Waiting room</h2>
         <p class="mute">Your opponent opens this page, enters their name and the room code. The first two people play; anyone else can watch.</p>
         ${isHost(V) ? '<p class="mute">Keep this tab open: your browser is running the game. If you need to go, click Leave and the game moves to another player’s browser.</p>' : ''}</div>
-      <div class="codebox"><span>Room code</span><b>${esc(V.room)}</b><button class="btn sm" data-act="copy">Copy invite link</button></div>
+      ${inviteBox(V.room, state.local.qr)}
     </div>
     <div class="seats">${seat('R')}${seat('B')}</div>
     <div class="watchers"><b>Watching:</b> ${watching || '<span class="mute">nobody</span>'}</div>
@@ -477,41 +471,4 @@ export function render() {
   announce($('#game .panel h2')?.textContent);
   const newLog = $('#chatlog');
   if (newLog && chatAtBottom) newLog.scrollTop = newLog.scrollHeight;
-}
-
-// ---------------------------------------------------------------- landing helpers
-
-let toastTimer = null;
-export function toast(msg) {
-  const t = $('#toast');
-  t.textContent = msg;
-  t.hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    t.hidden = true;
-  }, 3800);
-}
-
-export function showError(msg) {
-  const e = $('#err');
-  e.textContent = msg || '';
-  e.hidden = !msg;
-}
-
-export function setHash(code) {
-  try {
-    if (code) history.replaceState(null, '', '#' + code);
-    else history.replaceState(null, '', location.pathname + location.search);
-  } catch {
-    // ignore
-  }
-}
-
-export function showRejoin() {
-  const last = load(local, KEYS.last);
-  const b = $('#rejoin');
-  if (last && last.room && last.cid) {
-    b.textContent = `Rejoin room ${last.room} as ${last.name}`;
-    b.hidden = false;
-  } else b.hidden = true;
 }
