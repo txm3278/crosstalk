@@ -2,3 +2,5 @@
 import { keysFor } from '../../common/storage.js';
 
 export const KEYS = keysFor('or-');
+// localStorage: whether this browser confirms moves with a second tap (see confirmOn in ui.js)
+export const CONFIRM_KEY = 'or-confirm';

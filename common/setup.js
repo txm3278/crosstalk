@@ -37,6 +37,9 @@ export function startPage(o) {
       o.onView?.(before, state.view);
     }
     render();
+    // While this tab is still trying to get into a room, it can stop (and keep the room for Rejoin).
+    const cancel = document.getElementById('cancel');
+    if (cancel) cancel.hidden = !!state.view || !state.status;
   }
 
   net.init({
@@ -150,6 +153,7 @@ export function startPage(o) {
     const a = b.dataset.act;
     if (a === 'create') createRoom();
     else if (a === 'rejoin') rejoin();
+    else if (a === 'cancel') net.cancel();
     else if (a === 'copy') copyInvite();
     else if (a === 'share') shareInvite();
     else if (a === 'qr') {
@@ -182,8 +186,27 @@ export function startPage(o) {
       } catch {
         // ignore
       }
+      if (invited) joinLabel();
     }
   });
+
+  // Someone who came from an invite link (this page with #CODE) is here to join: Join comes first and is
+  // the main button, named with the room, and Create a room steps back.
+  const joinButton = /** @type {HTMLButtonElement} */ ($('#enter [type=submit]'));
+  let invited = false;
+  function joinLabel() {
+    const code = $('#code').value.toUpperCase().replace(/[^A-Z]/g, '');
+    joinButton.textContent = code.length === 5 ? `Join room ${code}` : 'Join room';
+  }
+  function invite() {
+    invited = true;
+    $('#enter').classList.add('invited');
+    $('#enter [data-act=create]').classList.add('ghost');
+    joinButton.classList.remove('ghost');
+    const or = $('#enter .or');
+    if (or) or.textContent = 'or start a room of your own';
+    joinLabel();
+  }
 
   // Browsers only start audio after a click or key press.
   document.addEventListener('pointerdown', unlockAudio, { capture: true });
@@ -203,7 +226,10 @@ export function startPage(o) {
   const nameBefore = savedName();
   if (nameBefore) $('#name').value = nameBefore;
   const hashCode = location.hash.slice(1).toUpperCase().replace(/[^A-Z]/g, '');
-  if (hashCode.length === 5) $('#code').value = hashCode;
+  if (hashCode.length === 5) {
+    $('#code').value = hashCode;
+    invite();
+  }
   if (!net.hasPeerLibrary()) showError(NO_LIBRARY);
 
   // The home page's Rejoin card links here with ?rejoin#CODE.
@@ -222,7 +248,7 @@ export function startPage(o) {
   else {
     showRejoin(keys);
     render();
-    if (hashCode.length === 5 && !nameBefore) $('#name').focus();
+    if (hashCode.length === 5) (nameBefore ? joinButton : $('#name')).focus();
   }
 
   return { confirmThen };

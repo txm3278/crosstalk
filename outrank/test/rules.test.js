@@ -632,6 +632,12 @@ describe('rematches', () => {
     assert.equal(S.phase, 'opening', 'Cy plays Bo');
   });
 
+  test('games saved before practice games were marked load as ones that count', () => {
+    const S = opened();
+    delete S.practice;
+    assert.equal(normalizeState(S).practice, false);
+  });
+
   test('games saved before these load with the tiebreak on and an empty log', () => {
     const S = opened();
     delete S.settings;
@@ -703,7 +709,7 @@ describe('the turn timer', () => {
     refused(S, 'h', { type: 'settings', timer: 45 });
     const t0 = 1_000_000;
     act(S, 'h', { type: 'start' }, { now: t0 });
-    assert.equal(S.deadline, null, 'no clock for the opening cards');
+    assert.equal(S.deadline, t0 + 30000, 'the opening cards are on the clock too');
     for (const [id, seat] of [['h', 'R'], ['b', 'B']]) act(S, id, { type: 'open', card: S.hands[seat][0] }, { now: t0 });
     while (S.phase === 'opening') for (const [id, seat] of [['h', 'R'], ['b', 'B']]) if (S.phase === 'opening' && !S.opening.picks[seat]) act(S, id, { type: 'open', card: S.hands[seat][0], col: openingCols(S.board, seat, S.opening.round)[0] }, { now: t0 });
     assert.equal(S.phase, 'play');
@@ -722,11 +728,85 @@ describe('the turn timer', () => {
     assert.equal(S.deadline, t0 + 65000);
   });
 
+  test('opening cards are on the clock: whoever hasn’t chosen in time has their middle card placed', () => {
+    const S = lobby();
+    ok(S, 'h', { type: 'settings', timer: 30 });
+    const t0 = 1_000_000;
+    act(S, 'h', { type: 'start' }, { now: t0 });
+    S.hands.R = ['9h', '3h', '12d'];
+    S.hands.B = ['6s', '13c', '8c'];
+    assert.equal(viewFor(S, 'b', t0 + 5000).turnIn, 25000, 'both players see the clock');
+    assert.equal(act(S, 'h', { type: 'open', card: '12d' }, { now: t0 + 10000 }), null);
+    assert.equal(S.turnEnds, t0 + 30000, 'one player choosing doesn’t restart it');
+    assert.equal(expire(S, t0 + 29000), false);
+    assert.equal(expire(S, t0 + 30000), true);
+    assert.equal(S.phase, 'play');
+    assert.equal(S.board[cellAt(HOME.B, 2)].card, '8c', 'Black’s middle card, by rank');
+    assert.equal(S.board[cellAt(HOME.R, 2)].card, '12d', 'Red’s own choice stands');
+    assert.equal(S.turn, 'B');
+    assert.equal(S.turnEnds, t0 + 60000, 'the first turn gets the full time');
+  });
+
+  test('the clock places both cards when neither player chose, and each round of a tie gets the full time', () => {
+    const S = lobby();
+    ok(S, 'h', { type: 'settings', timer: 30 });
+    const t0 = 1_000_000;
+    act(S, 'h', { type: 'start' }, { now: t0 });
+    // middle cards are both 7s: a tie, so another round, with the full time again
+    S.hands.R = ['7h', '2h', '11h'];
+    S.hands.B = ['13s', '7s', '3c'];
+    S.decks.R = S.decks.R.filter((c) => !S.hands.R.includes(c));
+    S.decks.B = S.decks.B.filter((c) => !S.hands.B.includes(c));
+    assert.equal(expire(S, t0 + 30000), true);
+    assert.equal(S.phase, 'opening');
+    assert.equal(S.opening.round, 1);
+    assert.equal(S.board[cellAt(HOME.R, 2)].card, '7h');
+    assert.equal(S.board[cellAt(HOME.B, 2)].card, '7s');
+    assert.equal(S.turnEnds, t0 + 60000);
+    assert.deepEqual([S.hands.R.length, S.hands.B.length], [3, 3]);
+    assert.equal(expire(S, t0 + 60000), true, 'nobody chose again: the clock places both on the first open side');
+    assert.ok(!S.opening || S.opening.round === 2, 'on to play, or to a third round on another tie');
+    assert.ok(S.board[cellAt(HOME.R, 1)], 'Red’s second card went on the first open side');
+  });
+
   test('with no timer there is no clock', () => {
     const S = opened();
     assert.equal(S.turnEnds, null);
     assert.equal(S.deadline, null);
     assert.equal(viewFor(S, 'h').turnIn, null);
+  });
+});
+
+describe('your hand', () => {
+  test('the card you draw takes the place of the one you played or discarded, so the others stay put', () => {
+    const S = opened('5h', '9s');
+    const [a, b, c] = S.hands.R;
+    const next = S.decks.R[S.decks.R.length - 1];
+    ok(S, 'h', { type: 'discard', card: b });
+    assert.deepEqual(S.hands.R, [a, next, c]);
+    const T = opened('5h', '9s');
+    const first = T.hands.R[0];
+    const cell = legalCells(T.board, 'R', rankOf(first))[0];
+    if (cell != null) {
+      const rest = T.hands.R.slice(1);
+      const drawn = T.decks.R[T.decks.R.length - 1];
+      ok(T, 'h', { type: 'play', card: first, cell });
+      assert.deepEqual(T.hands.R, [drawn, ...rest]);
+    }
+  });
+
+  test('after the opening, the card drawn goes where your opening card was', () => {
+    const S = lobby();
+    ok(S, 'h', { type: 'start' });
+    S.hands.R = ['4h', '10h', '8d'];
+    S.hands.B = ['3s', '9c', '6s'];
+    S.decks.R = S.decks.R.filter((c) => !S.hands.R.includes(c));
+    S.decks.B = S.decks.B.filter((c) => !S.hands.B.includes(c));
+    const nextR = S.decks.R[S.decks.R.length - 1];
+    ok(S, 'h', { type: 'open', card: '10h' });
+    ok(S, 'b', { type: 'open', card: '3s' });
+    assert.equal(S.phase, 'play');
+    assert.deepEqual(S.hands.R, ['4h', nextR, '8d']);
   });
 });
 
@@ -815,6 +895,27 @@ describe('the practice bot', () => {
       assert.deepEqual(pick(T), pick(S), level);
     }
     assert.equal(botChoice(viewFor(S, 'w'), () => 0.5), null, 'nothing to do for someone watching');
+  });
+
+  test('a game that started against it stays a practice game, even once someone takes its seat', () => {
+    const S = withBot();
+    addPlayer(S, 'w', 'Cy');
+    ok(S, 'h', { type: 'start' });
+    assert.equal(S.practice, true);
+    ok(S, 'w', { type: 'seat', seat: 'B' });
+    S.decks.R = [];
+    S.decks.B = [];
+    while (S.phase !== 'over') {
+      if (S.phase === 'opening') {
+        for (const [id, seat] of [['h', 'R'], ['w', 'B']]) {
+          if (S.phase === 'opening' && !S.opening.picks[seat] && S.hands[seat].length) act(S, id, { type: 'open', card: S.hands[seat][0], col: openingCols(S.board, seat, S.opening.round)[0] });
+        }
+      } else ok(S, S.turn === 'R' ? 'h' : 'w', { type: 'discard', card: S.hands[S.turn][0] });
+    }
+    assert.equal(S.stats.games, 0);
+    assert.deepEqual(S.stats.players, {});
+    ok(S, 'h', { type: 'start' });
+    assert.equal(S.practice, false, 'the next game, between two people, counts');
   });
 
   test('anyone can take its seat: at once between games, and mid-game with its hand', () => {

@@ -3,7 +3,8 @@
 // longer understands. Players send this in their hello and the host in every
 // state message (see net.js); a mismatch makes the older page update itself.
 //
-// Bump it in any pull request that changes common/net.js or a game's
-// js/rules.js. The pull-request check fails if you forget.
+// Bump it in any pull request that changes common/net.js,
+// common/scoreboard.js or a game's js/rules.js. The pull-request check fails
+// if you forget.
 // Pages from before build numbers send none, which counts as 1.
-export const BUILD = 8;
+export const BUILD = 9;

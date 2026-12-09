@@ -1,7 +1,8 @@
 // Screen pieces every game page shares: toasts, the landing page's error line
 // and Rejoin button, the room code in the address bar, two-click confirms,
-// and the waiting room's invite box (copy, share, QR code). Nothing here
-// touches the network, so each game's ui.js can use it in Node tests.
+// the waiting room's invite box (copy, share, QR code), the waiting signal and
+// the winners' confetti. Nothing here touches the network, so each game's
+// ui.js can use it in Node tests.
 import { esc } from './dom.js';
 import { recentRoom } from './storage.js';
 import { qrSvg } from './qr.js';
@@ -10,15 +11,20 @@ import { qrSvg } from './qr.js';
 const $ = (s) => document.querySelector(s);
 
 let toastTimer = null;
-/** Shows a short message at the bottom of the screen for a few seconds. */
+/** Shows a short message for a few seconds: longer ones stay up longer, so there's time to read them. */
 export function toast(msg) {
   const t = $('#toast');
   t.textContent = msg;
   t.hidden = false;
+  t.classList.remove('out');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
-    t.hidden = true;
-  }, 3800);
+    t.classList.add('out'); // fades out (base.css), then goes
+    toastTimer = setTimeout(() => {
+      t.hidden = true;
+      t.classList.remove('out');
+    }, 200);
+  }, Math.max(3800, String(msg).length * 60));
 }
 
 /** Copies text to the clipboard, then says `done`, or `failed` if the browser won't allow it. */
@@ -65,6 +71,30 @@ export const inviteLink = (room) => `${location.origin}${location.pathname}#${ro
 
 /** Whether this device has a share sheet (most phones, some desktop browsers). */
 export const canShare = () => typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+
+/**
+ * The signal shown while waiting on someone: four pulsing bars. Each rebuild
+ * of the screen makes new bars, so they start a little way into the pulse,
+ * in step with the clock, and carry on smoothly instead of starting over.
+ */
+export const signal = () =>
+  `<span class="sig" aria-hidden="true" style="--sigt:-${Date.now() % 1200}ms"><i></i><i></i><i></i><i></i></span>`;
+
+const CONFETTI_COLORS = ['#ffcf3f', '#ff5a44', '#3b63ff', '#2fbf6b', '#f0364d', '#f6f1ff'];
+/**
+ * A burst of confetti for a winners' banner: put it inside the .banner. It
+ * plays once, while the panel is arriving (base.css), and is the same on
+ * every rebuild so it doesn't jump about.
+ */
+export function confetti() {
+  const bits = Array.from({ length: 22 }, (_, i) => {
+    const x = (i * 37) % 100; // spread across the banner
+    const dx = ((i * 53) % 120) - 60;
+    const dy = 140 + ((i * 29) % 120);
+    return `<i style="--x:${x}%;--dx:${dx}px;--dy:${dy}px;--r:${(i * 97) % 540 - 270}deg;--d:${(i % 6) * 0.04}s;--c:${CONFETTI_COLORS[i % CONFETTI_COLORS.length]}"></i>`;
+  });
+  return `<span class="confetti" aria-hidden="true">${bits.join('')}</span>`;
+}
 
 /** The waiting room's invite box: the room code; Copy, and Share where the device has a share sheet; and a QR code to scan. */
 export function inviteBox(room, showQr) {

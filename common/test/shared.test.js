@@ -87,6 +87,25 @@ describe('recent rooms', () => {
   const ct = keysFor('ct-'), or = keysFor('or-');
   const note = (keys, last) => window.localStorage.setItem(keys.last, JSON.stringify(last));
   beforeEach(() => window.localStorage.clear());
+  /** A stand-in for the page, for the Rejoin card to be built into: elements that keep their children. */
+  function fakeCard() {
+    const made = [];
+    const list = { children: [], append(...xs) { this.children.push(...xs); } };
+    globalThis.document = /** @type {any} */ ({
+      createElement: (tag) => {
+        const el = {
+          tag, children: [], attrs: {},
+          append(...xs) { this.children.push(...xs); },
+          setAttribute(k, v) { this.attrs[k] = v; },
+          remove() { list.children.splice(list.children.indexOf(this), 1); },
+        };
+        made.push(el);
+        return el;
+      },
+    });
+    const box = /** @type {any} */ ({ hidden: true, querySelector: () => list });
+    return { list, box, made };
+  }
 
   test('a room from the last 12 hours is offered; older ones, and ones saved without a time, are not', () => {
     note(ct, { cid: 'c1', name: 'Pat', room: 'ABCDE', host: false, at: now - 11 * HOUR });
@@ -111,16 +130,7 @@ describe('recent rooms', () => {
 
   test('the Rejoin card links back in, and puts names on the page as text', () => {
     note(ct, { cid: 'c1', name: '<img src=x onerror=alert(1)>', room: 'ABCDE', host: false, at: Date.now() });
-    const made = [];
-    globalThis.document = /** @type {any} */ ({
-      createElement: (tag) => {
-        const el = { tag, children: [], append(x) { this.children.push(x); } };
-        made.push(el);
-        return el;
-      },
-    });
-    const list = { children: [], append(x) { this.children.push(x); } };
-    const box = /** @type {any} */ ({ hidden: true, querySelector: () => list });
+    const { list, box, made } = fakeCard();
     showRooms(box);
     delete globalThis.document;
     assert.equal(box.hidden, false);
@@ -128,6 +138,23 @@ describe('recent rooms', () => {
     assert.equal(link.href, 'crosstalk/?rejoin#ABCDE');
     assert.equal(link.textContent, 'Rejoin Crosstalk room ABCDE as <img src=x onerror=alert(1)>');
     assert.ok(made.every((el) => !('innerHTML' in el)), 'nothing is set as HTML');
+  });
+
+  test('Forget stops offering a room, and the card goes once it’s empty', () => {
+    note(ct, { cid: 'c1', name: 'Pat', room: 'ABCDE', host: false, at: Date.now() });
+    note(or, { cid: 'c2', name: 'Sam', room: 'QWERT', host: true, at: Date.now() - HOUR });
+    const { list, box } = fakeCard();
+    showRooms(box);
+    delete globalThis.document;
+    assert.equal(list.children.length, 2);
+    list.children[0].children[1].onclick(); // Crosstalk's row: the newer one
+    assert.equal(recentRoom(ct), null);
+    assert.equal(recentRoom(or)?.room, 'QWERT');
+    assert.equal(list.children.length, 1);
+    assert.equal(box.hidden, false);
+    list.children[0].children[1].onclick();
+    assert.equal(recentRoom(or), null);
+    assert.equal(box.hidden, true);
   });
 
   test('with no recent room the card stays hidden', () => {

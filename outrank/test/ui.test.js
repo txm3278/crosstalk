@@ -3,8 +3,8 @@
 import { test, describe, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { page } from '../../common/testing/dom-stub.js';
-import { newGame, addPlayer, act, viewFor, cellAt, rankName, rankOf, suitOf, expire, SUIT_SYMBOLS, BOT_ID } from '../js/rules.js';
-import { state, render, cleanView, moveText } from '../js/ui.js';
+import { newGame, addPlayer, act, viewFor, cellAt, rankName, rankOf, suitOf, expire, legalCells, SUIT_SYMBOLS, BOT_ID } from '../js/rules.js';
+import { state, render, cleanView, moveText, pageTitle } from '../js/ui.js';
 
 /** Draws the screen as player `id` sees it, through the same cleaning as a view from the network. */
 function draw(S, id, now = Date.now(), doctor = (v) => v) {
@@ -300,5 +300,92 @@ describe('Outrank screens', () => {
     assert.match(html, /The practice bot (played|discarded)/);
     assert.ok(!/Cy (played|discarded)/.test(html));
   });
-});
 
+  test('in the waiting room, guests are told they’re in; the host gets the invite instructions', () => {
+    const S = lobby();
+    const guest = draw(S, 'b');
+    assert.match(guest, /You’re in\. The first two people play; anyone else watches\. Waiting for Host to start\./);
+    assert.ok(!guest.includes('Your opponent opens this page'));
+    assert.match(draw(S, 'h'), /Your opponent opens this page/);
+  });
+
+  test('someone already sitting down switches color, rather than playing a second seat', () => {
+    const S = lobby();
+    assert.equal(act(S, 'b', { type: 'seat', seat: null }), null);
+    assert.match(draw(S, 'h'), /data-act="seat" data-seat="B">Switch to Black/);
+    assert.match(draw(S, 'b'), /data-act="seat" data-seat="B">Play Black/);
+  });
+
+  test('the tab’s title says what’s happening', () => {
+    /** A view as it arrives from the host, cleaned as the page does. */
+    const seen = (S, id) => cleanView(JSON.parse(JSON.stringify(viewFor(S, id))));
+    assert.equal(pageTitle(null), 'Outrank');
+    assert.equal(pageTitle(seen(lobby(), 'b')), 'Waiting room · Outrank');
+    const S = playing();
+    const on = S.turn === 'R' ? 'h' : 'b', off = on === 'h' ? 'b' : 'h';
+    assert.equal(pageTitle(seen(S, on)), 'Your turn · Outrank');
+    assert.equal(pageTitle(seen(S, off)), `${S.players[on].name}’s turn · Outrank`);
+    Object.assign(S, { phase: 'over', turn: null, winner: 'R', reason: 'Red holds 9 spaces to Black’s 7.', final: { R: 'h', B: 'b', names: { R: 'Host', B: 'Bo' } } });
+    assert.equal(pageTitle(seen(S, 'h')), 'You win! · Outrank');
+    assert.equal(pageTitle(seen(S, 'b')), 'Game over · Outrank');
+  });
+
+  test('the result names the winner, tells the loser, and throws confetti only for the winner', () => {
+    const S = playing();
+    Object.assign(S, { phase: 'over', turn: null, winner: 'R', reason: 'Red holds 9 spaces to Black’s 7.', final: { R: 'h', B: 'b', names: { R: 'Host', B: 'Bo' } } });
+    const won = draw(S, 'h');
+    assert.match(won, /<h2>You win!<\/h2>/);
+    assert.match(won, /class="confetti"/);
+    const lost = draw(S, 'b');
+    assert.match(lost, /<h2>Host wins!<\/h2><p class="lost">You lost\.<\/p>/);
+    assert.ok(!lost.includes('class="confetti"'));
+    const watching = draw(S, 'w');
+    assert.match(watching, /<h2>Host wins!<\/h2><p>Red holds/);
+    assert.match(watching, /<b class="n" title="Spaces held" data-n="\d+">\d+<\/b>/, 'the final counts are on the page');
+  });
+
+  test('the opening cards are on the clock: who still has to place one, and what happens if time runs out', () => {
+    const S = lobby();
+    assert.equal(act(S, 'h', { type: 'settings', timer: 30 }), null);
+    const t0 = Date.now();
+    assert.equal(act(S, 'h', { type: 'start' }, { now: t0 }), null);
+    state.turnAt = Date.now() + 20000;
+    assert.match(draw(S, 'h', t0 + 10000), /data-countdown role="timer">Place a card within <b>0:20<\/b>[^]*your middle card is placed for you/);
+    assert.match(draw(S, 'w', t0 + 10000), /Host and Bo must place a card within <b>0:20/);
+    assert.equal(act(S, 'h', { type: 'open', card: S.hands.R[0] }, { now: t0 }), null);
+    assert.match(draw(S, 'h', t0 + 10000), /Bo must place a card within <b>0:20/);
+    state.turnAt = null;
+  });
+
+  test('with confirm moves on, a space tapped once shows the card there until the second tap', () => {
+    const S = playing();
+    const seat = S.turn, on = seat === 'R' ? 'h' : 'b';
+    const card = S.hands[seat].find((c) => legalCells(S.board, seat, rankOf(c)).length);
+    if (!card) return; // nothing to play: covered by other games
+    const cell = legalCells(S.board, seat, rankOf(card))[0];
+    state.local.selected = card;
+    state.local.pending = { card, cell };
+    const html = draw(S, on);
+    assert.match(html, new RegExp(`class="cell[^"]* can pending" data-cell="${cell}"`));
+    assert.match(html, /class="pc [rk] ghost"/);
+    assert.match(html, /Tap the space again to play the/);
+    assert.match(html, /data-act="confirm" aria-pressed="false"[^>]*>Confirm moves: off/);
+    state.local.selected = S.hands[seat].find((c) => c !== card);
+    assert.ok(!draw(S, on).includes(' pending"'), 'another card picked: the waiting move goes');
+    assert.equal(state.local.pending, null);
+  });
+
+  test('each space is framed in its holder’s color, a new card is dealt in, and a discard’s line flashes', () => {
+    const S = playing();
+    const seat = S.turn, on = seat === 'R' ? 'h' : 'b';
+    const first = draw(S, on);
+    assert.match(first, /class="cell homeR own-R/);
+    assert.ok(!first.includes(' dealt'), 'nothing is dealt in on the first view');
+    const kept = [S.hands[seat][0], S.hands[seat][2]];
+    assert.equal(act(S, on, { type: 'discard', card: S.hands[seat][1] }), null);
+    assert.deepEqual([S.hands[seat][0], S.hands[seat][2]], kept, 'the other two cards stay put');
+    const html = draw(S, on);
+    assert.match(html, /class="hcard[^"]* dealt" style="--age:-\d+ms;--i:0" data-card="/);
+    assert.match(html, /class="lastmove mute flash" style="--age:-\d+ms"/);
+  });
+});

@@ -47,6 +47,7 @@ const SOUNDS = {
   bad: () => { tone(330, 0, 0.2, { type: 'sawtooth', volume: 0.05 }); tone(247, 0.18, 0.35, { type: 'sawtooth', volume: 0.05 }); },
   tick: () => tone(1200, 0, 0.05, { type: 'square', volume: 0.04 }), // last seconds on the clock
   chat: () => tone(990, 0, 0.08, { type: 'triangle', volume: 0.06 }),
+  card: () => { tone(220, 0, 0.05, { type: 'triangle', volume: 0.08 }); tone(165, 0.03, 0.08, { type: 'triangle', volume: 0.06 }); }, // a card put down
   join: () => tone(740, 0, 0.1, { type: 'triangle', volume: 0.06 }),
   win: () => [523, 659, 784, 1047].forEach((f, i) => tone(f, i * 0.12, 0.32)),
   lose: () => [392, 330, 262].forEach((f, i) => tone(f, i * 0.18, 0.36, { type: 'triangle' })),

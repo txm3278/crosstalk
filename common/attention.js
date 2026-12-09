@@ -1,9 +1,9 @@
-// Getting a player's attention when the game needs them and their tab is in
-// the background, where a sound may not be heard: the tab's title flashes
-// until they come back to it, and a phone that can vibrates.
+// The tab's title, and getting a player's attention when the game needs them
+// and their tab is in the background, where a sound may not be heard: the
+// title flashes until they come back to it, and a phone that can vibrates.
 
 let timer = null;
-let title = '';
+let title = ''; // the title to show when not flashing: what the game last set, or the page's own
 
 function stop() {
   if (!timer) return;
@@ -12,18 +12,25 @@ function stop() {
   document.title = title;
 }
 
+/** Sets the tab's title to what's happening in the game ("Your turn · Outrank"). A flashing title keeps flashing, and goes back to this. */
+export function setTitle(text) {
+  title = text;
+  if (!timer) document.title = text;
+}
+
 /** Flashes `text` in the tab's title while the tab is hidden. With `buzz`, a phone vibrates too. */
 export function getAttention(text, { buzz = false } = {}) {
-  if (buzz) {
+  // Phones only buzz once the player has touched the page; before that, browsers refuse (and complain).
+  if (buzz && navigator.userActivation?.hasBeenActive !== false) {
     try {
       navigator.vibrate?.([180, 90, 180]);
     } catch {
-      // not allowed until the player has touched the page
+      // not allowed here
     }
   }
   if (!document.hidden) return;
   stop();
-  title = document.title;
+  title = title || document.title;
   let on = true;
   timer = setInterval(() => {
     on = !on;

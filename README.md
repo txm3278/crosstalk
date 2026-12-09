@@ -11,7 +11,7 @@ Small online games to play with friends, each on their own screen. No accounts, 
 
 Players connect directly to each other in the browser (via PeerJS). Whoever creates a room keeps their tab open: their browser runs the game, and it asks before closing while others are playing. If they need to go, **Leave** passes the game to another player's browser, and everyone carries on within a second or two. If the host's tab does close, the game is saved in their browser: the others are told so, and rejoin where they left off when the host opens the room again. Nothing is stored on a server.
 
-Direct connections work on most home and phone networks. Some office and school networks block them, and there's no relay server to fall back on yet (PeerJS's free ones have shut down), so on those networks try a phone hotspot.
+Direct connections work on most home and phone networks. Some office and school networks block them, and there's no relay server to fall back on yet (PeerJS's free ones have shut down), so on those networks try a phone hotspot. The page says so if its first try to reach the host times out, and **Cancel** stops trying while keeping the room to rejoin.
 
 ## Crosstalk
 
@@ -36,10 +36,11 @@ The host sets these in the waiting room before starting. The host's browser reme
 
 - **Watching:** anyone can watch instead of playing, and people who arrive mid-game start out watching. Watchers never see secret words or team chat. Once a game has started, joining a team shows you its words, so watchers ask and the host lets them in. During a game, the host can also let someone watching see everything both teams see (words, codes, clues and picks, but not team chat). Everyone sees a "sees all" badge next to their name, and they stay watching until that game ends.
 - **Tonight's scoreboard:** wins for each team and each player's record, kept across games in the same room until the host clears it. Someone who leaves and comes back under the same name keeps their row.
-- **Sounds:** short cues for your turn, results and chat. Each player can turn them off.
-- **Clue check:** an encryptor can't send one of their own words or another form of it ("foggy" for fog, "b e e" for bee). A clue that contains a word or part of one ("beehive" for bee, "cycle" for bicycle, but also "train" for rain) gets a warning, and the encryptor decides. It works in any alphabet and ignores accents on Latin, Greek and Cyrillic letters.
+- **Sounds:** short cues for your turn, results and chat. Each player can turn them off. When the clues are in, a player whose tab is in the background sees its title flash (and a phone buzzes), and the tab's title always says what's happening.
+- **Clue check:** an encryptor can't send one of their own words or another form of it, even as one word of a longer clue ("foggy" or "fog lamp" for fog, "b e e" for bee). The encryptor sees all four of their words while writing, with the one not in the code dimmed. A clue that contains a word or part of one ("beehive" for bee, "cycle" for bicycle, but also "train" for rain) gets a warning, and the encryptor decides. It works in any alphabet and ignores accents on Latin, Greek and Cyrillic letters.
 - **Dropped connections:** a teammate can take over writing the clues once the encryptor has been gone 20 seconds, and gets a fresh code and the full time. An encryptor whose teammates have all been gone 20 seconds decodes and locks in for the team.
-- **Guessing together:** your team's picks are shared live, and each picked number shows who set it. The team sees who locked in.
+- **Guessing together:** your team's picks are shared live, and each picked number shows who set it. The Lock button says how many numbers are still to pick, and the team sees who locked in.
+- **Chat:** starts on Everyone in the waiting room and after a game, and on your team's chat during one.
 - **Game recap:** at the end, each team's words with every clue given for them, as text to copy into a group chat.
 - **Phones:** on a narrow screen, chat sits right under the game panel, above the boards.
 - **Team notes:** each team keeps shared notes on what the other team's words might be. They show beside the other team's past clues and on the intercept buttons.
@@ -53,11 +54,11 @@ The host sets these in the waiting room before starting. The host's browser reme
 1. Red against Black. Each player gets half a deck: Red has the hearts and diamonds, Black the spades and clubs. Aces are high.
 2. The board is 5×5, and your home row is the edge nearest you.
 3. To start, both players secretly place a card in the middle of their home row. The lower card moves first. On a tie, each player places another card on either side of their first one.
-4. On your turn, play one of your three cards on an empty space or on top of a lower card (yours or theirs), or discard one. Then draw back up to three straight away, so you can plan your next move during the other player's turn. Covered cards stay in the pile, and anyone can click a pile to see them.
+4. On your turn, play one of your three cards on an empty space or on top of a lower card (yours or theirs), or discard one. Then draw back up to three straight away (the new card takes the place of the one you played), so you can plan your next move during the other player's turn. Covered cards stay in the pile, and anyone can click a pile to see them.
 5. Every card must link back to your home row through spaces you hold: up, down, left or right, not diagonally.
 6. When both players run out of cards, whoever holds the most spaces wins. On a tie, whoever has more spaces still linked to their home row wins, then whoever discarded fewer cards. The host can turn this tiebreak off, so a tie stays a draw.
 
-The first two people in the room play; anyone else watches, and can take over a seat if a player has been gone for 30 seconds (or left on purpose). Between games, anyone can sit in for a player who's offline. The host can end a game that can't go on, swap colors between games, and a scoreboard keeps track of the night. A list of the latest moves helps anyone watching or coming back catch up, and after a game either player can ask for a rematch: the next game starts once both have.
+The first two people in the room play; anyone else watches, and can take over a seat if a player has been gone for 30 seconds (or left on purpose). Between games, anyone can sit in for a player who's offline. The host can end a game that can't go on, swap colors between games, and a scoreboard keeps track of the night. A list of the latest moves helps anyone watching or coming back catch up, and after a game either player can ask for a rematch: the next game starts once both have. Each player can turn on **Confirm moves**, so a card is only played on a second tap of the same space. Each space on the board is framed in the color of whoever holds it, and spaces cut off from home are hatched.
 
 #### Options
 
@@ -65,8 +66,8 @@ The host picks these in the waiting room, between games:
 
 - **Rules:** the standard game; "Cut-off spaces don't score", where at the end only spaces still linked to your home row count; or "A 2 beats an ace", where a 2 can be played on an ace (and an ace still beats a 2).
 - **A tie on spaces:** broken as above, or left as a draw.
-- **Turn timer:** off, 30, 60 or 90 seconds a turn. A player who runs out of time discards their lowest card, so a stalled game keeps moving.
-- **Practice bot:** the host can put a bot in an empty seat, at Easy, Medium or Hard, to learn the game or play alone. It plays only from what its own seat can see, like a person: never your hand or the order of either deck. Hard counts the cards it has seen on the board and looks one move ahead. Games against it don't count on the scoreboard, and anyone can take its seat, even mid-game.
+- **Turn timer:** off, 30, 60 or 90 seconds a turn, and the same to choose each opening card. A player who runs out of time discards their lowest card, and one who hasn't chosen an opening card has their middle card placed, so a stalled game keeps moving.
+- **Practice bot:** the host can put a bot in an empty seat, at Easy, Medium or Hard, to learn the game or play alone. It plays only from what its own seat can see, like a person: never your hand or the order of either deck. Hard counts the cards it has seen on the board and looks one move ahead. Games that start against it don't count on the scoreboard, even if someone takes its seat part way through; anyone can take its seat, even mid-game.
 
 ## How it's built
 
@@ -74,13 +75,14 @@ Plain HTML, CSS and JavaScript modules. There is no build step: GitHub Pages ser
 
 | Path | What it does |
 | --- | --- |
-| `index.html` | The Game Night home page, listing the games, with a card to get back into a room this browser was in during the last 12 hours (`common/home.js`) |
+| `index.html` | The Game Night home page, listing the games, with a card to get back into a room this browser was in during the last 12 hours, or forget it (`common/home.js`) |
 | `common/net.js` | Connections, shared by every game: the host's browser runs the game and sends each player their own view. Also hands the game to another player when the host leaves. Each tab has a secret token that only it and the host know; everyone else only ever sees a separate public id, so nobody can connect as someone else |
 | `common/version.js` | The site's build number. Every tab in a room must run the same code, so a page that's out of date reloads itself, or asks the host to reload. Bump it whenever `common/net.js`, `common/scoreboard.js` or a game's `js/rules.js` changes; the pull-request check insists |
 | `common/scoreboard.js` | Keeps one scoreboard row per person: someone who comes back as a new player takes over the row under their name |
 | `common/setup.js` | Starts a game's page and does what every game does the same way: the landing form, rejoining, the invite, leaving, handing the game over, removing a player, and the sound switch |
-| `common/page.js` | Screen pieces every game shares: toasts, the Rejoin button, two-click confirms, and the waiting room's invite box (copy, share, QR code) |
-| `common/dom.js` | Screen helpers: `esc()` for player text, keeps keyboard focus and typing across redraws, tells screen readers what changed and reads out new chat messages, and cleans up views from the host before they're drawn |
+| `common/page.js` | Screen pieces every game shares: toasts, the Rejoin button, two-click confirms, the waiting room's invite box (copy, share, QR code), the pulsing "waiting on someone" signal, and the winners' confetti |
+| `common/dom.js` | Screen helpers: `esc()` for player text, keeps keyboard focus and typing across redraws, lets one-off animations finish across redraws (`fresh()`), tells screen readers what changed and reads out new chat messages, and cleans up views from the host before they're drawn |
+| `common/attention.js` | The tab's title, which says what's happening in the game ("Your turn · Outrank"), and flashes when the game needs someone whose tab is in the background |
 | `common/chat.js` | Finds the chat messages that are new since the last view, for sound cues and screen readers |
 | `common/qr.js`, `common/vendor/qrcodegen.js` | QR codes for invite links, drawn as SVG. The encoding is Project Nayuki's QR Code generator (MIT License), compiled from TypeScript and kept as it came, apart from an export line; its header says which version. ESLint skips `common/vendor/` |
 | `common/storage.js` | Saved state in the browser, with a key prefix per game (`<game>/js/keys.js`) |

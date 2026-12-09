@@ -93,6 +93,7 @@ const TOKEN = /^[A-Za-z0-9]{8,40}$/; // a player's secret token
 const UPDATED_KEY = 'gn-updated-at'; // sessionStorage: when this tab last reloaded to update, so it can't loop
 const HOST_BEHIND = 'The host’s page is out of date. Ask them to reload it; you’ll join as soon as they have.';
 const HOST_GONE = 'The host’s page seems to be closed. The game is saved in their browser: when they open the room again, you’ll pick up where you left off. This page keeps trying.';
+const BLOCKED_HINT = 'Some office and school networks block direct connections; a phone hotspot usually works.';
 const HOST_TIP = 'You’re hosting: this tab runs the game, so keep it open. To go, use Leave and the game moves to another player.';
 
 /** @type {Handlers} */
@@ -287,7 +288,7 @@ export function host(player, room, resume, given = null) {
     });
     p.on('disconnected', () => {
       if (g === gen && p === peer && !p.destroyed) {
-        status('Lost the signal server. Reconnecting…');
+        status('Lost the connection service. Reconnecting…');
         setTimeout(() => g === gen && reconnectPeer(), 2000);
       }
     });
@@ -309,7 +310,7 @@ export function host(player, room, resume, given = null) {
           setTimeout(open, 200);
         } else status('This room is open in another tab or browser. Leave and rejoin it there, or create a new room.');
       } else if (SIGNAL_ERRORS.includes(e.type)) {
-        status('Can’t reach the signal server. Retrying…');
+        status('Can’t reach the connection service. Retrying…');
         // PeerJS gives up on a peer that couldn't sign in (it reports the error, then destroys it): start a new one
         setTimeout(() => g === gen && p === peer && p.destroyed && open(), 4000);
       } else console.warn('peer error', e.type, e);
@@ -631,7 +632,7 @@ export function join(player, room, waitForHost = false) {
       } else if (SIGNAL_ERRORS.includes(e.type)) {
         if (!joined && ++joinTries > 3) fail('Can’t reach the connection service. Check your internet and try again.');
         else {
-          status('Can’t reach the signal server. Retrying…');
+          status('Can’t reach the connection service. Retrying…');
           retry(4000); // starts a new peer if PeerJS gave up on this one (see connectToHost)
         }
       } else console.warn('peer error', e.type, e);
@@ -665,9 +666,10 @@ function connectToHost() {
     // a later try took over (this one found no host, say), or got through: it has its own timeout
     if (mine !== attempt || (hostConn && hostConn.open)) return;
     if (!joined && ++joinTries > 2) {
-      fail('Couldn’t connect to the host. One of your networks may block direct connections; try another network or a phone hotspot.');
+      fail(`Couldn’t connect to the host. ${BLOCKED_HINT}`);
     } else {
-      status(joined ? missingText('Still trying to reach the host…') : 'Still trying to reach the host…');
+      // a first try that timed out often means a network that blocks direct connections: say what helps, early
+      status(joined ? missingText('Still trying to reach the host…') : `Still trying to reach the host… ${BLOCKED_HINT}`);
       retry(1000);
     }
   }, JOIN_TIMEOUT);
@@ -854,6 +856,18 @@ export function send(a, { quiet = false } = {}) {
       ui.onError('Couldn’t send that. Reconnecting…');
     }
   } else if (!quiet) ui.onError('Reconnecting to the host…');
+}
+
+/**
+ * Stops trying to get into a room (still connecting, or reclaiming a room
+ * code), without forgetting it: the landing page offers it again to rejoin.
+ */
+export function cancel() {
+  if (!me) return;
+  teardown();
+  me = null;
+  remove(session, KEYS.me);
+  ui.onLeft();
 }
 
 /** Leaves the room and forgets it. */

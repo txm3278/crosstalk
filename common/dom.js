@@ -50,6 +50,30 @@ export function restoreFocus(f, fallback = '') {
   }
 }
 
+/**
+ * Lets a one-off animation run to its end. render() rebuilds the screen on
+ * every update, which would cut an animation short, or start it again.
+ * `fresh` notes when `key` last changed, under `name` in the tab's `memory`
+ * (state.local). For `ms` after a change it returns { age, before, style }:
+ * how long ago the change was, the key before it, and a style attribute
+ * setting --age to minus that. CSS adds --age to the animation's delay, so a
+ * rebuilt element carries on from where the old one had got to. Otherwise it
+ * returns null. The first key it sees counts as a change only with `first`
+ * (a screen arriving, but not a move made before you came in).
+ * @param {any} memory @param {string} name @param {string} key
+ * @returns {{ age: number, before: string | null, style: string } | null}
+ */
+export function fresh(memory, name, key, { ms = 1000, first = false } = {}) {
+  const now = Date.now();
+  const all = (memory.fresh ??= {});
+  const was = all[name];
+  if (!was) all[name] = { key, before: null, at: first ? now : -Infinity };
+  else if (was.key !== key) all[name] = { key, before: was.key, at: now };
+  const { at, before } = all[name];
+  const age = now - at;
+  return age < ms ? { age, before, style: ` style="--age:-${age}ms"` } : null;
+}
+
 const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 /** Makes text safe to put in HTML. Everything that came from a player goes through this. */
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ESCAPES[c]);
