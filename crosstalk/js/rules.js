@@ -27,6 +27,7 @@ export const TAKEOVER_AFTER = 20000; // ms an encryptor must be gone before a te
 export const NUDGE_EVERY = 20000; // ms between nudges for the same encryptor
 export const ADD_TIME = 30; // seconds the host's "+30 s" adds to the clock
 export const CLOCK_FROM = ['first', 'start']; // the timer starts when one team finishes a step, or for both teams at its start
+export const TYPO_FROM = 5; // letters a word needs before a slip in a tiebreak guess still counts
 export const STATE_VERSION = 1; // bump if the saved state's shape changes incompatibly
 
 const TN = TEAM_NAMES;
@@ -79,6 +80,53 @@ export function parseCustomWords(input) {
   return words.slice(0, MAX_CUSTOM_WORDS);
 }
 
+/**
+ * The settings `a` asks for ({ packs, custom, timer, clockFrom, pause }, any of
+ * them) on top of `current`: the new settings, or why they can't be used.
+ */
+export function changeSettings(current, a) {
+  const next = { ...current };
+  if (a.packs !== undefined) {
+    if (!Array.isArray(a.packs) || a.packs.some((id) => !Object.hasOwn(PACKS, id))) return 'Unknown word pack.';
+    next.packs = [...new Set(a.packs)];
+  }
+  if (a.custom !== undefined) next.custom = parseCustomWords(a.custom);
+  if (a.timer !== undefined) {
+    if (!TIMER_CHOICES.includes(a.timer)) return 'Pick no timer, or 30, 60 or 90 seconds.';
+    next.timer = a.timer;
+  }
+  if (a.clockFrom !== undefined) {
+    if (!CLOCK_FROM.includes(a.clockFrom)) return 'Unknown timer setting.';
+    next.clockFrom = a.clockFrom;
+  }
+  if (a.pause !== undefined) {
+    if (typeof a.pause !== 'boolean') return 'Unknown setting.';
+    next.pause = a.pause;
+  }
+  if (wordPool(next).length < MIN_WORDS) return `That leaves fewer than ${MIN_WORDS} words. Pick a pack or add more of your own.`;
+  return next;
+}
+
+/**
+ * Sets up a new room with the settings its host used last time, as saved in
+ * their browser: { packs, custom, timer, clockFrom, pause, rounds }. Anything
+ * that no longer works (a word pack since removed, say) stays at the default.
+ */
+export function useSavedSettings(S, saved) {
+  if (!saved || typeof saved !== 'object') return S;
+  const fields = ['custom', 'packs', 'timer', 'clockFrom', 'pause'].filter((f) => saved[f] !== undefined);
+  const all = changeSettings(S.settings, Object.fromEntries(fields.map((f) => [f, saved[f]])));
+  if (typeof all !== 'string') S.settings = all;
+  else {
+    for (const f of fields) {
+      const one = changeSettings(S.settings, { [f]: saved[f] });
+      if (typeof one !== 'string') S.settings = one;
+    }
+  }
+  if (ROUND_CHOICES.includes(saved.rounds)) S.maxRounds = saved.rounds;
+  return S;
+}
+
 /** Every word a game with these settings can deal, without duplicates. */
 export function wordPool(settings) {
   const seen = new Set();
@@ -104,12 +152,14 @@ function newTeam() {
     clues: null, // the encryptor's three clues, once sent
     used: [], // codes already dealt to this team, so they don't repeat
     draft: { decode: [0, 0, 0], intercept: [0, 0, 0] }, // live picks shared by the team (0 = none)
-    locked: null, // { decode, intercept, late? } once the team locks in (late: the timer locked it)
+    pickBy: newPickBy(), // who set each of those numbers: player ids, or null
+    locked: null, // { decode, intercept, late?, by } once the team locks in (late: the timer locked it; by: who did)
     intercepts: 0,
     fumbles: 0,
     history: [], // one entry per finished round: { r, code, clues, enc, decode, intercept, decOk, icpOk, late }
     chat: [], // team-only messages
-    tb: null, // tiebreak guesses: { guess: [four words] }
+    tb: null, // tiebreak guesses: { guess: [four words], by: who locked them in }
+    tbLast: null, // guesses the team unlocked to change, to start the form from
     notes: ['', '', '', ''], // the team's shared guesses at the other team's words 1 to 4
     ready: null, // after a round's results: id of the player who said the team is ready to move on
     nudges: 0, // how many times this round's encryptor has been nudged (players hear each new one)
@@ -117,6 +167,10 @@ function newTeam() {
     nudgeAt: 0, // when (host clock), for the cooldown
   };
 }
+
+// Who set each picked number, per clue. Named apart from draft's keys, which the screen cleans as numbers.
+const newPickBy = () => ({ dec: [null, null, null], icp: [null, null, null] });
+const BY = { decode: 'dec', intercept: 'icp' };
 
 // The game night scoreboard: kept across games in the same room until the host clears it.
 const newStats = () => ({ games: 0, wins: { A: 0, B: 0 }, draws: 0, players: {} });
@@ -145,6 +199,7 @@ export function newGame(room, hostId) {
     stats: newStats(),
     recorded: false, // this game's result is on the scoreboard
     asks: {}, // mid-game requests to join a team: player id → team, until the host answers
+    seers: {}, // people watching whom the host lets see both teams' secrets this game: player id → true
   };
 }
 
@@ -159,6 +214,7 @@ export function normalizeState(S) {
   if (S.recorded === undefined) S.recorded = S.phase === 'over';
   for (const k of TEAMS) if (!Array.isArray(S.teams[k].notes)) S.teams[k].notes = ['', '', '', ''];
   if (!S.asks || typeof S.asks !== 'object') S.asks = {};
+  if (!S.seers || typeof S.seers !== 'object') S.seers = {};
   for (const list of [S.chat, S.teams.A.chat, S.teams.B.chat]) for (const m of list) if (!m.n) m.n = ++S.seq; // saves from before chat was numbered
   return S;
 }
@@ -261,8 +317,10 @@ function startRound(S, now) {
     dealCode(T);
     T.clues = null;
     T.draft = { decode: [0, 0, 0], intercept: [0, 0, 0] };
+    T.pickBy = newPickBy();
     T.locked = null;
     T.tb = null;
+    T.tbLast = null;
     T.ready = null;
   }
   stepClock(S, now);
@@ -290,7 +348,7 @@ function shuffleTeams(S) {
 /** Ends the game in hand and clears the teams (team chat goes with the game, so whoever is on a team next time can't read it). */
 function clearGame(S) {
   for (const t of TEAMS) S.teams[t] = newTeam();
-  Object.assign(S, { round: 0, deadline: null, paused: null, result: null, after: null, winner: null, reason: '', tbResult: null, asks: {} });
+  Object.assign(S, { round: 0, deadline: null, paused: null, result: null, after: null, winner: null, reason: '', tbResult: null, asks: {}, seers: {} });
 }
 
 /** Deals the team a code it hasn't had yet this game (any code, once all 24 are used). */
@@ -332,7 +390,7 @@ function moveOn(S, now) {
   if (S.after === 'next') startRound(S, now);
   else if (S.after === 'tiebreak') {
     S.phase = 'tiebreak';
-    for (const t of TEAMS) S.teams[t].tb = null;
+    for (const t of TEAMS) Object.assign(S.teams[t], { tb: null, tbLast: null });
   } else S.phase = 'over';
 }
 
@@ -358,7 +416,7 @@ export function expire(S, now = Date.now()) {
     for (const k of TEAMS) {
       const T = S.teams[k];
       if (!T.locked) {
-        T.locked = { decode: T.draft.decode.slice(), intercept: canIntercept ? T.draft.intercept.slice() : null, late: true };
+        T.locked = { decode: T.draft.decode.slice(), intercept: canIntercept ? T.draft.intercept.slice() : null, late: true, by: null };
       }
     }
     reveal(S);
@@ -462,6 +520,35 @@ export function wordsMatch(a, b) {
   return !!a && !!b && (pluralOf(a, b) || pluralOf(b, a));
 }
 
+// Scripts in which one letter more or less is a slip of the keyboard. In others, such as Hindi, a mark is a vowel: one more makes another word.
+const ALPHABETIC = /^[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]+$/u;
+
+/** Whether `g` is `w` with one letter missing, or with two letters next to each other swapped. */
+function slip(g, w) {
+  const a = [...g], b = [...w];
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  if (a.length === b.length - 1) return a.slice(i).join('') === b.slice(i + 1).join('');
+  if (a.length !== b.length || i >= a.length - 1) return false;
+  return a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2).join('') === b.slice(i + 2).join('');
+}
+
+/**
+ * Whether a tiebreak guess is word `w` with one slip: a letter missing
+ * ("elphant") or two letters next to each other swapped ("elehpant"), plural
+ * or not. Only for words of TYPO_FROM letters or more, since one letter turns a
+ * short word into another. A wrong letter doesn't count: "horse" isn't "house".
+ */
+export function typoOf(guess, w) {
+  const word = normalizeWord(fold(w).replace(ARTICLE, ''));
+  const g = normalizeWord(fold(guess).replace(ARTICLE, ''));
+  if (!g || [...word].length < TYPO_FROM || !ALPHABETIC.test(word) || !ALPHABETIC.test(g)) return false;
+  const forms = [g];
+  if (g.endsWith('s')) forms.push(g.slice(0, -1));
+  if (g.endsWith('es')) forms.push(g.slice(0, -2));
+  return forms.some((f) => slip(f, word));
+}
+
 // Endings that make another form of the same word: foggy, quickly, baked, kindness.
 const SUFFIXES = ['s', 'es', 'y', 'ly', 'er', 'ers', 'est', 'ed', 'ing', 'ings', 'ish', 'ness', 'ful', 'less'];
 // After a doubled last letter or a dropped final e, only endings that start with a vowel: fogg-y, runn-ing, bak-ing.
@@ -534,8 +621,11 @@ function resolveTiebreak(S) {
   const r = {};
   for (const k of TEAMS) {
     const guess = S.teams[k].tb.guess;
-    const m = S.teams[OPP[k]].words.map((w, i) => wordsMatch(guess[i], w));
-    r[k] = { m, n: m.filter(Boolean).length };
+    const words = S.teams[OPP[k]].words;
+    const exact = words.map((w, i) => wordsMatch(guess[i], w));
+    const typo = words.map((w, i) => !exact[i] && typoOf(guess[i], w)); // counted, and marked as a near miss
+    const m = exact.map((x, i) => x || typo[i]);
+    r[k] = { m, typo, n: m.filter(Boolean).length };
   }
   S.tbResult = r;
   S.phase = 'over';
@@ -588,6 +678,7 @@ const ACTIONS = {
   team(S, a, { id, p, phase, isHost }) {
     const target = a.team ?? null;
     if (target !== null && !TEAMS.includes(target)) return 'Unknown team.';
+    if (target !== null && has(S.seers, id)) return 'You can see both teams’ words, so you can’t join a team until this game ends.';
     if (phase !== 'lobby') {
       if (p.team !== null) return 'Teams are set once the game starts.';
       delete S.asks[id];
@@ -613,6 +704,18 @@ const ACTIONS = {
     S.players[target].seq = ++S.seq;
   },
 
+  // During a game, the host lets someone watching ({ id }) see what both teams see: their words, codes,
+  // clues, picks and notes, but not their team chat. Everyone can see who. It can't be taken back,
+  // and lasts until the game ends; until then, that person can't join a team.
+  seer(S, a, { isHost, phase }) {
+    if (!isHost) return 'Only the host can do that.';
+    if (!['clue', 'guess', 'reveal', 'tiebreak'].includes(phase)) return 'You can do this once the game has started.';
+    const target = String(a.id);
+    if (!has(S.players, target) || S.players[target].team !== null) return 'Only someone watching can see everything.';
+    S.seers[target] = true;
+    delete S.asks[target];
+  },
+
   shuffle(S, a, { isHost, phase }) {
     if (!isHost || phase !== 'lobby') return 'Only the host can shuffle teams.';
     shuffleTeams(S);
@@ -626,6 +729,7 @@ const ACTIONS = {
     if (phase !== 'lobby' && p.team && p.online) return `${p.name} is on a team: you can remove them if they go offline.`;
     delete S.players[target];
     delete S.asks[target];
+    delete S.seers[target];
     if (phase === 'clue') {
       for (const t of TEAMS) {
         const X = S.teams[t];
@@ -643,25 +747,8 @@ const ACTIONS = {
   // Any of { packs: [ids], custom: text or [words], timer: seconds, clockFrom: 'first' | 'start', pause: true | false }.
   settings(S, a, { isHost, phase }) {
     if (!isHost || phase !== 'lobby') return 'Only the host can change the settings.';
-    const next = { ...S.settings };
-    if (a.packs !== undefined) {
-      if (!Array.isArray(a.packs) || a.packs.some((id) => !Object.hasOwn(PACKS, id))) return 'Unknown word pack.';
-      next.packs = [...new Set(a.packs)];
-    }
-    if (a.custom !== undefined) next.custom = parseCustomWords(a.custom);
-    if (a.timer !== undefined) {
-      if (!TIMER_CHOICES.includes(a.timer)) return 'Pick no timer, or 30, 60 or 90 seconds.';
-      next.timer = a.timer;
-    }
-    if (a.clockFrom !== undefined) {
-      if (!CLOCK_FROM.includes(a.clockFrom)) return 'Unknown timer setting.';
-      next.clockFrom = a.clockFrom;
-    }
-    if (a.pause !== undefined) {
-      if (typeof a.pause !== 'boolean') return 'Unknown setting.';
-      next.pause = a.pause;
-    }
-    if (wordPool(next).length < MIN_WORDS) return `That leaves fewer than ${MIN_WORDS} words. Pick a pack or add more of your own.`;
+    const next = changeSettings(S.settings, a);
+    if (typeof next === 'string') return next;
     S.settings = next;
   },
 
@@ -780,12 +867,15 @@ const ACTIONS = {
     if (!isInt(a.i, 0, 2) || !isInt(a.v, 0, 4)) return 'Unknown guess.';
     // A number already used on another clue moves here.
     const d = T.draft[which].slice();
+    const by = T.pickBy[BY[which]].slice();
     if (a.v) {
       const j = d.indexOf(a.v);
-      if (j >= 0) d[j] = 0;
+      if (j >= 0) [d[j], by[j]] = [0, null];
     }
     d[a.i] = a.v;
+    by[a.i] = a.v ? id : null;
     T.draft[which] = d;
+    T.pickBy[BY[which]] = by;
   },
 
   // The encryptor can't lock in while a teammate is around to do it; once they've all been gone a while, they can.
@@ -800,7 +890,7 @@ const ACTIONS = {
     const canIntercept = S.round >= INTERCEPT_FROM;
     if (!full(T.draft.decode)) return 'Pick a number for each of your own team’s clues.';
     if (canIntercept && !full(T.draft.intercept)) return `Pick a number for each of ${TN[OPP[k]]}’s clues.`;
-    T.locked = { decode: T.draft.decode.slice(), intercept: canIntercept ? T.draft.intercept.slice() : null };
+    T.locked = { decode: T.draft.decode.slice(), intercept: canIntercept ? T.draft.intercept.slice() : null, by: id };
     if (TEAMS.every((t) => S.teams[t].locked)) reveal(S);
     else startClock(S, now);
   },
@@ -835,13 +925,21 @@ const ACTIONS = {
     if (TEAMS.every((t) => S.teams[t].ready || !members(S, t).some((m) => S.players[m].online))) moveOn(S, now);
   },
 
-  tb(S, a, { T, phase }) {
+  tb(S, a, { id, T, phase }) {
     if (phase !== 'tiebreak' || !T) return 'It’s not tiebreak time.';
     if (T.tb) return 'Your team has already locked in.';
     const guess = Array.isArray(a.words) ? a.words.map((x) => clean(x, 30)) : [];
     if (guess.length !== 4 || guess.every((x) => !x)) return 'Name at least one of their words.';
-    T.tb = { guess };
+    T.tb = { guess, by: id };
+    T.tbLast = null;
     if (TEAMS.every((t) => S.teams[t].tb)) resolveTiebreak(S);
+  },
+
+  // Takes the team's tiebreak guesses back to change them. Once both teams are in, the tiebreak is decided.
+  tbunlock(S, a, { T, phase }) {
+    if (phase !== 'tiebreak' || !T || !T.tb) return 'Nothing to unlock.';
+    T.tbLast = T.tb.guess;
+    T.tb = null;
   },
 
   // A team's shared guess at one of the other team's words: { i: 0-3, text }.
@@ -915,6 +1013,7 @@ export function viewFor(S, id, now = Date.now()) {
   const ph = S.phase;
   const live = ph === 'clue' || ph === 'guess';
   const ended = ph === 'reveal' || ph === 'tiebreak' || ph === 'over';
+  const sees = my === null && ph !== 'lobby' && has(S.seers, id); // let in on both teams' secrets by the host
 
   const players = {};
   for (const pid of Object.keys(S.players)) {
@@ -929,20 +1028,22 @@ export function viewFor(S, id, now = Date.now()) {
     teams[k] = {
       members: members(S, k),
       enc: T.enc,
-      words: mine || ph === 'over' ? T.words : null,
-      code: mine && live && T.enc === id ? T.code : null, // only the encryptor sees the code
-      clues: ph === 'clue' && !mine ? null : T.clues, // the other team's clues stay hidden until both are in
+      words: mine || ph === 'over' || sees ? T.words : null,
+      code: live && ((mine && T.enc === id) || sees) ? T.code : null, // only the encryptor sees the code
+      clues: ph === 'clue' && !mine && !sees ? null : T.clues, // the other team's clues stay hidden until both are in
       sent: !!T.clues,
-      draft: mine ? T.draft : null,
+      draft: mine || sees ? T.draft : null,
+      pickBy: mine || sees ? T.pickBy : null,
       locked: !!T.locked,
-      myLock: mine ? T.locked : null,
+      myLock: mine || sees ? T.locked : null,
       intercepts: T.intercepts,
       fumbles: T.fumbles,
       history: T.history,
       chat: mine ? T.chat : [],
-      tb: mine || ph === 'over' ? T.tb : null,
+      tb: mine || ph === 'over' || sees ? T.tb : null,
       tbIn: !!T.tb,
-      notes: mine ? T.notes : null,
+      tbLast: mine ? T.tbLast : null,
+      notes: mine || sees ? T.notes : null,
       // for the encryptor: ms until they may decode and lock in alone (0 = now), or null while a teammate is around
       soloIn: mine && ph === 'guess' && T.enc === id ? soloWait(S, k, id, now) : null,
       ready: ph === 'reveal' && !!T.ready,
@@ -973,6 +1074,7 @@ export function viewFor(S, id, now = Date.now()) {
     pausedLeft: live && S.paused != null ? S.paused : null, // ms left on a clock the host has paused
     players,
     spectators: members(S, null),
+    seers: Object.keys(S.seers).filter((pid) => has(S.players, pid)),
     teams,
     chat: S.chat,
     result: ph === 'reveal' ? S.result : null,

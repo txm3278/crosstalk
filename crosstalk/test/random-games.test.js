@@ -9,7 +9,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { page } from '../../common/testing/dom-stub.js';
 import { seeded, pick, stringsIn, kindsIn, shapeProblems } from '../../common/testing/random.js';
-import { act, viewFor, newGame, addPlayer, expire, members, TEAMS, ROUND_CHOICES, TIMER_CHOICES, CLOCK_FROM } from '../js/rules.js';
+import { act, viewFor, newGame, addPlayer, expire, members, TEAMS, OPP, ROUND_CHOICES, TIMER_CHOICES, CLOCK_FROM } from '../js/rules.js';
 import { state, render, cleanView, VIEW_SHAPE } from '../js/ui.js';
 
 const GAMES = 8;
@@ -19,7 +19,7 @@ const STEPS = 500;
 function junk(rng) {
   const values = [null, 0, -1, 5, 99, 'x', 'A', '__proto__', [], [1, 2, 3], {}, true, 1e9];
   const types = ['clues', 'pick', 'lock', 'unlock', 'next', 'tb', 'notes', 'team', 'letin', 'kick', 'pass', 'takeover', 'start', 'reset', 'settings', 'rounds', 'shuffle', 'chat', 'handoff',
-    'again', 'clock', 'nudge', 'encryptor', 'nope'];
+    'again', 'clock', 'nudge', 'encryptor', 'seer', 'tbunlock', 'nope'];
   const v = () => pick(rng, values);
   return { type: pick(rng, types), clues: v(), k: v(), i: v(), v: v(), words: v(), text: v(), team: v(), id: v(), ok: v(), n: v(), timer: v(), ch: v(),
     ready: v(), force: v(), shuffle: v(), pause: v(), add: v(), clockFrom: v() };
@@ -73,6 +73,10 @@ function play(rng, check) {
       else run(anyone(), { type: 'nudge', team: pick(rng, TEAMS) });
     } else if (r < 0.27 && S.phase === 'clue') {
       run(S.host, { type: 'encryptor', id: anyone() });
+    } else if (r < 0.28) {
+      // the host lets someone watching see everything
+      const watcher = pick(rng, ids.filter((id) => S.players[id].team === null));
+      if (watcher) run(S.host, { type: 'seer', id: watcher });
     } else if (S.phase === 'lobby') {
       const r2 = rng();
       if (r2 < 0.05) run(S.host, { type: 'settings', clockFrom: pick(rng, CLOCK_FROM), pause: rng() < 0.7 });
@@ -108,7 +112,8 @@ function play(rng, check) {
       else run(pick(rng, ids.filter((id) => S.players[id].team !== null)), { type: 'next', ready: r2 < 0.9 });
     } else if (S.phase === 'tiebreak') {
       const k = pick(rng, TEAMS.filter((t) => !S.teams[t].tb));
-      if (k) run(pick(rng, members(S, k)), { type: 'tb', words: [say('tb'), say('tb'), '', say('tb')] });
+      if (k && rng() < 0.15) run(pick(rng, members(S, OPP[k])), { type: 'tbunlock' });
+      else if (k) run(pick(rng, members(S, k)), { type: 'tb', words: [say('tb'), say('tb'), '', say('tb')] });
     } else if (S.phase === 'over') {
       const r2 = rng();
       if (r2 < 0.3) run(S.host, { type: 'reset' });
@@ -133,6 +138,8 @@ function numberLists(x, skip, path = '', out = []) {
 function secretsFor(S, id) {
   const my = S.players[id].team;
   const live = S.phase === 'clue' || S.phase === 'guess';
+  // someone the host lets see everything may see both teams' secrets, but not their team chat
+  const sees = my === null && S.phase !== 'lobby' && !!S.seers[id];
   const words = new Set(), typed = new Set(), codes = new Set();
   const mark = (s) => /^(ch|nt|tb)\d+q$/.test(s) && typed.add(s); // what play() had players type, not the nonsense
   // codes revealed in earlier rounds, which may match a code by chance
@@ -141,16 +148,17 @@ function secretsFor(S, id) {
   for (const k of TEAMS) if (S.teams[k].enc === id && S.teams[k].code) shown.add(JSON.stringify(S.teams[k].code));
   for (const k of TEAMS) {
     const T = S.teams[k];
-    if (live && T.code && T.enc !== id && !shown.has(JSON.stringify(T.code))) codes.add(JSON.stringify(T.code));
+    if (live && T.code && T.enc !== id && !sees && !shown.has(JSON.stringify(T.code))) codes.add(JSON.stringify(T.code));
     if (k === my) continue;
+    for (const m of T.chat) mark(m.text);
+    if (sees) continue;
     if (S.phase !== 'over') {
       for (const w of T.words) words.add(w.toLowerCase());
-      for (const g of T.tb?.guess || []) mark(g);
+      for (const g of [...(T.tb?.guess || []), ...(T.tbLast || [])]) mark(g);
     }
-    for (const m of T.chat) mark(m.text);
     for (const n of T.notes) mark(n);
   }
-  return { my, words, typed, codes };
+  return { my, sees, words, typed, codes };
 }
 
 describe('random games', () => {
@@ -168,13 +176,13 @@ describe('random games', () => {
           for (const id of Object.keys(S.players)) {
             const v = viewFor(S, id, now);
             const where = `seed ${g}, step ${step}, ${id} in phase ${S.phase}`;
-            const { my, words, typed, codes } = secretsFor(S, id);
+            const { my, sees, words, typed, codes } = secretsFor(S, id);
             for (const [key, s] of stringsIn(v)) {
               if (key !== 'packs') assert.ok(!words.has(s.toLowerCase()), `${where}: sent the other team’s word ${s} (under "${key}")`);
               assert.ok(!typed.has(s), `${where}: sent the other team’s ${s} (under "${key}")`);
             }
             for (const [at, c] of numberLists(v, ['draft', 'myLock'])) assert.ok(!codes.has(c), `${where}: sent a code before the reveal: ${c} at ${at}`);
-            for (const k of TEAMS) if (k !== my) assert.equal(v.teams[k].draft, null, `${where}: sent the other team’s picks`);
+            for (const k of TEAMS) if (k !== my && !sees) assert.equal(v.teams[k].draft, null, `${where}: sent the other team’s picks`);
             kindsIn(v, VIEW_SHAPE.maps, kinds);
             if (step % 3 === 0) {
               for (const key of Object.keys(state.local)) delete state.local[key];

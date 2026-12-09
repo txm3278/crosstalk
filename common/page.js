@@ -21,6 +21,15 @@ export function toast(msg) {
   }, 3800);
 }
 
+/** Copies text to the clipboard, then says `done`, or `failed` if the browser won't allow it. */
+export function copyText(text, done, failed = 'Your browser didn’t allow copying.') {
+  try {
+    navigator.clipboard.writeText(text).then(() => toast(done), () => toast(failed));
+  } catch {
+    toast(failed);
+  }
+}
+
 /** Shows an error under the landing page's form, or hides it when `msg` is empty. */
 export function showError(msg) {
   const e = $('#err');
