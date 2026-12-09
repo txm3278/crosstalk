@@ -20,7 +20,9 @@ export interface View {
   turn: Seat | null;
   last: Move | null;
   log: (Move & { n: number })[]; // the game's latest moves, oldest first
-  history: (Move & { n: number })[] | null; // after a game, every move of it, for the replay
+  // every move of the game so far, for stepping back through it (null between games). Once the game is over,
+  // each move a player chose carries its rating
+  history: (Move & { n: number } & Rating)[] | null;
   gameId: string; // a new one each deal
   practice: boolean; // a game against a practice bot, which doesn't count on the scoreboard
   match: MatchView | null;
@@ -28,7 +30,14 @@ export interface View {
   winner: Seat | 'draw' | null;
   final: { R: string | null; B: string | null; names: Record<Seat, string> } | null;
   reason: string;
+  how: 'resign' | 'agreed' | null; // after a game that ended early: a player resigned, or both agreed to a draw
   underdog: boolean;
+  drawOffer: { seat: Seat; declined: boolean } | null; // a draw offered during the game, by `seat`
+  mayOffer: boolean; // whether this player may offer a draw now
+  nudges: number; // nudges sent this turn
+  nudgeBy: string | null; // who sent the latest
+  nudgeTo: Seat | null; // the seat that can be nudged now (with no turn timer, the one keeping the game waiting)
+  nudgeIn: number | null; // ms until it can be: 0 now, null when nobody can be
   chat: { from: string; text: string; ts: number; n: number }[];
   stats: { games: number; draws: number; players: Record<string, { name: string; played: number; won: number; spaces: number }> };
   settings: { tiebreak: boolean; rules: 'standard' | 'cutoff' | 'twoace'; timer: number; bestOf: number };
@@ -49,4 +58,8 @@ export type Move =
   | { seat: null; kind: 'open'; cards: Record<Seat, Card>; cells?: number[] } // cells: where Red's and Black's went
   | { seat: Seat; kind: 'play'; card: Card; cell: number; took: Card | null; bot?: boolean } // bot: the practice bot made it
   | { seat: Seat; kind: 'discard'; card: Card | null; late?: boolean; bot?: boolean }; // late: the turn clock ran out
+export type Grade = 'best' | 'excellent' | 'good' | 'inaccuracy' | 'mistake' | 'blunder';
+// How a move rated, after the game: its grade, how far it fell short of the best move (3 is about a space),
+// and, for the player who made it only, the best move then (cell null: a discard) and why
+export interface Rating { grade?: Grade; loss?: number; better?: { card: Card; cell: number | null; why: string } }
 export interface PageState { view: View | null; status: string; viewAt: number; turnAt: number | null; local: Record<string, any> }

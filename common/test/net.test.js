@@ -2,9 +2,12 @@
 // Each test opens a room in one fake browser and joins from others. Run with: node --test
 import { test, describe, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { resetNetwork, dropNext, rawClient, failSignIn, setReleaseDelay, hangConnects, Peer } from '../testing/fake-peer.js';
+import {
+  resetNetwork, dropNext, rawClient, failSignIn, setReleaseDelay, hangConnects, Peer, findPeer, goQuiet, loseSignal,
+} from '../testing/fake-peer.js';
 import { BUILD } from '../version.js';
 import { keysFor } from '../storage.js';
+import { roomToReopen, tokenFor } from '../games.js';
 import * as outrank from '../../outrank/js/rules.js';
 
 const PREFIX = 'test-v1-';
@@ -20,7 +23,7 @@ let copies = 0;
 /** A browser tab running its own copy of net.js. */
 async function browser(keyPrefix = null) {
   const net = await import(`../net.js?copy=${++copies}`);
-  const b = { net, view: null, status: '', toasts: [], failed: null, left: 0, goes: [] };
+  const b = { net, view: null, status: '', toasts: [], failed: null, left: 0, goes: [], soons: [], offs: 0, reacts: [] };
   net.init({
     game: outrank,
     idPrefix: PREFIX,
@@ -39,6 +42,9 @@ async function browser(keyPrefix = null) {
       b.view = null;
     },
     onGo: (go) => b.goes.push(go),
+    onGoSoon: (soon) => b.soons.push(soon),
+    onGoOff: () => b.offs++,
+    onReact: (r) => b.reacts.push(r),
   });
   return b;
 }
@@ -55,10 +61,10 @@ async function room() {
 }
 
 const hello = (c, cid, name = 'Raw', b = BUILD) => c.conn.send({ t: 'hello', cid, name, b });
-/** A stand-in host that answers every hello with `reply`, to play a host on another build. */
-function fakeHost(reply) {
+/** A stand-in host that answers every hello with `replies`, to play a host on another build, or one sending what it shouldn't. */
+function fakeHost(...replies) {
   const peer = new Peer(roomPeer);
-  peer.on('connection', (c) => c.on('data', (m) => m.t === 'hello' && c.send(reply)));
+  peer.on('connection', (c) => c.on('data', (m) => m.t === 'hello' && replies.forEach((r) => c.send(r))));
   return peer;
 }
 const playerCount = (b) => Object.keys(b.view.players).length;
@@ -727,5 +733,284 @@ describe('taking the room to another game', () => {
     tick(6000);
     assert.ok(P.view, 'Pat is in well before an ordinary try would have timed out');
     assert.match(P.status, /^$/);
+  });
+});
+
+describe('the heads-up before the room moves', () => {
+  /** The host, Pat, and Wes watching. */
+  async function three() {
+    const { H, P } = await room();
+    const W = await browser();
+    W.net.join({ cid: token(3), name: 'Wes', room: null, host: false }, ROOM);
+    tick(20);
+    return { H, P, W };
+  }
+
+  test('everyone hears where the room is going a few seconds ahead, and goes when the host says go', async () => {
+    const { H, P, W } = await three();
+    assert.deepEqual(H.net.moveRoom('crosstalk/', 'NEWRM', 6000), { name: 'Host', mark: '' });
+    assert.equal(H.net.moveRoom('crosstalk/', 'OTHER', 6000), null, 'one move at a time');
+    tick(10);
+    for (const b of [P, W]) {
+      assert.deepEqual(b.soons, [{ game: 'crosstalk/', room: 'NEWRM', host: 'Host', wait: 6000 }]);
+      assert.deepEqual(b.goes, [], 'nobody goes yet');
+    }
+    assert.equal(H.net.moveRoomNow(), true);
+    assert.equal(H.net.moveRoomNow(), false, 'only once');
+    tick(10);
+    assert.deepEqual(P.goes, [{ game: 'crosstalk/', room: 'NEWRM', host: 'Host', name: 'Pat', mark: '' }]);
+    assert.equal(W.goes.length, 1);
+  });
+
+  test('the host can call it off, and then go never comes', async () => {
+    const { H, P, W } = await three();
+    H.net.moveRoom('crosstalk/', 'NEWRM', 6000);
+    tick(10);
+    H.net.callOffMove();
+    tick(10);
+    assert.equal(P.offs, 1);
+    assert.equal(W.offs, 1);
+    assert.equal(H.net.moveRoomNow(), false);
+    tick(10);
+    assert.deepEqual(P.goes, []);
+    assert.ok(H.net.moveRoom('crosstalk/', 'NEWRM', 6000), 'the host can try again later');
+  });
+
+  test('someone who arrives during the heads-up gets it too, with the time that’s left', async () => {
+    const { H } = await room();
+    H.net.moveRoom('crosstalk/', 'NEWRM', 6000);
+    tick(2000);
+    const L = await browser();
+    L.net.join({ cid: token(5), name: 'Late', room: null, host: false }, ROOM);
+    tick(20);
+    assert.equal(L.soons.length, 1);
+    assert.ok(L.soons[0].wait <= 4000 && L.soons[0].wait > 3900, `${L.soons[0].wait} ms left`);
+  });
+
+  test('a host who hands the game on calls the move off, on their page and everyone else’s', async () => {
+    const { H, P, W } = await three();
+    H.net.moveRoom('crosstalk/', 'NEWRM', 6000);
+    tick(10);
+    H.net.handOff(P.view.me);
+    tick(10);
+    assert.equal(H.offs, 1);
+    assert.equal(P.offs, 1);
+    assert.equal(W.offs, 1);
+    assert.equal(H.net.moveRoomNow(), false);
+  });
+
+  test('a heads-up that isn’t well formed is ignored, and a long wait is cut short', async () => {
+    fakeHost(
+      { t: 'go-soon', game: '../../evil', room: 'abc', name: 'X', wait: 100 },
+      { t: 'go-soon', game: 'crosstalk/', room: 'NEWRM', name: '<b>a very long name indeed, really</b>', wait: 1e9 },
+      { t: 'go-soon', game: 'crosstalk/', room: 'NEWRM', name: 'Ana', wait: 'soon' },
+    );
+    const P = await browser();
+    P.net.join({ cid: token(2), name: 'Pat', room: null, host: false }, ROOM);
+    tick(20);
+    assert.deepEqual(P.soons.map((s) => [s.host, s.wait]), [['<b>a very long name ', 15000], ['Ana', 0]]);
+  });
+});
+
+describe('changing your symbol during a game', () => {
+  test('a player’s new symbol reaches the host’s game and everyone’s views; anything else takes it off', async () => {
+    const { H, P } = await room();
+    const id = P.view.me;
+    P.net.setMyMark('🐝');
+    tick(10);
+    assert.equal(saved('host-').players[id].mark, '🐝');
+    assert.equal(H.view.players[id].mark, '🐝');
+    assert.equal(P.view.players[id].mark, '🐝');
+    P.net.setMyMark('<img src=x onerror=alert(1)>');
+    tick(10);
+    assert.ok(!('mark' in saved('host-').players[id]));
+    const raw = rawClient(roomPeer);
+    tick(5);
+    hello(raw, token(7), 'Raw');
+    tick(5);
+    raw.conn.send({ t: 'mark', mark: { toString: '🦊' } });
+    tick(10);
+    const rawId = Object.keys(saved('host-').players).find((x) => saved('host-').players[x].name === 'Raw');
+    assert.ok(!('mark' in saved('host-').players[rawId]));
+  });
+
+  test('the host can change theirs too, and a hand-off keeps it', async () => {
+    const H = await browser('host-');
+    H.net.host({ cid: token(1), name: 'Host', room: null, host: true }, ROOM, false);
+    tick(10);
+    const P = await browser('pat-');
+    P.net.join({ cid: token(2), name: 'Pat', room: null, host: false }, ROOM);
+    tick(20);
+    const hostId = H.view.me;
+    H.net.setMyMark('🦉');
+    tick(10);
+    assert.equal(P.view.players[hostId].mark, '🦉');
+    H.net.handOff(P.view.me);
+    tick(3000);
+    assert.equal(saved('pat-').players[hostId].mark, '🦉');
+  });
+});
+
+describe('reactions', () => {
+  /** The host, Pat, and Wes watching. */
+  async function three() {
+    const { H, P } = await room();
+    const W = await browser();
+    W.net.join({ cid: token(3), name: 'Wes', mark: '🌵', room: null, host: false }, ROOM);
+    tick(20);
+    return { H, P, W };
+  }
+
+  test('a reaction reaches everyone in the room, the sender too, with who sent it, and isn’t kept', async () => {
+    const { H, P, W } = await three();
+    W.net.react('👏');
+    tick(10);
+    const from = W.view.me;
+    for (const b of [H, P, W]) assert.deepEqual(b.reacts, [{ e: '👏', from, name: 'Wes', mark: '🌵' }]);
+    H.net.react('🔥');
+    tick(10);
+    assert.deepEqual(P.reacts.at(-1), { e: '🔥', from: H.view.me, name: 'Host', mark: '' });
+    assert.ok(!JSON.stringify(saved('host-')).includes('👏'), 'nothing of it is saved');
+    assert.equal(H.view.chat.length, 0, 'and it isn’t a chat message');
+  });
+
+  test('only the site’s reactions are passed on, and only a few at a time from each person', async () => {
+    const { H, P, W } = await three();
+    P.net.react('💩');
+    P.net.react('<b>');
+    tick(10);
+    assert.deepEqual(H.reacts, []);
+    for (let i = 0; i < 6; i++) P.net.react('😂');
+    W.net.react('😮');
+    tick(10);
+    assert.equal(H.reacts.filter((r) => r.e === '😂').length, 4, 'a burst is cut off');
+    assert.equal(H.reacts.filter((r) => r.e === '😮').length, 1, 'someone else isn’t held up by it');
+    tick(4000);
+    P.net.react('😂');
+    tick(10);
+    assert.equal(W.reacts.filter((r) => r.e === '😂').length, 5, 'after a few seconds, more get through');
+  });
+
+  test('a reaction a host sends is checked before it’s shown', async () => {
+    fakeHost(
+      { t: 'react', e: '<img src=x onerror=alert(1)>', from: 'x', name: 'X', mark: '' },
+      { t: 'react', e: '👍', from: 'x', name: '<b>someone with a very long name</b>', mark: '<b>' },
+      { t: 'react', e: '👍', from: 5, name: 'Y', mark: '' },
+    );
+    const P = await browser();
+    P.net.join({ cid: token(2), name: 'Pat', room: null, host: false }, ROOM);
+    tick(20);
+    assert.deepEqual(P.reacts, [{ e: '👍', from: 'x', name: '<b>someone with a ve', mark: '' }]);
+  });
+});
+
+describe('waking up', () => {
+  /** Ticks until `done()`, up to `max` ms; returns how long it took. */
+  const until = (done, max = 30000) => {
+    let t = 0;
+    while (!done() && t < max) {
+      tick(10);
+      t += 10;
+    }
+    return t;
+  };
+
+  test('a player whose link died while the phone slept finds out in seconds, and is back', async () => {
+    const { H, P } = await room();
+    const host = findPeer(roomPeer);
+    const before = host.conns.length;
+    goQuiet(host); // nothing gets through, and neither end hears it closed
+    P.net.checkConnection(); // the page is back in view
+    const t = until(() => host.conns.length > before && H.view.players[P.view.me].online && P.status === '', 10000);
+    assert.ok(t <= 4500, `Pat was back on a new link after ${t} ms`);
+    H.net.send({ type: 'chat', text: 'hello again' });
+    tick(10);
+    assert.equal(P.view.chat.at(-1).text, 'hello again');
+  });
+
+  test('a link that’s fine is left alone', async () => {
+    const { P } = await room();
+    const host = findPeer(roomPeer);
+    const before = host.conns.length;
+    P.net.checkConnection();
+    tick(10000);
+    assert.equal(host.conns.length, before, 'no new connection');
+    assert.equal(P.status, '');
+  });
+
+  test('a player waiting for the host tries again at once, instead of at the next retry', async () => {
+    const { H, P } = await room();
+    H.net.leave(); // as good as closing the tab
+    tick(130000); // by now the player tries only every ten seconds
+    H.net.host({ cid: token(1), name: 'Host', room: ROOM, host: true }, ROOM, true);
+    tick(5);
+    tick(100);
+    assert.notEqual(P.status, '', 'still waiting for the next try');
+    P.net.checkConnection();
+    tick(100);
+    assert.equal(P.status, '');
+    assert.equal(P.view.host, H.view.me);
+  });
+
+  test('a host that lost the connection service gets back on it at once', async () => {
+    const { H } = await room();
+    const host = findPeer(roomPeer);
+    loseSignal(host);
+    H.net.checkConnection();
+    assert.equal(host.reconnects, 1);
+    assert.equal(host.disconnected, false);
+    H.net.checkConnection();
+    assert.equal(host.reconnects, 1, 'not again while it’s on');
+  });
+
+  test('a host whose room PeerJS gave up on opens it again at once, and players find it', async () => {
+    const { H, P } = await room();
+    findPeer(roomPeer).destroy();
+    tick(2);
+    H.net.checkConnection();
+    tick(2);
+    assert.ok(findPeer(roomPeer) && !findPeer(roomPeer).destroyed, 'the room is open again');
+    until(() => P.status === '' && H.view.players[P.view.me].online);
+    assert.equal(P.view.host, H.view.me);
+  });
+});
+
+describe('coming back to a room', () => {
+  test('a host who takes the room back to a game reopens its room as it was, and players come back as themselves', async () => {
+    const H = await browser('host-');
+    H.net.host({ cid: token(1), name: 'Host', room: null, host: true }, ROOM, false);
+    tick(10);
+    const P = await browser('pat-');
+    P.net.join({ cid: token(2), name: 'Pat', room: null, host: false }, ROOM);
+    tick(20);
+    H.net.send({ type: 'chat', text: 'from earlier tonight' });
+    tick(10);
+    const [hostId, patId] = [H.view.me, P.view.me];
+    assert.equal(P.view.mySeat, 'B');
+    // everyone goes to the other game, and comes back later
+    H.net.stepOut();
+    P.net.stepOut();
+    tick(60000);
+    const again = roomToReopen(keysFor('host-'));
+    assert.deepEqual(again, { room: ROOM, cid: token(1) });
+    assert.equal(tokenFor(keysFor('pat-'), ROOM), token(2));
+    assert.equal(tokenFor(keysFor('host-'), ROOM), null, 'the host’s own token is never used to join as a player: the host would turn it away');
+    assert.equal(roomToReopen(keysFor('pat-')), null, 'only the browser that hosted it reopens it');
+    H.net.host({ cid: again.cid, name: 'Host', room: null, host: true }, again.room, true);
+    P.net.join({ cid: tokenFor(keysFor('pat-'), ROOM), name: 'Pat', room: null, host: false }, ROOM, true, 'Host');
+    tick(3000);
+    assert.equal(H.view.me, hostId);
+    assert.equal(P.view.me, patId);
+    assert.equal(P.view.mySeat, 'B', 'in the same seat');
+    assert.equal(P.view.chat[0].text, 'from earlier tonight');
+  });
+
+  test('a room isn’t reopened once its game is gone from this browser', async () => {
+    const H = await browser('host-');
+    H.net.host({ cid: token(1), name: 'Host', room: null, host: true }, ROOM, false);
+    tick(10);
+    H.net.stepOut();
+    window.localStorage.removeItem(keysFor('host-').host(ROOM));
+    assert.equal(roomToReopen(keysFor('host-')), null);
   });
 });

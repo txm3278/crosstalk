@@ -60,7 +60,9 @@ export type PlayerMsg =
   | { t: 'act'; a: Action }
   | { t: 'ping' }
   | { t: 'bye' }
-  | { t: 'handoff-ok'; n: string };
+  | { t: 'handoff-ok'; n: string }
+  | { t: 'mark'; mark: string }
+  | { t: 'react'; e: string };
 
 export type HostMsg =
   | { t: 'state'; v: object; b?: number }
@@ -74,7 +76,26 @@ export type HostMsg =
   | { t: 'handoff-go'; n: string }
   | { t: 'handoff-cancel'; n: string }
   | { t: 'moving'; name: string }
-  | { t: 'go'; game: string; room: string; name: string };
+  | { t: 'go-soon'; game: string; room: string; name: string; wait: number }
+  | { t: 'go-off' }
+  | { t: 'go'; game: string; room: string; name: string }
+  | { t: 'react'; e: string; from: string; name: string; mark: string };
+
+/** The heads-up before the host takes everyone to another game (net.js's 'go-soon'). */
+export interface GoSoon {
+  game: string; // the other game's folder, e.g. 'outrank/'
+  room: string;
+  host: string; // the host's name
+  wait: number; // ms until the room goes
+}
+
+/** A reaction someone in the room sent (net.js's 'react'): one of REACTIONS in chat.js. */
+export interface Reaction {
+  e: string;
+  from: string; // the sender's public id
+  name: string;
+  mark: string; // the sender's symbol, or ''
+}
 
 /** Where the host is taking everyone (net.js's 'go'), and who this tab is, to arrive as. */
 export interface Go {
@@ -91,5 +112,8 @@ export interface Handlers {
   onFail(msg: string): void;
   onRoom(code: string): void;
   onLeft(): void;
+  onGoSoon(soon: GoSoon): void;
+  onGoOff(): void;
   onGo(go: Go): void;
+  onReact(r: Reaction): void;
 }

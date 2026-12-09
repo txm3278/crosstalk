@@ -5,6 +5,7 @@
 // sessionStorage (this tab):  '<prefix>me'          who this tab is, so a reload rejoins
 //                              'gn-updated-at'      when this tab last reloaded to update (net.js)
 // localStorage (this browser): '<prefix>last'        the last room and when it was last open, for Rejoin buttons
+//                                                    (moved: true once the room went on to another game)
 //                              '<prefix>host-<CODE>' the host's full game state, so a reload resumes it
 //                              'gn-name'             the last name typed, in any game
 
@@ -40,6 +41,22 @@ export function recentRoom(keys, now = Date.now()) {
   const last = load(local, keys.last);
   if (!last || typeof last !== 'object' || !last.room || !last.cid || typeof last.at !== 'number') return null;
   return now - last.at < RECENT ? last : null;
+}
+
+/**
+ * The recent room to offer with a Rejoin button: not one this browser left for another game with
+ * the others (setup.js marks it moved), which is empty now. If the room comes back to this game,
+ * this browser is in it again, and it's offered again.
+ */
+export function roomToOffer(keys, now = Date.now()) {
+  const last = recentRoom(keys, now);
+  return last && !last.moved ? last : null;
+}
+
+/** Notes that this browser left its room in a game for another game, with everyone else (see roomToOffer). */
+export function noteMovedOn(keys) {
+  const last = load(local, keys.last);
+  if (last && typeof last === 'object') save(local, keys.last, { ...last, moved: true });
 }
 
 export function load(store, key) {

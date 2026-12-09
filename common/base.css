@@ -96,6 +96,8 @@ select{width:auto}
 .score{display:flex;align-items:center;gap:10px;padding:6px 12px;border-radius:12px;background:var(--tsoft);font-size:15px}
 .watchers{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:12px;padding:10px 14px;border:1px dashed color-mix(in srgb,var(--ink) 30%,transparent);border-radius:14px}
 .watchers .btn{margin-left:auto}
+/* one seat on offer per line, its text on the left and its button on the right, however many there are */
+.watchers .offer{flex:1 1 100%;display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
 /* waiting on someone: four bars pulsing like a signal. --sigt (see signal() in page.js) keeps the pulse
    in step across rebuilds, so it doesn't start over whenever anything changes */
 .sig{display:inline-flex;align-items:flex-end;gap:4px;height:28px;margin-right:12px;vertical-align:middle}
@@ -122,6 +124,14 @@ select{width:auto}
 .pgroup{margin-bottom:10px}.pgroup h4{margin:0 0 4px;display:flex;align-items:center;gap:8px;font-size:16px}
 /* the symbol a player picked, before their name (markHtml in profile.js) */
 .mark{display:inline-block;margin-right:.25em;line-height:1;font-style:normal}
+/* … and beside your own name, a button to change it (myMarkButton in profile.js; setup.js opens the
+   picker). The padding makes it easy to tap, and the negative margin takes the same room back, so
+   the row is no taller than one with a plain symbol */
+.markbtn{display:inline-block;margin:-8px calc(.25em - 6px) -8px -6px;padding:8px 6px;border:0;border-radius:10px;background:none;font:inherit;line-height:1;font-style:normal;cursor:pointer;position:relative}
+.markbtn:hover{background:color-mix(in srgb,var(--ink) 10%,transparent)}
+.markbtn:focus-visible{outline:3px solid var(--sun);outline-offset:-2px}
+/* a small pencil on hover says it can be changed */
+.markbtn:hover::after{content:"✎";position:absolute;right:-2px;bottom:0;font-size:11px;line-height:1;color:var(--mute)}
 /* the host's way to take everyone to another game, between games (moveRoomBox in games.js) */
 .moveroom{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;margin-top:16px}
 
@@ -148,8 +158,8 @@ select{width:auto}
 .tonight .actions{margin-top:10px}
 .prefs{display:flex;justify-content:flex-end}
 
-/* at the top in every game, where a phone's keyboard can't cover it */
-#toast{position:fixed;left:50%;top:max(16px,env(safe-area-inset-top));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:12px 18px;border-radius:12px;font-weight:600;max-width:min(92vw,480px);z-index:20;box-shadow:0 10px 30px rgba(0,0,0,.3)}
+/* at the top in every game, where a phone's keyboard can't cover it; a tap closes it (toast() in page.js) */
+#toast{cursor:pointer;position:fixed;left:50%;top:max(16px,env(safe-area-inset-top));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:12px 18px;border-radius:12px;font-weight:600;max-width:min(92vw,480px);z-index:20;box-shadow:0 10px 30px rgba(0,0,0,.3)}
 @media (prefers-reduced-motion:no-preference){
   #toast:not([hidden]){animation:toastin .22s ease-out}
   #toast.out{animation:toastout .2s ease-in both}
@@ -157,6 +167,44 @@ select{width:auto}
 @keyframes toastin{from{opacity:0;transform:translateX(-50%) scale(.94)}}
 @keyframes toastout{to{opacity:0;transform:translateX(-50%) scale(.96)}}
 footer{max-width:1220px;margin:0 auto;padding:0 max(5vw,16px) 32px;font-size:14px;color:var(--mute)}
+
+/* What's drawn over a game, outside #game (common/overlays.js), so the game's rebuilds leave it alone. */
+/* the heads-up before the host takes everyone to another game: at the foot of the screen, clear of the toasts */
+.headsup{position:fixed;left:50%;bottom:max(16px,env(safe-area-inset-bottom));transform:translateX(-50%);z-index:25;width:min(92vw,520px);display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 14px;padding:14px 16px 16px;border-radius:16px;background:var(--sun);color:#1b1526;box-shadow:0 14px 40px rgba(0,0,0,.35);overflow:hidden}
+.headsup p{margin:0;grid-column:1}
+.hu-msg{font-weight:700;overflow-wrap:anywhere}
+.hu-sub{font-size:15px;font-variant-numeric:tabular-nums}
+.headsup .btn{grid-column:2;grid-row:1/3;border-color:#1b1526;background:#1b1526;color:var(--sun)}
+.hu-time{position:absolute;left:0;bottom:0;height:4px;width:100%;background:#1b1526;opacity:.5;transform-origin:left;transform:scaleX(0)}
+@media (prefers-reduced-motion:no-preference){
+  .headsup{animation:huin .3s ease-out both}
+  /* the line runs down over the time left (overlays.js sets the duration) */
+  .hu-time{animation:hutime linear both}
+}
+@keyframes huin{from{opacity:0;transform:translate(-50%,14px)}}
+@keyframes hutime{from{transform:scaleX(1)}to{transform:scaleX(0)}}
+/* reactions floating up over the page, with who sent them; several at once stack in a column, the
+   newest at the bottom. Taps go through to the page. With reduced motion they show still, briefly. */
+.floats{position:fixed;right:max(16px,env(safe-area-inset-right));bottom:max(110px,calc(env(safe-area-inset-bottom) + 110px));z-index:15;display:flex;flex-direction:column;align-items:flex-end;gap:8px;pointer-events:none}
+.float{display:flex;align-items:center;gap:8px;padding:6px 14px 6px 8px;border-radius:99px;background:var(--panel);border:1px solid var(--line);box-shadow:0 10px 26px -8px rgba(20,10,40,.45);max-width:min(70vw,280px)}
+.float .fe{font-size:30px;line-height:1}
+.float .fw{font-weight:700;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media (prefers-reduced-motion:no-preference){.float{animation:floatup 2.6s ease-out both}}
+@keyframes floatup{0%{opacity:0;transform:translateY(14px) scale(.6)}10%{opacity:1;transform:translateY(0) scale(1.08)}18%{transform:scale(1)}75%{opacity:1;transform:translateY(-18px)}100%{opacity:0;transform:translateY(-30px)}}
+/* the symbol picker during a game: a dialog, whose padding is on the box inside, so a click on the
+   dialog itself is a click outside the box (overlays.js closes it then) */
+.markdlg{padding:0;border:1px solid var(--line);border-radius:20px;background:var(--panel);color:var(--ink);max-width:min(92vw,360px)}
+.markdlg::backdrop{background:rgba(10,6,18,.55)}
+.markbox{padding:20px}
+.markbox h2{margin:0 0 4px;font-size:22px}
+.markbox p{margin:0 0 12px;font-size:15px}
+.markgrid{display:grid;grid-template-columns:repeat(4,52px);gap:8px;justify-content:center}
+.markgrid .markpick{width:52px;height:52px;font-size:26px}
+.markbox .actions{justify-content:flex-end;margin-top:16px}
+/* on the landing page after staying behind: where the others went, and a way to join them (setup.js);
+   first in the form, invited or not */
+.enter>.joinothers,.enter.invited>.joinothers{order:-1;display:flex;flex-direction:column;align-items:flex-start;gap:10px;padding:12px 14px;border-radius:14px;background:color-mix(in srgb,var(--sun) 35%,var(--panel))}
+.joinothers p{margin:0;font-weight:600}
 
 @media (prefers-reduced-motion:no-preference){
   .panel.arrive>*{animation:rise .35s ease-out both;animation-delay:var(--age,0s)}

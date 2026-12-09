@@ -11,7 +11,7 @@ import { soundOn } from '../../common/sound.js';
 import { rememberFocus, restoreFocus, announce, holdWhileBusy, coerceView, esc, fresh } from '../../common/dom.js';
 import { armed, inviteBox, signal, confetti } from '../../common/page.js';
 import { reactionsBar } from '../../common/chat.js';
-import { markHtml } from '../../common/profile.js';
+import { markHtml, myMarkButton } from '../../common/profile.js';
 import { moveRoomBox } from '../../common/games.js';
 /** @import { View, Local, PageState } from './types.d.ts' */
 
@@ -150,9 +150,11 @@ function playerItem(/** @type {View} */ V, id) {
     canHost ? `<button class="x" data-act="handoff" data-id="${esc(id)}" title="Move the game to ${esc(p.name)}’s browser">${sure('handoff') ? 'Sure? Make host' : 'Make host'}</button>` : '',
     canRemove ? `<button class="x" data-act="kick" data-id="${esc(id)}" title="Remove ${esc(p.name)} from the room">${sure('kick') ? 'Sure? Remove' : 'Remove'}</button>` : '',
   ].join('');
+  // in the waiting room, your own symbol is a button that lets you pick another (setup.js opens the picker)
+  const mark = id === V.me && V.phase === 'lobby' ? myMarkButton(p.mark) : markHtml(p.mark);
   return `<li>
     <i class="dot${p.online ? ' on' : ''}" title="${p.online ? 'Online' : 'Offline'}"></i>
-    <span class="who"><span class="pn">${markHtml(p.mark)}${esc(p.name)}</span>
+    <span class="who"><span class="pn">${mark}${esc(p.name)}</span>
       ${id === V.me ? '<em>you</em>' : ''}${id === V.host ? '<em>host</em>' : ''}
       ${encrypting ? '<em class="enc">encryptor</em>' : ''}${sees ? '<em class="seer" title="The host lets them see both teams’ words this game">sees all</em>' : ''}${p.online ? '' : '<em>offline</em>'}</span>
     ${actions ? `<span class="acts">${actions}</span>` : ''}
@@ -271,7 +273,10 @@ function lobby(/** @type {View} */ V, /** @type {Local} */ L) {
       ${V.myTeam === t ? `<p class="here">You’re on ${TN[t]}</p>` : `<button class="btn team" data-act="team" data-team="${t}">Join ${TN[t]}</button>`}
     </div>`;
   };
-  const watchers = V.spectators.map((id) => `<span class="pn">${nameHtml(V, id)}${id === V.me ? ' (you)' : ''}</span>`).join(', ');
+  // someone watching can change their symbol here too, as a player does in their team's list
+  const watchers = V.spectators.map((id) => (id === V.me
+    ? `<span class="pn">${myMarkButton(V.players[id]?.mark)}${esc(nameOf(V, id))} (you)</span>`
+    : `<span class="pn">${nameHtml(V, id)}</span>`)).join(', ');
   const watchRow = `<div class="watchers"><b>Watching:</b> ${watchers || '<span class="mute">nobody</span>'}
     ${V.myTeam ? '<button class="btn ghost sm" data-act="watch">Watch instead</button>' : ''}</div>`;
   const ready = TEAMS.every((t) => V.teams[t].members.filter((id) => V.players[id]?.online).length >= 2);
@@ -380,6 +385,9 @@ const intelBox = (/** @type {View} */ V) => `<div class="tx t${OPP[V.myTeam]}"><
  * A row of 1–4 buttons per clue. `draft` marks the picked digits; null shows
  * none. `labels` puts a word under each number: your words, or your notes.
  * `by` names who set each clue's number (plain text, '' for nobody).
+ * A row you can change takes focus (click its clue), so a number key sets its
+ * number (main.js); its id brings focus back after a rebuild, and a row that
+ * can't be changed any more has none, so focus moves on to the lock bar.
  */
 function pickerRows(which, clues, draft, editable, labels = null, by = null) {
   return clues.map((c, i) => {
@@ -391,8 +399,65 @@ function pickerRows(which, clues, draft, editable, labels = null, by = null) {
       const aria = `${v}${label ? ': ' + label : ''}${on && who ? `, set by ${who}` : ''}`;
       return `<button class="d${on ? ' on' : ''}" id="pk-${which}-${i}-${v}" ${attrs} aria-pressed="${on}" aria-label="${aria}"><b>${v}</b>${label ? `<small>${label}</small>` : ''}</button>`;
     });
-    return `<div class="row${labels ? ' wide' : ''}"><span class="clue">${esc(c)}${who ? `<small class="by" aria-hidden="true">set by ${who}</small>` : ''}</span><div class="pick" role="group" aria-label="Number for clue ${i + 1}">${buttons.join('')}</div></div>`;
+    const keys = editable
+      ? ` id="row-${which}-${i}" data-row="${which}" data-i="${i}" tabindex="-1" role="group" aria-keyshortcuts="1 2 3 4"
+        aria-label="Clue ${i + 1}, ${esc(c)}: ${draft?.[i] ? `number ${esc(draft[i])}` : 'no number yet'}"`
+      : '';
+    return `<div class="row${labels ? ' wide' : ''}"${keys}><span class="clue">${esc(c)}${who ? `<small class="by" aria-hidden="true">set by ${who}</small>` : ''}</span><div class="pick" role="group" aria-label="Number for clue ${i + 1}">${buttons.join('')}</div></div>`;
   }).join('');
+}
+
+/**
+ * What tapping a number (`toggle`) or typing one sends for clue i: your team's pick at its own code
+ * ('decode') or the other team's ('intercept'), or the guess of someone watching at a team's code
+ * ('predA', 'predB'). The number to set is sent, not a toggle, so two teammates tapping the same one
+ * agree; tapping the number already set clears it (0). Null when there's nothing to send: a key for
+ * the number the clue already has, or a row that isn't one of these.
+ */
+export function pickAction(/** @type {View} */ V, which, i, v, toggle = false) {
+  const pred = /^pred([AB])$/.exec(which);
+  const T = V.myTeam ? V.teams[V.myTeam] : null;
+  if (!pred && !(T && (which === 'decode' || which === 'intercept'))) return null;
+  const now = pred ? V.myPred?.[pred[1]]?.[i] : T.draft?.[which]?.[i];
+  if (now === v && !toggle) return null;
+  const to = now === v ? 0 : v;
+  return pred ? { type: 'predict', team: pred[1], i, v: to } : { type: 'pick', k: which, i, v: to };
+}
+
+/**
+ * What a key does in the guess step with focus on a clue row you can change (`which`, clue `i`; see
+ * pickerRows). 1 to 4 sets that clue's number and moves on to the next clue, so a code goes in as
+ * it's typed ({ send, next }; send is null if the clue has that number already). Enter locks in once
+ * your team has a number for every clue ({ send }), or says how many are left ({ say }), for whoever
+ * decides for the team. Null for any other key.
+ */
+export function guessKey(/** @type {View} */ V, key, which, i) {
+  if (!V || V.phase !== 'guess') return null;
+  if (['1', '2', '3', '4'].includes(key)) return { send: pickAction(V, which, i, +key), next: true };
+  if (key !== 'Enter' || !V.myTeam || V.teams[V.myTeam].myLock || !guessRole(V).decides) return null;
+  const { needed, missing } = picksLeft(V);
+  return missing ? { say: `${needed - missing} of ${needed} picked. Give every clue a number, then press Enter to lock in.` } : { send: { type: 'lock' } };
+}
+
+/**
+ * How this player guesses this round. The encryptor stays quiet while a teammate is around to decode,
+ * and decides for the team once they've all been gone a while: soloLeft is ms until then (0 once they
+ * may), or null while nobody has dropped out.
+ */
+function guessRole(/** @type {View} */ V) {
+  const T = V.teams[V.myTeam];
+  const encryptor = T.enc === V.me;
+  const soloLeft = encryptor && T.soloIn != null ? waitLeft(T.soloIn) : null;
+  return { encryptor, soloLeft, alone: soloLeft === 0, decides: !encryptor || soloLeft === 0 };
+}
+
+/** How many numbers your team must pick to lock in, and how many are still blank: your own clues, and from round 2 the other team's (rules.js). */
+function picksLeft(/** @type {View} */ V) {
+  const draft = V.teams[V.myTeam].draft || { decode: [], intercept: [] };
+  const canIntercept = V.round >= INTERCEPT_FROM;
+  const needed = draft.decode.length + (canIntercept ? draft.intercept.length : 0);
+  const missing = draft.decode.filter((v) => !v).length + (canIntercept ? draft.intercept.filter((v) => !v).length : 0);
+  return { needed, missing };
 }
 
 /**
@@ -412,11 +477,8 @@ export function teamUnread(/** @type {View} */ V, /** @type {Local} */ L) {
 
 function guessPhase(/** @type {View} */ V, /** @type {Local} */ L) {
   const k = V.myTeam, o = OPP[k], T = V.teams[k], O = V.teams[o];
-  const iAmEncryptor = T.enc === V.me;
   // An encryptor whose teammates have all been gone a while decodes and locks in themselves, so the game can go on.
-  const soloLeft = iAmEncryptor && T.soloIn != null ? waitLeft(T.soloIn) : null;
-  const alone = soloLeft === 0;
-  const decides = !iAmEncryptor || alone;
+  const { encryptor: iAmEncryptor, soloLeft, alone, decides } = guessRole(V);
   const locked = T.myLock;
   const canIntercept = V.round >= INTERCEPT_FROM;
 
@@ -437,9 +499,7 @@ function guessPhase(/** @type {View} */ V, /** @type {Local} */ L) {
     ${intel(V)}</div>`;
 
   // Locking in needs a number for every clue: your own team's, and from round 2 the other team's (rules.js).
-  const draft = T.draft || { decode: [], intercept: [] };
-  const needed = draft.decode.length + (canIntercept ? draft.intercept.length : 0);
-  const missing = draft.decode.filter((v) => !v).length + (canIntercept ? draft.intercept.filter((v) => !v).length : 0);
+  const { needed, missing } = picksLeft(V);
   const lockButton = missing
     ? `<button class="btn team t${k}" data-act="lock" disabled>Lock in</button>`
     : `<button class="btn team t${k}" data-act="lock">Lock in<span class="wide"> our answers</span></button>`;
@@ -638,19 +698,59 @@ function overPhase(/** @type {View} */ V) {
  * lists them). The room code, the game's number in the room and both teams' words (everyone sees
  * them once a game is over) name it: the same on a reload or a hand-off, and different for the
  * next game, or for another night's room that happens to get the same code.
+ * For the night's summary it also names the winners and the game's best clue (clueHighlight).
  * @returns {import('../../common/records.js').Result}
  */
 export function resultRecord(/** @type {View} */ V) {
   const words = TEAMS.map((t) => (V.teams[t].words || []).join(',')).join('|');
   const k = V.myTeam, w = V.winner;
+  const names = (t) => V.teams[t].members.map((id) => V.players[id]?.name).filter(Boolean);
+  const highlight = clueHighlight(V);
   return {
     game: 'crosstalk/',
     key: `${V.room}:${V.gameNo}:${words}`,
     room: V.room,
     outcome: !k ? 'watched' : !w ? 'draw' : k === w ? 'won' : 'lost',
     summary: `${w ? `${TN[w]} won.` : 'A draw.'} ${V.reason}`.trim(),
-    players: TEAMS.flatMap((t) => V.teams[t].members.map((id) => V.players[id]?.name).filter(Boolean)),
+    players: TEAMS.flatMap(names),
+    winners: w ? names(w) : [],
+    ...(highlight ? { highlight } : {}),
   };
+}
+
+/**
+ * The game's clue worth retelling, for the night's summary, as one plain line: “orbit” by Cy, for
+ * railway. The one leading the best-clue vote, sized by its votes (a tie goes to the same clue on
+ * every screen: the vote's order comes from the host); before anyone votes, the trickiest clue, size 0.
+ * Null if there's neither.
+ * @returns {import('../../common/records.js').Highlight | null}
+ */
+export function clueHighlight(/** @type {View} */ V) {
+  const line = (text, enc, t, d) => {
+    const word = V.teams[t].words?.[d - 1];
+    return `“${text}” by ${nameOf(V, enc)}${word ? `, for ${word}` : ''}`;
+  };
+  const top = V.votes?.[0];
+  const best = top ? findClue(V, top.clue) : null;
+  if (best) {
+    const h = V.teams[best.team].history.find((x) => x.r === best.r);
+    return { kind: 'clue', text: line(best.text, best.enc, best.team, h?.code[best.i]), size: top.n };
+  }
+  const trick = trickiestClue(V);
+  return trick ? { kind: 'clue', text: line(trick.clue, trick.enc, trick.t, trick.d), size: 0 } : null;
+}
+
+/**
+ * The record to note again, or null. `noted` is the finished game this tab noted when it saw it end
+ * (main.js); while that game's result is up, the best-clue vote can change its highlight (another clue
+ * leads, or the leader gains a vote), and the night's summary should have the latest. A tab that
+ * didn't see the game end noted nothing, so it has nothing to note again.
+ * @param {import('../../common/records.js').Result | null} noted
+ */
+export function resultAgain(noted, /** @type {View | null} */ V) {
+  if (!noted || V?.phase !== 'over') return null;
+  const r = resultRecord(V);
+  return r.key === noted.key && JSON.stringify(r.highlight) !== JSON.stringify(noted.highlight) ? r : null;
 }
 
 // ---------------------------------------------------------------- phases (watching)
@@ -809,6 +909,7 @@ const howTo = (/** @type {View} */ V) => `<section class="card howto"><h3 class=
   <li>Your team guesses your code. From round 2, you also try to guess the other team’s.</li>
   <li>Guess theirs right: one intercept. Miss your own: one fumble.</li>
   <li>${stakesRule(V)}</li></ol>
+  <p class="mute">On a keyboard, when guessing: click a clue and type its number, 1 to 4. The next clue is then ready for its number, so 3, 1, 4 puts in a whole code, and Enter locks in.</p>
   <p class="mute">People watching can guess both codes each round, just for fun. After the game come the awards: the trickiest clue (one its own team got and the other team put on the wrong number; if several did, the one whose word already had the most clues), the most intercepted encryptor, and everyone’s vote for the best clue.</p></section>`;
 
 const prefs = () =>

@@ -2,16 +2,20 @@
 // game's page does the same way: the landing form (create, join, rejoin, and
 // the symbol shown by your name), the invite (copy, share, QR code), leaving,
 // handing the game over, removing a player, the sound switch, rejoining after
-// a reload, taking the room to another game, and keeping the host's screen on.
-// Each game's main.js calls startPage() once, then handles its own buttons and
-// forms.
+// a reload, taking the room to another game (with a heads-up first), changing
+// your symbol during a game, quick reactions, checking the connection when a
+// phone wakes up, and keeping the host's screen on. Each game's main.js calls
+// startPage() once, then handles its own buttons and forms.
 import * as net from './net.js';
-import { session, local, load, save, remove, savedName, recentRoom } from './storage.js';
+import { session, local, load, save, remove, savedName, recentRoom, noteMovedOn } from './storage.js';
 import { setSound, soundOn, unlockAudio } from './sound.js';
 import { toast, showError, setHash, showRejoin, armed, inviteLink, canShare } from './page.js';
 import { MARKS, MARK_NAMES, cleanMark, savedMark, saveMark } from './profile.js';
-import { GAMES } from './games.js';
+import { GAMES, roomToReopen, tokenFor } from './games.js';
 import { keepAwake } from './awake.js';
+import { REACTIONS, isReaction } from './chat.js';
+import { announceMessage } from './dom.js';
+import { showHeadsUp, hideHeadsUp, floatReaction, openMarkPicker, closeMarkPicker } from './overlays.js';
 
 /** @type {(s: string) => any} */
 const $ = (s) => document.querySelector(s);
@@ -20,6 +24,9 @@ const NO_LIBRARY = 'The connection library didn’t load. Check your internet co
 // { game, room, host (true: create it), name, mark, hostName, at }. Read once, by that game's page.
 const GO_KEY = 'gn-go';
 const GO_FRESH = 60000; // ms: an older note is stale (the tab went somewhere else first)
+const HEADS_UP = 6000; // ms everyone has to see where the room is going, and to choose to stay, before it goes
+const HEADS_UP_LATE = 8000; // a heads-up whose go hasn't come this long after its time is dropped (the host's page went, say)
+const seconds = (n) => `${n} second${n === 1 ? '' : 's'}`;
 
 /**
  * @param {object} o
@@ -46,6 +53,7 @@ export function startPage(o) {
       state.viewAt = Date.now();
       o.onView?.(before, state.view);
     }
+    if (state.view) hideJoinOthers(); // in a room again
     render();
     // While this tab is still trying to get into a room, it can stop (and keep the room for Rejoin).
     const cancel = document.getElementById('cancel');
@@ -62,14 +70,23 @@ export function startPage(o) {
     onFail: showError,
     onRoom: setHash,
     onLeft() {
-      for (const key in state.local) delete state.local[key];
-      setHash('');
-      update({ view: null, status: '' });
-      showRejoin(keys);
+      dropMove();
+      toLanding();
     },
-    // the host is taking everyone to another game: follow, as the same person
-    onGo: (go) => travel(go.game, go.room, { host: false, name: go.name, mark: go.mark, hostName: go.host }),
+    onGoSoon: headsUp,
+    onGoOff: calledOff,
+    onGo: follow,
+    onReact: reacted,
   });
+
+  /** Back to the landing page, with nothing left over from the room. */
+  function toLanding() {
+    closeMarkPicker();
+    for (const key in state.local) delete state.local[key];
+    setHash('');
+    update({ view: null, status: '' });
+    showRejoin(keys);
+  }
 
   // ---------------------------------------------------------------- landing
 
@@ -153,31 +170,178 @@ export function startPage(o) {
     const g = GAMES.find((x) => x.path === path);
     if (!g || g === here) return;
     save(session, GO_KEY, { ...plan, game: path, room, at: Date.now() });
+    noteMovedOn(keys); // the room here is empty now: the home page stops offering it, until the room comes back
     net.stepOut(); // the others are going too; a reload of this page won't go back into the old room
     location.assign(new URL(`../${path}#${room}`, location.href).href);
   }
 
-  /** Host: takes everyone in the room to a new room in the game at `path` (moveRoomBox in games.js). */
+  // The heads-up before the room moves (see Moving on in net.js). The host's page counts down and
+  // then says go; each player's page shows the same countdown, and follows on go unless they chose
+  // to stay. Only one move at a time.
+  let moving = null; // host: { title, timer } while the room is about to move
+  let soon = null; // player: { game, room, host, title, back, until, stay, timer } the host's heads-up
+
+  /** Takes the heads-up away, on either side, and forgets the move. */
+  function dropMove() {
+    clearTimeout(moving?.timer);
+    clearTimeout(soon?.timer);
+    moving = soon = null;
+    hideHeadsUp();
+  }
+
+  /**
+   * Host: takes everyone in the room to the game at `path` (moveRoomBox in games.js), after a
+   * heads-up. A room this browser hosted in that game tonight is opened again, as it was;
+   * otherwise it's a new room.
+   */
   function moveTo(path) {
     const g = GAMES.find((x) => x.path === path);
     const V = state.view;
     if (!g || g === here || !V || V.host !== V.me) return;
-    const room = net.newRoomCode();
-    const host = net.moveRoom(path, room);
+    if (moving) return toast('The room is already about to move.');
+    const again = roomToReopen(g.keys);
+    const room = again?.room || net.newRoomCode();
+    const host = net.moveRoom(path, room, HEADS_UP);
     if (!host) return toast('The room can’t move just now. Try again in a moment.');
-    toast(`Taking everyone to ${g.title}…`);
-    // a moment for the message to leave before this page (and the room with it) goes
-    setTimeout(() => travel(path, room, { host: true, name: host.name || savedName() || 'Host', mark: host.mark }), 400);
+    const until = Date.now() + HEADS_UP;
+    moving = {
+      title: g.title,
+      timer: setTimeout(() => {
+        dropMove();
+        if (!net.moveRoomNow()) return; // called off meanwhile
+        // a moment for the message to leave before this page (and the room with it) goes
+        setTimeout(() => travel(path, room, { host: true, name: host.name || savedName() || 'Host', mark: host.mark, cid: again?.cid }), 400);
+      }, HEADS_UP),
+    };
+    closeMarkPicker(); // it would keep the heads-up out of reach
+    showHeadsUp({
+      text: again ? `Taking everyone back to ${g.title}, room ${room}` : `Taking everyone to ${g.title}`,
+      then: (n) => (n ? `Going in ${seconds(n)}` : 'Going…'),
+      until,
+      button: 'Call it off',
+      onButton: callOff,
+    });
   }
 
-  /** Arrives from another game's room (see travel): creates the new room, or joins it once the host has. */
+  /** Host: calls off the move during the heads-up. Everyone stays. */
+  function callOff() {
+    if (!moving) return;
+    net.callOffMove();
+    dropMove();
+    toast('Called off. Everyone stays here.');
+  }
+
+  /** Player: the host is about to take everyone to another game. */
+  function headsUp(s) {
+    const g = GAMES.find((x) => x.path === s.game);
+    if (!g || g === here) return;
+    // the same heads-up again (after reconnecting, say) keeps the choice to stay
+    const stay = !!soon && soon.stay && soon.game === s.game && soon.room === s.room;
+    clearTimeout(soon?.timer);
+    soon = {
+      ...s, title: g.title, stay, until: Date.now() + s.wait,
+      back: !!tokenFor(g.keys, s.room), // a room this browser was in earlier tonight
+      timer: setTimeout(dropMove, s.wait + HEADS_UP_LATE),
+    };
+    closeMarkPicker(); // it would keep the heads-up out of reach
+    showSoon();
+  }
+
+  function showSoon() {
+    const { host, title, back, stay, until } = soon;
+    const to = `${back ? 'back ' : ''}to ${title}`;
+    showHeadsUp(
+      stay
+        ? { text: `You’re staying here. ${host} is taking the others ${to}.`, then: (n) => (n ? `They go in ${seconds(n)}` : 'They’re going…'), until, button: 'Come along', onButton: toggleStay }
+        : { text: `${host} is taking everyone ${to}`, then: (n) => (n ? `Going in ${seconds(n)}` : 'Going…'), until, button: 'Stay here', onButton: toggleStay },
+    );
+  }
+
+  function toggleStay() {
+    if (!soon) return;
+    soon.stay = !soon.stay;
+    showSoon();
+  }
+
+  /** The move is off: the host called it off, or handed the game on. */
+  function calledOff() {
+    const what = moving || soon;
+    if (!what) return;
+    dropMove();
+    toast(`The move to ${what.title} is off. Everyone stays here.`);
+  }
+
+  /** Player: the host is taking everyone to another game now. Follow, as the same person, unless staying. */
+  function follow(go) {
+    const g = GAMES.find((x) => x.path === go.game);
+    if (!g || g === here) return;
+    const stay = !!soon && soon.stay && soon.game === go.game && soon.room === go.room;
+    dropMove();
+    if (!stay) return travel(go.game, go.room, { host: false, name: go.name, mark: go.mark, hostName: go.host });
+    // Staying: the room here goes with its host, so this page goes back to its first page, with a way
+    // to join the others later.
+    noteMovedOn(keys);
+    net.stepOut();
+    toLanding();
+    showJoinOthers(go, g);
+  }
+
+  let othersBox = null;
+  /** On the landing page, after staying behind: where the others went, and a button to join them. */
+  function showJoinOthers(go, g) {
+    hideJoinOthers();
+    const form = $('#enter');
+    if (!form) return;
+    const box = document.createElement('div');
+    box.className = 'joinothers';
+    box.setAttribute('role', 'status');
+    const p = document.createElement('p');
+    p.textContent = `${go.host || 'The host'} took everyone else to ${g.title}, room ${go.room}.`;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn';
+    b.textContent = `Join them in ${g.title}`;
+    b.addEventListener('click', () => {
+      const name = o.clean($('#name')?.value, 20) || go.name;
+      travel(go.game, go.room, { host: false, name, mark: savedMark(), hostName: go.host });
+    });
+    box.append(p, b);
+    form.prepend(box);
+    othersBox = box;
+  }
+  function hideJoinOthers() {
+    othersBox?.remove();
+    othersBox = null;
+  }
+
+  /**
+   * Arrives from another game's room (see travel): creates the room, or joins it once the host has.
+   * A host coming back to a room this browser hosted tonight opens it again as it was; a player who
+   * was in it comes back as themselves (same seat or team, same scoreboard row).
+   */
   function arrive(go) {
-    const player = { cid: net.newPlayerId(), name: o.clean(go.name, 20), mark: cleanMark(go.mark), room: null, host: !!go.host };
-    if (player.host) net.host(player, go.room, false);
-    else net.join(player, go.room, true, o.clean(go.hostName, 20) || 'the host');
+    const name = o.clean(go.name, 20), mark = cleanMark(go.mark);
+    if (go.host) {
+      const again = roomToReopen(keys);
+      if (again && again.room === go.room && again.cid === go.cid) net.host({ cid: again.cid, name, mark, room: null, host: true }, go.room, true);
+      else net.host({ cid: net.newPlayerId(), name, mark, room: null, host: true }, go.room, false);
+    } else {
+      net.join({ cid: tokenFor(keys, go.room) || net.newPlayerId(), name, mark, room: null, host: false }, go.room, true, o.clean(go.hostName, 20) || 'the host');
+    }
+  }
+
+  // ---------------------------------------------------------------- reactions
+
+  /** Someone in the room (perhaps this player) sent a reaction: it floats up over the page for a moment. */
+  function reacted(r) {
+    const mine = !!state.view && r.from === state.view.me;
+    floatReaction(r.e, mine ? 'You' : `${r.mark ? r.mark + ' ' : ''}${r.name}`);
+    if (!mine) announceMessage(`${r.name}: ${REACTIONS.find(([e]) => e === r.e)?.[1] || r.e}`);
   }
 
   // ---------------------------------------------------------------- the symbol by your name
+
+  let showSavedMark = () => {}; // brings the landing page's picker up to date
 
   /** Adds the symbol picker under the name field: one row of symbols, folded away until opened. */
   function addMarkPicker() {
@@ -220,8 +384,24 @@ export function startPage(o) {
     box.append(summary, list);
     field.after(box);
     show();
+    showSavedMark = show;
   }
   addMarkPicker();
+
+  /** During a game: the picker over the page (overlays.js). The new symbol is saved, and the host told. */
+  function changeMark() {
+    const V = state.view;
+    const mine = V?.players?.[V.me];
+    openMarkPicker({
+      current: mine ? mine.mark || '' : savedMark(), // the one the room shows by your name
+      onPick(m) {
+        saveMark(m);
+        showSavedMark();
+        net.setMyMark(m);
+        announceMessage(m ? `Your symbol is now ${MARK_NAMES[m]}.` : 'You have no symbol now.');
+      },
+    });
+  }
 
   // ---------------------------------------------------------------- two-click confirms
 
@@ -259,7 +439,8 @@ export function startPage(o) {
     else if (a === 'move-game') {
       const path = b.dataset.game;
       confirmThen('move:' + path, () => moveTo(path));
-    }
+    } else if (a === 'mymark') changeMark();
+    else if (a === 'react' && isReaction(b.dataset.emoji)) net.react(b.dataset.emoji);
     else if (a === 'sound') {
       setSound(!soundOn());
       render();
@@ -305,10 +486,15 @@ export function startPage(o) {
     joinLabel();
   }
 
-  // A wake lock goes when the page is hidden: take it again on coming back (awake.js).
+  // Coming back into view: a wake lock goes when the page is hidden, so take it again (awake.js);
+  // and a phone that slept may have lost its connection without a word, so check it now rather
+  // than at the next ping (net.js, Waking up). The same when the network comes back.
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') keepAwake(net.hostingForOthers());
+    if (document.visibilityState !== 'visible') return;
+    keepAwake(net.hostingForOthers());
+    net.checkConnection();
   });
+  addEventListener('online', () => net.checkConnection());
 
   // Browsers only start audio after a click or key press.
   document.addEventListener('pointerdown', unlockAudio, { capture: true });

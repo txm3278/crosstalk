@@ -4,7 +4,7 @@ import { test, describe, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { page } from '../../common/testing/dom-stub.js';
 import { newGame, addPlayer, act, viewFor, members, shiftClock, TEAMS, OPP } from '../js/rules.js';
-import { state, render, cleanView, recapText, pageTitle, trickiestClue, mostIntercepted, resultRecord } from '../js/ui.js';
+import { state, render, cleanView, recapText, pageTitle, trickiestClue, mostIntercepted, resultRecord, resultAgain, pickAction, guessKey } from '../js/ui.js';
 
 /** Draws the screen as player `id` sees it, through the same cleaning as a view from the network. */
 function draw(S, id, now = Date.now()) {
@@ -33,6 +33,27 @@ function playThrough(S) {
     assert.equal(act(S, g, { type: 'lock' }), null);
   }
   assert.equal(S.phase, 'reveal');
+}
+
+/** Plays on from round 1's results to a finished game Coral wins by intercepting in rounds 2 and 3. */
+function finish(S) {
+  const next = () => {
+    for (const k of TEAMS) if (S.phase === 'reveal') act(S, members(S, k)[0], { type: 'next' });
+  };
+  for (let r = 2; r < 6; r++) {
+    next();
+    if (S.phase === 'over') return;
+    for (const k of TEAMS) assert.equal(act(S, S.teams[k].enc, { type: 'clues', clues: [`zq${r}a`, `zq${r}b`, `zq${r}c`] }), null);
+    for (const k of TEAMS) {
+      const g = guesser(S, k), O = S.teams[OPP[k]];
+      S.teams[k].code.forEach((v, i) => act(S, g, { type: 'pick', k: 'decode', i, v }));
+      // Coral intercepts; Cobalt guesses Coral's code with its first two numbers swapped
+      const theirs = k === 'A' ? O.code : [O.code[1], O.code[0], O.code[2]];
+      theirs.forEach((v, i) => act(S, g, { type: 'pick', k: 'intercept', i, v }));
+      assert.equal(act(S, g, { type: 'lock' }), null);
+    }
+  }
+  assert.fail('the game should have ended');
 }
 
 beforeEach(() => {
@@ -377,27 +398,6 @@ describe('Crosstalk screens', () => {
 });
 
 describe('Crosstalk screens: picked ideas', () => {
-  /** Plays on from round 1's results to a finished game Coral wins by intercepting in rounds 2 and 3. */
-  function finish(S) {
-    const next = () => {
-      for (const k of TEAMS) if (S.phase === 'reveal') act(S, members(S, k)[0], { type: 'next' });
-    };
-    for (let r = 2; r < 6; r++) {
-      next();
-      if (S.phase === 'over') return;
-      for (const k of TEAMS) assert.equal(act(S, S.teams[k].enc, { type: 'clues', clues: [`zq${r}a`, `zq${r}b`, `zq${r}c`] }), null);
-      for (const k of TEAMS) {
-        const g = guesser(S, k), O = S.teams[OPP[k]];
-        S.teams[k].code.forEach((v, i) => act(S, g, { type: 'pick', k: 'decode', i, v }));
-        // Coral intercepts; Cobalt guesses Coral's code with its first two numbers swapped
-        const theirs = k === 'A' ? O.code : [O.code[1], O.code[0], O.code[2]];
-        theirs.forEach((v, i) => act(S, g, { type: 'pick', k: 'intercept', i, v }));
-        assert.equal(act(S, g, { type: 'lock' }), null);
-      }
-    }
-    assert.fail('the game should have ended');
-  }
-
   test('chat has the quick reactions, and symbols go before names in the lists and chat', () => {
     const S = started();
     S.players.p3.mark = '🦊';
@@ -555,15 +555,159 @@ describe('Crosstalk screens: picked ideas', () => {
     const host = seen('h');
     assert.deepEqual({ ...host, key: '' }, {
       game: 'crosstalk/', key: '', room: 'ABCDE', outcome: 'won',
-      summary: 'Coral won. Coral intercepted two codes.', players: ['Host', 'Sam', 'Pat', 'Alex'],
-    });
+      summary: 'Coral won. Coral intercepted two codes.', players: ['Host', 'Sam', 'Pat', 'Alex'], winners: ['Host', 'Sam'],
+    }, 'no clue to remember in a game with no rounds played');
     assert.equal(seen('p2').outcome, 'lost');
     assert.equal(seen('w').outcome, 'watched');
     assert.equal(seen('p2').key, host.key, 'everyone, and every reload, notes the same game');
     S.winner = null;
     assert.equal(seen('p2').outcome, 'draw');
+    assert.deepEqual(seen('p2').winners, []);
     assert.equal(act(S, 'h', { type: 'again' }), null);
     Object.assign(S, { phase: 'over', winner: 'B' });
     assert.notEqual(seen('h').key, host.key, 'the next game is another');
+  });
+});
+
+/** Player `id`'s view, cleaned as one from the network. */
+const look = (S, id, now = Date.now()) => cleanView(JSON.parse(JSON.stringify(viewFor(S, id, now))));
+
+describe('Crosstalk screens: number keys, your symbol, the night’s summary', () => {
+  test('while guessing, your clues take number keys, each moving on to the next clue; Enter locks in once all have one', () => {
+    const S = started();
+    for (const k of TEAMS) assert.equal(act(S, S.teams[k].enc, { type: 'clues', clues: ['zqa', 'zqb', 'zqc'] }), null);
+    const g = guesser(S, 'A'), enc = S.teams.A.enc, code = S.teams.A.code;
+    const html = draw(S, g);
+    assert.match(html, /<div class="row wide" id="row-decode-0" data-row="decode" data-i="0" tabindex="-1" role="group" aria-keyshortcuts="1 2 3 4"\s+aria-label="Clue 1, zqa: no number yet">/);
+    assert.equal(html.match(/data-row=/g).length, 3, 'no intercepts in round 1');
+    assert.ok(!draw(S, enc).includes('data-row='), 'the encryptor stays quiet');
+    assert.deepEqual(guessKey(look(S, g), 'Enter', 'decode', 0), { say: '0 of 3 picked. Give every clue a number, then press Enter to lock in.' });
+    // typing the code, 3, 1, 4: each key sets its clue's number and moves on
+    code.forEach((v, i) => {
+      const r = guessKey(look(S, g), String(v), 'decode', i);
+      assert.deepEqual(r, { send: { type: 'pick', k: 'decode', i, v }, next: true });
+      assert.equal(act(S, g, r.send), null);
+    });
+    assert.deepEqual(S.teams.A.draft.decode, code);
+    assert.deepEqual(guessKey(look(S, g), String(code[2]), 'decode', 2), { send: null, next: true }, 'the number it has already: nothing to send');
+    assert.match(draw(S, g), new RegExp(`aria-label="Clue 1, zqa: number ${code[0]}"`));
+    for (const key of ['5', '0', 'a', ' ', 'ArrowDown']) assert.equal(guessKey(look(S, g), key, 'decode', 0), null, key);
+    assert.equal(guessKey(look(S, enc), 'Enter', 'decode', 0), null, 'the encryptor leaves locking in to the team');
+    const lock = guessKey(look(S, g), 'Enter', 'decode', 2);
+    assert.deepEqual(lock, { send: { type: 'lock' } });
+    assert.equal(act(S, g, lock.send), null);
+    assert.ok(S.teams.A.locked);
+    assert.ok(!draw(S, g).includes('data-row='), 'locked in: the rows let go of focus, which moves on to Unlock');
+    assert.equal(guessKey(look(S, g), 'Enter', 'decode', 2), null);
+    assert.equal(guessKey(look(S, 'p4'), '1', 'decode', 0)?.send?.k, 'decode', 'the other team types its own picks');
+    S.teams.B.code.forEach((v, i) => act(S, guesser(S, 'B'), { type: 'pick', k: 'decode', i, v }));
+    assert.equal(act(S, guesser(S, 'B'), { type: 'lock' }), null);
+    assert.equal(S.phase, 'reveal');
+    assert.equal(guessKey(look(S, g), '1', 'decode', 0), null, 'only while guessing');
+  });
+
+  test('an encryptor whose teammates have all gone decodes by keys too, once the wait is over', () => {
+    const S = started();
+    for (const k of TEAMS) assert.equal(act(S, S.teams[k].enc, { type: 'clues', clues: ['zqa', 'zqb', 'zqc'] }), null);
+    const enc = S.teams.A.enc, mate = S.players[guesser(S, 'A')];
+    const t = Date.now();
+    mate.online = false;
+    mate.offlineAt = t - 5000;
+    state.viewAt = Date.now();
+    assert.equal(guessKey(look(S, enc, t), 'Enter', 'decode', 0), null);
+    assert.ok(!draw(S, enc, t).includes('data-row="decode"'));
+    assert.match(guessKey(look(S, enc, t + 15000), 'Enter', 'decode', 0).say, /^0 of 3 picked/);
+    assert.match(draw(S, enc, t + 15000), /data-row="decode"/);
+  });
+
+  test('from round 2, the other team’s clues take keys too, a number moves as with a tap, and watchers type their guesses', () => {
+    const S = started();
+    addPlayer(S, 'w', 'Jo');
+    playThrough(S);
+    for (const k of TEAMS) act(S, members(S, k)[0], { type: 'next' });
+    assert.equal(S.round, 2);
+    for (const k of TEAMS) assert.equal(act(S, S.teams[k].enc, { type: 'clues', clues: ['zqd', 'zqe', 'zqf'] }), null);
+    const enc = S.teams.A.enc;
+    const html = draw(S, enc);
+    assert.match(html, /id="row-intercept-0" data-row="intercept" data-i="0"/);
+    assert.ok(!html.includes('data-row="decode"'), 'the encryptor helps intercept, but doesn’t decode');
+    const r = guessKey(look(S, enc), '2', 'intercept', 1);
+    assert.deepEqual(r, { send: { type: 'pick', k: 'intercept', i: 1, v: 2 }, next: true });
+    assert.equal(act(S, enc, r.send), null);
+    assert.equal(act(S, enc, guessKey(look(S, enc), '2', 'intercept', 0).send), null);
+    assert.deepEqual(S.teams.A.draft.intercept, [2, 0, 0], 'a number already on another clue moves here');
+    // a tap on a clue's number clears it; that number's key leaves it
+    assert.deepEqual(pickAction(look(S, enc), 'intercept', 0, 2, true), { type: 'pick', k: 'intercept', i: 0, v: 0 });
+    assert.deepEqual(pickAction(look(S, enc), 'intercept', 0, 3, true), { type: 'pick', k: 'intercept', i: 0, v: 3 });
+    assert.equal(pickAction(look(S, enc), 'intercept', 0, 2), null);
+    // someone watching guesses both codes by keys, from one team's clues on to the other's
+    const jo = draw(S, 'w');
+    assert.deepEqual([...jo.matchAll(/id="(row-[^"]+)"/g)].map((m) => m[1]),
+      ['row-predA-0', 'row-predA-1', 'row-predA-2', 'row-predB-0', 'row-predB-1', 'row-predB-2']);
+    const p = guessKey(look(S, 'w'), '4', 'predB', 2);
+    assert.deepEqual(p, { send: { type: 'predict', team: 'B', i: 2, v: 4 }, next: true });
+    assert.equal(act(S, 'w', p.send), null);
+    assert.equal(guessKey(look(S, 'w'), '4', 'predB', 2).send, null);
+    assert.equal(guessKey(look(S, 'w'), 'Enter', 'predB', 2), null, 'nothing to lock in when watching');
+    assert.equal(pickAction(look(S, 'w'), 'watchA', 0, 1), null);
+    assert.equal(pickAction(look(S, 'w'), 'decode', 0, 1), null);
+  });
+
+  test('in the waiting room, your own symbol is a button to change it; everyone else’s stays as it is', () => {
+    const S = newGame('ABCDE', 'h');
+    for (const [id, name] of [['h', 'Host'], ['p2', 'Pat'], ['p3', 'Sam'], ['p4', 'Alex'], ['w', 'Jo']]) addPlayer(S, id, name);
+    assert.equal(act(S, 'w', { type: 'team', team: null }), null);
+    Object.assign(S.players.p3, { mark: '🦊' });
+    Object.assign(S.players.h, { mark: '🐙' });
+    const sam = draw(S, 'p3');
+    assert.match(sam, /<span class="pn"><button class="markbtn" id="mymark" type="button" data-act="mymark"[^>]*>🦊<\/button>Sam<\/span>/);
+    assert.match(sam, /<span class="pn"><span class="mark" aria-hidden="true">🐙<\/span>Host<\/span>/);
+    assert.equal(sam.match(/id="mymark"/g).length, 1);
+    const pat = draw(S, 'p2');
+    assert.match(pat, /<span class="pn"><button class="markbtn" id="mymark"[^>]*>[^<]*<\/button>Pat<\/span>/, 'with no symbol yet, a button to pick one');
+    assert.match(pat, /<span class="pn"><span class="mark" aria-hidden="true">🦊<\/span>Sam<\/span>/);
+    assert.match(draw(S, 'w'), /<b>Watching:<\/b> <span class="pn"><button class="markbtn" id="mymark"[^>]*>[^<]*<\/button>Jo \(you\)<\/span>/);
+    assert.match(draw(S, 'p3'), /<b>Watching:<\/b> <span class="pn">Jo<\/span>/);
+    assert.equal(act(S, 'h', { type: 'start' }), null);
+    const playing = draw(S, 'p3');
+    assert.ok(!playing.includes('id="mymark"'), 'not during a game');
+    assert.match(playing, /<span class="pn"><span class="mark" aria-hidden="true">🦊<\/span>Sam<\/span>/);
+  });
+
+  test('a finished game names its winners and a clue to remember: the trickiest, then the best-clue vote’s leader', () => {
+    const S = started();
+    playThrough(S);
+    finish(S);
+    const name = (id) => S.players[id].name;
+    const words = (t) => S.teams[t].words;
+    const trick = trickiestClue(look(S, 'h'));
+    const noted = resultRecord(look(S, 'p2'));
+    assert.deepEqual(noted.winners, members(S, 'A').map(name));
+    assert.deepEqual(noted.highlight, { kind: 'clue', text: `“${trick.clue}” by ${name(trick.enc)}, for ${words(trick.t)[trick.d - 1]}`, size: 0 });
+    assert.equal(resultAgain(noted, look(S, 'p2')), null, 'nothing new to note');
+    assert.equal(resultAgain(null, look(S, 'p2')), null, 'a tab that didn’t see the game end noted nothing');
+    // a vote comes in: the tab that noted the game notes it again, with the clue that leads
+    const h = S.teams.B.history[0];
+    assert.equal(act(S, 'h', { type: 'vote', clue: 'B:1:1' }), null);
+    const one = resultAgain(noted, look(S, 'p2'));
+    assert.equal(one.key, noted.key);
+    assert.deepEqual(one.highlight, { kind: 'clue', text: `“zqb” by ${name(h.enc)}, for ${words('B')[h.code[1] - 1]}`, size: 1 });
+    assert.equal(resultAgain(one, look(S, 'p2')), null);
+    // another vote for it makes it bigger; a tie goes to the same clue on every screen
+    assert.equal(act(S, 'p3', { type: 'vote', clue: 'B:1:1' }), null);
+    const two = resultAgain(one, look(S, 'p2'));
+    assert.equal(two.highlight.size, 2);
+    assert.equal(act(S, 'p3', { type: 'vote', clue: 'B:1:2' }), null);
+    const tied = resultAgain(two, look(S, 'p2'));
+    assert.deepEqual(tied.highlight, resultRecord(look(S, 'p4')).highlight);
+    assert.equal(tied.highlight.size, 1);
+    // with every vote taken back, it's the trickiest clue again
+    for (const id of ['h', 'p3']) assert.equal(act(S, id, { type: 'vote', clue: null }), null);
+    assert.deepEqual(resultAgain(tied, look(S, 'p2')).highlight, noted.highlight);
+    // the next game is another game: nothing to note again for this one
+    assert.equal(act(S, 'h', { type: 'again' }), null);
+    assert.equal(resultAgain(noted, look(S, 'p2')), null);
+    Object.assign(S, { phase: 'over', winner: null, reason: '' });
+    assert.equal(resultAgain(noted, look(S, 'p2')), null);
   });
 });

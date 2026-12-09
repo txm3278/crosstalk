@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import jsQR from 'jsqr';
 import { qrModules, qrSvg } from '../qr.js';
 import { newMessages } from '../chat.js';
-import { keysFor, recentRoom } from '../storage.js';
+import { keysFor, recentRoom, roomToOffer, noteMovedOn } from '../storage.js';
 import { roomsToRejoin, showRooms } from '../home.js';
 import { claimStatsRow } from '../scoreboard.js';
 
@@ -126,6 +126,20 @@ describe('recent rooms', () => {
       ['Outrank', 'QWERT', 'Sam', 'outrank/'],
       ['Crosstalk', 'ABCDE', 'Pat', 'crosstalk/'],
     ]);
+  });
+
+  test('a room this browser left for another game with everyone isn’t offered, until it’s back in it', () => {
+    note(ct, { cid: 'c1', name: 'Pat', room: 'ABCDE', host: false, at: now - HOUR });
+    note(or, { cid: 'c2', name: 'Pat', room: 'QWERT', host: false, at: now - 2 * HOUR });
+    noteMovedOn(ct);
+    assert.equal(roomToOffer(ct, now), null);
+    assert.equal(recentRoom(ct, now)?.room, 'ABCDE', 'still known, to come back to as the same player');
+    assert.deepEqual(roomsToRejoin(now).map((r) => r.room), ['QWERT']);
+    note(ct, { cid: 'c1', name: 'Pat', room: 'ABCDE', host: false, at: now }); // in it again: net.js notes it afresh
+    assert.equal(roomToOffer(ct, now)?.room, 'ABCDE');
+    window.localStorage.removeItem(ct.last);
+    noteMovedOn(ct);
+    assert.equal(window.localStorage.getItem(ct.last), null, 'nothing to mark, nothing made up');
   });
 
   test('the Rejoin card links back in, and puts names on the page as text', () => {

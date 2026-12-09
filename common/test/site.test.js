@@ -1,15 +1,19 @@
-// Tests for the site-wide pieces: the symbol by your name, the record of past games, taking a
-// room to another game, finding a room from its code, and keeping the host's screen on.
+// Tests for the site-wide pieces: the symbol by your name, the record of past games and the summary
+// of tonight's, taking a room to another game, finding a room from its code, and keeping the host's
+// screen on.
 import { resetNetwork, failSignIn, hangConnects, Peer } from '../testing/fake-peer.js'; // also a stand-in for the browser's storage
 import { test, describe, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { MARKS, MARK_NAMES, cleanMark, savedMark, saveMark, markHtml } from '../profile.js';
-import { results, noteResult, resultsSummary, resultsCsv, sawItEnd, MAX_RESULTS } from '../records.js';
+import { MARKS, MARK_NAMES, cleanMark, savedMark, saveMark, markHtml, myMarkButton } from '../profile.js';
+import {
+  results, noteResult, resultsSummary, resultsCsv, sawItEnd, MAX_RESULTS, isPractice, tonight, nightSummary, NIGHT_GAP, NIGHT_OVER,
+} from '../records.js';
 import { GAMES, moveRoomBox } from '../games.js';
 import { findRoom, PEER_SCRIPT } from '../probe.js';
 import { keepAwake, holdingWakeLock } from '../awake.js';
-import { tallyText, showResults } from '../home.js';
+import { tallyText, showResults, showTonight } from '../home.js';
+import { installDom, h as make } from '../testing/fake-dom.js';
 
 const tick = (ms) => {
   for (let i = 0; i < ms; i++) mock.timers.tick(1);
@@ -38,6 +42,12 @@ describe('the symbol by your name', () => {
     assert.equal(markHtml('🦉'), '<span class="mark" aria-hidden="true">🦉</span>');
     assert.equal(markHtml('<img src=x onerror=alert(1)>'), '');
     assert.equal(markHtml(undefined), '');
+  });
+
+  test('the button to change your own shows it, or a plain face for none, and nothing else', () => {
+    assert.match(myMarkButton('🦉'), /id="mymark"[^>]*data-act="mymark"[^>]*>🦉<\/button>$/);
+    assert.match(myMarkButton(''), />☺<\/button>$/);
+    assert.doesNotMatch(myMarkButton('<img src=x>'), /img/);
   });
 });
 
@@ -89,18 +99,53 @@ describe('past games', () => {
       result(5, { game: 'crosstalk/', outcome: 'won' }),
     ];
     assert.deepEqual(resultsSummary(list), [
-      { game: 'outrank/', played: 3, won: 1, lost: 1, draw: 1, watched: 1 },
-      { game: 'crosstalk/', played: 1, won: 1, lost: 0, draw: 0, watched: 0 },
+      { game: 'outrank/', practice: false, played: 3, won: 1, lost: 1, draw: 1, watched: 1 },
+      { game: 'crosstalk/', practice: false, played: 1, won: 1, lost: 0, draw: 0, watched: 0 },
     ]);
     assert.equal(tallyText(resultsSummary(list)[0]), '3 played · 1 won · 1 lost · 1 drawn · 1 watched');
     assert.equal(tallyText(resultsSummary(list)[1]), '1 played · 1 won');
   });
 
-  test('the export quotes what needs it, and names that look like formulas open as text', () => {
-    const csv = resultsCsv([result(1, { at: Date.UTC(2026, 11, 9, 20), summary: 'Ana said "hi", then won', players: ['=HYPERLINK("x")', 'Bo'] })], (g) => g.toUpperCase());
-    const [head, row] = csv.trim().split('\r\n');
-    assert.equal(head, 'Date,Game,Room,Outcome,Summary,Players');
-    assert.equal(row, '2026-12-09T20:00:00.000Z,OUTRANK/,ROOMA,won,"Ana said ""hi"", then won","\'=HYPERLINK(""x""); Bo"');
+  test('games against the practice bot are counted on a line of their own, older ones told by their summary', () => {
+    const list = [
+      result(1, { practice: true }), result(2, { summary: 'Red 13, Black 9 (practice)' }), result(3, { outcome: 'lost' }),
+      result(4, { practice: true, outcome: 'lost' }),
+    ];
+    assert.ok(isPractice(list[0]) && isPractice(list[1]) && !isPractice(list[2]));
+    assert.ok(!isPractice(result(5, { summary: 'Practice makes perfect' })));
+    assert.deepEqual(resultsSummary(list), [
+      { game: 'outrank/', practice: false, played: 1, won: 0, lost: 1, draw: 0, watched: 0 },
+      { game: 'outrank/', practice: true, played: 3, won: 2, lost: 1, draw: 0, watched: 0 },
+    ]);
+  });
+
+  test('the export quotes what needs it, names that look like formulas open as text, and says which games were practice', () => {
+    const csv = resultsCsv([
+      result(1, { at: Date.UTC(2026, 11, 9, 20), summary: 'Ana said "hi", then won', players: ['=HYPERLINK("x")', 'Bo'], winners: ['=Ana'] }),
+      result(2, { at: Date.UTC(2026, 11, 9, 21), practice: true }),
+    ], (g) => g.toUpperCase());
+    const [head, row, practice] = csv.trim().split('\r\n');
+    assert.equal(head, 'Date,Game,Room,Outcome,Practice,Summary,Players,Winners');
+    assert.equal(row, '2026-12-09T20:00:00.000Z,OUTRANK/,ROOMA,won,,"Ana said ""hi"", then won","\'=HYPERLINK(""x""); Bo",\'=Ana');
+    assert.equal(practice, '2026-12-09T21:00:00.000Z,OUTRANK/,ROOMA,won,yes,"Red 13, Black 9",Ana; Ben,');
+  });
+
+  test('a result noted again keeps when it ended and how it went, but takes who won and its highlight', () => {
+    /** @returns {import('../records.js').Highlight} */
+    const clue = (size) => ({ kind: 'clue', text: '“orbit” by Cy, for railway', size });
+    noteResult(result(1, { winners: ['Ana'], highlight: clue(0) }), 1000);
+    assert.equal(noteResult(result(1, { outcome: 'lost', at: 5, winners: ['Ana', 'Bo'], highlight: clue(2) }), 2000), false);
+    const [r] = results();
+    assert.equal(r.at, 1000);
+    assert.equal(r.outcome, 'won');
+    assert.deepEqual(r.winners, ['Ana', 'Bo']);
+    assert.deepEqual(r.highlight, clue(2));
+    noteResult(result(1), 3000);
+    assert.deepEqual(results()[0].highlight, clue(2), 'a result without one leaves it be');
+    noteResult(result(1, { highlight: null }), 3000);
+    assert.ok(!('highlight' in results()[0]), 'null takes it away');
+    noteResult(result(2, /** @type {any} */ ({ highlight: { kind: 'boast', text: 'x', size: 1 }, practice: 'yes' })), 4000);
+    assert.ok(!('highlight' in results()[0]) && !('practice' in results()[0]), 'only whole highlights, and practice only when true');
   });
 
   /** A stand-in for the card: lists that keep what's put in them, and elements made with text only. */
@@ -132,6 +177,95 @@ describe('past games', () => {
     assert.equal(li.children[0].textContent, 'Won');
     assert.match(li.children.at(-1).textContent, /<img src=x onerror=alert\(1\)>/);
     assert.ok(made.every((el) => !('innerHTML' in el)), 'nothing is set as HTML');
+  });
+});
+
+describe('tonight', () => {
+  const HOUR = 3600 * 1000, now = Date.UTC(2026, 11, 9, 23);
+  /** @param {number} n @param {Partial<import('../records.js').Result>} [extra] @returns {import('../records.js').Result} */
+  const game = (n, extra = {}) => ({
+    game: 'crosstalk/', key: `ROOMA:${n}`, room: 'ROOMA', outcome: 'won', summary: '', players: [], winners: [], ...extra,
+  });
+
+  test('tonight is the latest run of games without a long break, while it’s fresh, leaving out practice', () => {
+    const list = [
+      game(5, { at: now - HOUR }), game(4, { at: now - 2 * HOUR, practice: true }), game(3, { at: now - 3 * HOUR }),
+      game(2, { at: now - 3 * HOUR - NIGHT_GAP - 1 }), game(1, { at: now - 30 * HOUR }),
+    ];
+    assert.deepEqual(tonight(list, now).map((r) => r.key), ['ROOMA:5', 'ROOMA:3']);
+    assert.deepEqual(tonight(list, now + NIGHT_OVER), [], 'the next day, it’s over');
+    assert.deepEqual(tonight([game(1, { at: now, practice: true })], now), []);
+    assert.deepEqual(tonight([], now), []);
+  });
+
+  test('the summary says who won what in each game, and the night’s best clue and biggest comeback', () => {
+    const night = [
+      game(6, { game: 'outrank/', at: now - 1, winners: ['Bo'], highlight: { kind: 'comeback', text: 'Bo came back from 4 spaces down', size: 4 } }),
+      game(5, { game: 'outrank/', at: now - 2, winners: ['Ana'], highlight: { kind: 'comeback', text: 'Ana came back from 2 spaces down', size: 2 } }),
+      game(4, { game: 'outrank/', at: now - 3, winners: [] }),
+      game(3, { at: now - 4, winners: ['Ana', 'Cy'], highlight: { kind: 'clue', text: '“tides” by Cy, for moon', size: 1 } }),
+      game(2, { at: now - 5, winners: ['Bo', 'Di'], highlight: { kind: 'clue', text: '“orbit” by Di, for railway', size: 3 } }),
+      game(1, { at: now - 6, winners: ['Ana', 'Cy'] }),
+    ];
+    const s = nightSummary(night, (g) => ({ 'crosstalk/': 'Crosstalk', 'outrank/': 'Outrank' })[g]);
+    assert.match(s.heading, /^Game night, /);
+    assert.deepEqual(s.lines, [
+      'Crosstalk: 3 games. Wins: Ana 2, Cy 2, Bo 1, Di 1',
+      'Outrank: 3 games, 1 drawn. Wins: Ana 1, Bo 1',
+      'Best clue: “orbit” by Di, for railway',
+      'Biggest comeback: Bo came back from 4 spaces down',
+    ]);
+    assert.equal(s.text, [s.heading, ...s.lines].join('\n'));
+    assert.equal(nightSummary([]), null);
+  });
+
+  test('older results, from before games said who won, are still counted', () => {
+    const s = nightSummary([game(2, { at: now, winners: undefined, outcome: 'draw' }), game(1, { at: now - 1, winners: undefined })]);
+    assert.deepEqual(s.lines, ['crosstalk/: 2 games, 1 drawn']);
+  });
+
+  /** The home page's card, as index.html has it. */
+  function nightCard() {
+    const doc = installDom();
+    const box = make('section', { id: 'tonight', hidden: true },
+      make('p', { class: 'when' }), make('ul', { class: 'lines' }),
+      make('button', { 'data-act': 'copy-night' }), make('button', { 'data-act': 'share-night', hidden: true }), make('p', { role: 'status' }));
+    doc.body.append(box);
+    return box;
+  }
+
+  test('the home page’s card shows tonight as text, and copies it for the group chat', async () => {
+    const box = nightCard();
+    const copied = [];
+    const nav = { clipboard: { writeText: async (t) => copied.push(t) } };
+    const list = [game(1, { at: now - HOUR, winners: ['<img src=x onerror=alert(1)>'], highlight: { kind: 'clue', text: '“<b>”', size: 1 } })];
+    showTonight(box, list, now, nav);
+    assert.equal(box.hidden, false);
+    assert.deepEqual(box.querySelector('.lines').children.map((li) => li.textContent), [
+      'Crosstalk: 1 game. Wins: <img src=x onerror=alert(1)> 1', 'Best clue: “<b>”',
+    ]);
+    assert.ok(box.querySelectorAll('li').every((li) => !Object.hasOwn(li, 'innerHTML')), 'names and clues go in as text');
+    assert.equal(box.querySelector('[data-act=share-night]').hidden, true, 'no share sheet here');
+    box.querySelector('[data-act=copy-night]').click();
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.match(copied[0], /^Game night, .*\nCrosstalk: 1 game/);
+    assert.match(box.querySelector('[role=status]').textContent, /Copied/);
+  });
+
+  test('where there’s a share sheet, it offers that too; and with no games tonight the card stays hidden', async () => {
+    const box = nightCard();
+    const shared = [];
+    showTonight(box, [game(1, { at: now })], now, { clipboard: null, share: async (d) => shared.push(d) });
+    box.querySelector('[data-act=share-night]').click();
+    assert.equal(shared.length, 1);
+    assert.match(shared[0].text, /Crosstalk: 1 game/);
+    box.querySelector('[data-act=copy-night]').click();
+    assert.match(box.querySelector('[role=status]').textContent, /didn’t allow/);
+    const empty = nightCard();
+    showTonight(empty, [game(1, { at: now - 2 * NIGHT_OVER })], now);
+    assert.equal(empty.hidden, true);
+    delete globalThis.document;
   });
 });
 

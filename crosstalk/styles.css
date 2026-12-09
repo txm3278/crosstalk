@@ -87,6 +87,11 @@
 .tx p.note{font-size:15px;color:var(--mute);margin:0 0 6px}
 .row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;padding:8px 0;border-top:1px solid color-mix(in srgb,var(--t) 30%,transparent)}
 .row:first-of-type{border-top:0}
+/* a clue ready for its number on a keyboard (main.js). With a mouse it shows on a click too, not only
+   when tabbing, since clicking a clue is how you pick which one to type a number for; a tap on a phone,
+   with no keyboard to type on, shows nothing */
+.row[data-row]:focus-visible{outline-offset:4px}
+@media (hover:hover) and (pointer:fine){.row[data-row]:focus{outline:3px solid var(--sun);outline-offset:4px}}
 .clue{font-weight:700;font-size:19px;overflow-wrap:anywhere}
 .pick{display:flex;gap:6px;flex:none}
 .d{width:44px;height:44px;border-radius:10px;border:2px solid color-mix(in srgb,var(--ink) 22%,transparent);background:var(--panel);font:400 24px/1 var(--disp);cursor:pointer;padding:0}

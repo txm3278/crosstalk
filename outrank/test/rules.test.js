@@ -3,7 +3,8 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   act, viewFor, newGame, addPlayer, normalizeState, deckFor, legalCells, linked, spaces, cellAt, rankOf, seated, openingCols,
-  shiftClock, removable, expire, botChoice, score, boardAfterMoves, OTHER, HOME, SIZE, TAKEOVER_AFTER, LOG_MAX, BOT_ID, BOT2_ID, BOT_DELAY, SEATS,
+  shiftClock, removable, expire, botChoice, score, boardAfterMoves, gradeOf, accuracyOf, moveOptions, OTHER, HOME, SIZE, TAKEOVER_AFTER, LOG_MAX, BOT_ID, BOT2_ID, BOT_DELAY, SEATS,
+  GRADES, NUDGE_AFTER, NUDGE_EVERY,
 } from '../js/rules.js';
 import { seeded } from '../../common/testing/random.js';
 
@@ -257,6 +258,7 @@ describe('a whole game', () => {
   test('plays out to the end with every card accounted for', () => {
     for (let g = 0; g < 30; g++) {
       const S = lobby();
+      ok(S, 'h', { type: 'settings', tiebreak: true });
       ok(S, 'h', { type: 'start' });
       while (S.phase === 'opening') {
         for (const [id, seat] of [['h', 'R'], ['b', 'B']]) {
@@ -1081,8 +1083,12 @@ describe('a match', () => {
     ok(S, 'h', { type: 'start' });
     assert.equal(S.match.wins.b, 0);
     finishGame(S, 'b');
-    ok(S, 'h', { type: 'settings', bestOf: 5 });
+    refused(S, 'h', { type: 'settings', bestOf: 5 }); // it would throw away the score: the host is asked first
+    assert.equal(S.match.wins.b, 1);
+    assert.equal(S.settings.bestOf, 3);
+    ok(S, 'h', { type: 'settings', bestOf: 5, endMatch: true });
     assert.equal(S.match, null);
+    assert.equal(S.settings.bestOf, 5);
   });
 
   test('a new player at the table starts a new match, and one who takes over part way calls it off', () => {
@@ -1138,9 +1144,14 @@ describe('the whole game, kept for a replay', () => {
     }
   });
 
-  test('is sent only once the game is over, with the other player’s discards still face down', () => {
-    const S = opened();
-    assert.equal(viewFor(S, 'h').history, null);
+  test('is sent during the game for looking back, and whole after it, with the other player’s discards still face down', () => {
+    const S = lobby();
+    ok(S, 'h', { type: 'start' });
+    assert.deepEqual(viewFor(S, 'h').history, [], 'nothing yet');
+    assert.equal(viewFor(lobby(), 'h').history, null, 'none between games');
+    while (S.phase === 'opening') for (const [id, seat] of [['h', 'R'], ['b', 'B']]) if (S.phase === 'opening' && !S.opening.picks[seat]) ok(S, id, { type: 'open', card: S.hands[seat][0], col: openingCols(S.board, seat, S.opening.round)[0] });
+    for (let i = 0; i < 4 && S.phase === 'play'; i++) autoMove(S);
+    for (const id of ['h', 'b', 'w']) assert.equal(viewFor(S, id).history.length, S.history.length, `${id} can look back through every move so far`);
     while (S.phase === 'play') autoMove(S);
     for (const [id, seat] of [['h', 'R'], ['b', 'B'], ['w', null]]) {
       const v = viewFor(S, id);
@@ -1150,6 +1161,17 @@ describe('the whole game, kept for a replay', () => {
     ok(S, 'h', { type: 'reset' });
     assert.deepEqual(S.history, []);
     assert.equal(viewFor(S, 'h').history, null);
+  });
+
+  test('after a game, your own discards stay yours to see even once you’ve moved to the other color', () => {
+    const S = opened();
+    while (S.phase === 'play') autoMove(S);
+    const mine = S.history.filter((m) => m.kind === 'discard' && m.seat === 'R').map((m) => m.n);
+    const theirs = S.history.filter((m) => m.kind === 'discard' && m.seat === 'B').map((m) => m.n);
+    ok(S, 'h', { type: 'swap' }); // the host is Black for the next game
+    const v = viewFor(S, 'h');
+    for (const n of mine) assert.notEqual(v.history[n - 1].card, null, 'Red’s discards: the host played Red');
+    for (const n of theirs) assert.equal(v.history[n - 1].card, null, 'Black’s: Bo’s, still face down');
   });
 });
 
@@ -1191,5 +1213,353 @@ describe('players’ symbols', () => {
     const v = viewFor(S, 'h');
     assert.equal(v.players.h.mark, '🦊');
     assert.equal(v.players[BOT_ID].mark, null);
+  });
+});
+
+describe('the tiebreak setting', () => {
+  test('a new room leaves a tie on spaces as a draw; a saved room keeps what it had', () => {
+    assert.equal(newGame('ABCDE', 'h').settings.tiebreak, false);
+    const S = lobby();
+    S.settings.tiebreak = true;
+    assert.equal(normalizeState(JSON.parse(JSON.stringify(S))).settings.tiebreak, true);
+    S.settings.tiebreak = false;
+    assert.equal(normalizeState(JSON.parse(JSON.stringify(S))).settings.tiebreak, false);
+    const T = ending([['R', 4, 0], ['R', 4, 1], ['R', 2, 2], ['B', 0, 0], ['B', 0, 1], ['B', 0, 2]], { tiebreak: false });
+    assert.equal(T.winner, 'draw');
+  });
+});
+
+/** A game in play on an empty board but for `cells` ([seat, cell, card]), Red to move with `hand`. */
+function position(hand, cells) {
+  const S = opened();
+  S.board = Array(SIZE * SIZE).fill(null);
+  for (const [seat, cell, card] of cells) S.board[cell] = { card, seat, depth: 1, under: [] };
+  S.decks.R = S.decks.R.concat(S.hands.R).filter((c) => !hand.includes(c) && !cells.some((x) => x[2] === c));
+  S.hands.R = hand.slice();
+  S.turn = 'R';
+  return S;
+}
+
+describe('move ratings', () => {
+  // Red's 5 at the bottom middle; Black's 7 just above it, where Red's 9 can take it
+  const SPOT = [['R', 22, '5h'], ['B', 17, '7s']];
+
+  test('the best move open is rated Best, with nothing better to suggest', () => {
+    const S = position(['9h', '2h', '3d'], SPOT);
+    ok(S, 'h', { type: 'play', card: '9h', cell: 17 });
+    const { rate } = S.history[S.history.length - 1];
+    assert.equal(rate.g, 'best');
+    assert.equal(rate.better, undefined);
+    assert.equal(rate.by, 'h');
+  });
+
+  test('a poor move is rated down, with what would have been better and why', () => {
+    const S = position(['9h', '2h', '3d'], SPOT);
+    ok(S, 'h', { type: 'play', card: '9h', cell: 22 }); // covers its own 5 instead
+    const { rate } = S.history[S.history.length - 1];
+    assert.ok(GRADES.indexOf(rate.g) >= GRADES.indexOf('mistake'), rate.g);
+    assert.ok(rate.loss > 4);
+    assert.deepEqual([rate.better.card, rate.better.cell], ['9h', 17]);
+    assert.match(rate.better.why, /^takes their 7♠/);
+  });
+
+  test('a discard with a good move open is rated down; discarding a higher card than needed costs a little', () => {
+    const S = position(['9h', '2h', '3d'], SPOT);
+    ok(S, 'h', { type: 'discard', card: '2h' });
+    assert.ok(GRADES.indexOf(S.history[S.history.length - 1].rate.g) >= GRADES.indexOf('mistake'));
+    // nowhere to go at all: Black's aces on every space Red could reach
+    const T = position(['9h', '2h', '3d'], [0, 1, 2, 3, 4].map((c) => ['B', 20 + c, ['14s', '14c', '14s', '14c', '14s'][c]]));
+    T.decks.B = T.decks.B.filter((c) => c !== '14s' && c !== '14c');
+    ok(T, 'h', { type: 'discard', card: '2h' });
+    const low = T.history[T.history.length - 1].rate;
+    assert.equal(low.g, 'best', 'the lowest card');
+    T.turn = 'R';
+    T.hands.R = ['9h', '3h', '3d'];
+    ok(T, 'h', { type: 'discard', card: '9h' });
+    const high = T.history[T.history.length - 1].rate;
+    assert.notEqual(high.g, 'best');
+    assert.ok(high.loss < 4.5, 'not a mistake: nothing could be played anyway');
+    assert.equal(high.better.cell, null);
+    assert.match(high.better.why, /^none of your cards has anywhere to go, and it’s the one you can best spare/);
+  });
+
+  test('opening cards, discards the turn timer makes, and moves with no choice to them aren’t rated', () => {
+    const S = lobby();
+    ok(S, 'h', { type: 'settings', timer: 30 });
+    act(S, 'h', { type: 'start' }, { now: 1000 });
+    while (S.phase === 'opening') for (const [id, seat] of [['h', 'R'], ['b', 'B']]) if (S.phase === 'opening' && !S.opening.picks[seat]) act(S, id, { type: 'open', card: S.hands[seat][0], col: openingCols(S.board, seat, S.opening.round)[0] }, { now: 1000 });
+    assert.ok(S.history.every((m) => m.kind === 'open' && !m.rate));
+    expire(S, 1000 + 30000);
+    assert.equal(S.history[S.history.length - 1].late, true);
+    assert.equal(S.history[S.history.length - 1].rate, undefined);
+    const T = position(['2h'], [0, 1, 2, 3, 4].map((c) => ['B', 20 + c, '14s']));
+    T.decks.R = [];
+    ok(T, 'h', { type: 'discard', card: '2h' });
+    assert.equal(T.history[T.history.length - 1].rate, undefined, 'one card, nowhere to go: no choice');
+  });
+
+  test('grades and accuracy', () => {
+    assert.deepEqual([0, 0.5, 2, 4, 6, 20].map(gradeOf), GRADES);
+    assert.equal(accuracyOf([]), null);
+    assert.equal(accuracyOf([0, 0, 0]), 100);
+    assert.ok(accuracyOf([0, 2]) > accuracyOf([0, 6]));
+    assert.equal(moveOptions(viewFor(opened(), 'w')).length, 0, 'nothing to rate for someone watching');
+  });
+
+  test('the Hard bot’s own moves rate Best, and a sensible player’s are nearly all Best, Excellent or Good', () => {
+    const random = Math.random;
+    const counts = { hard: {}, medium: {} };
+    try {
+      const rng = seeded(11);
+      Math.random = rng;
+      for (let g = 0; g < 4; g++) {
+        const S = lobby();
+        ok(S, 'h', { type: 'start' });
+        const levels = g % 2 ? { R: 'hard', B: 'medium' } : { R: 'medium', B: 'hard' };
+        for (let step = 0; step < 200 && S.phase !== 'over'; step++) {
+          for (const seat of SEATS) {
+            const a = botChoice(viewFor(S, idOf[seat]), rng, levels[seat]);
+            if (a) ok(S, idOf[seat], a);
+          }
+        }
+        for (const m of S.history) if (m.rate) counts[levels[m.seat]][m.rate.g] = (counts[levels[m.seat]][m.rate.g] || 0) + 1;
+      }
+    } finally {
+      Math.random = random;
+    }
+    assert.deepEqual(Object.keys(counts.hard), ['best'], JSON.stringify(counts.hard));
+    const all = Object.values(counts.medium).reduce((a, b) => a + b, 0);
+    const fine = (counts.medium.best || 0) + (counts.medium.excellent || 0) + (counts.medium.good || 0);
+    assert.ok(fine / all >= 0.95, JSON.stringify(counts.medium));
+    assert.ok(!counts.medium.blunder, 'no blunders');
+  });
+
+  test('ratings stay on the host until the game is over; then everyone sees each grade, and only the player who made a move what was better', () => {
+    const S = lobby();
+    ok(S, 'h', { type: 'start' });
+    finishGame(S, 'h'); // Bo only discards: plenty to improve on
+    assert.ok(S.history.some((m) => m.rate?.better && m.seat === 'B'));
+    const T = lobby();
+    ok(T, 'h', { type: 'start' });
+    while (T.phase === 'opening') for (const [id, seat] of [['h', 'R'], ['b', 'B']]) if (T.phase === 'opening' && !T.opening.picks[seat]) ok(T, id, { type: 'open', card: T.hands[seat][0], col: openingCols(T.board, seat, T.opening.round)[0] });
+    for (let i = 0; i < 6 && T.phase === 'play'; i++) ok(T, idOf[T.turn], { type: 'discard', card: T.hands[T.turn][0] });
+    for (const id of ['h', 'b', 'w']) {
+      const json = JSON.stringify(viewFor(T, id));
+      assert.ok(!/"(rate|grade|better|loss)"/.test(json), `${id} sees no ratings mid-game`);
+    }
+    for (const [id, seat] of [['h', 'R'], ['b', 'B'], ['w', null]]) {
+      const v = viewFor(S, id);
+      v.history.forEach((m, i) => {
+        if (S.history[i].rate) assert.equal(m.grade, S.history[i].rate.g, 'every grade, to everyone');
+        assert.ok(!('rate' in m));
+        if (m.better) assert.equal(m.seat, seat, `${id} sees only their own better moves`);
+      });
+      if (seat === 'B') assert.ok(v.history.some((m) => m.better), 'Bo sees his');
+    }
+    assert.ok(!JSON.stringify(viewFor(S, 'w')).includes('"better"'), 'someone watching sees none');
+  });
+
+  test('the bot’s moves are rated too, but nobody sees what would have been better for it', () => {
+    const S = newGame('ABCDE', 'h');
+    addPlayer(S, 'h', 'Ana');
+    ok(S, 'h', { type: 'bot', seat: 'B', level: 'easy' });
+    act(S, 'h', { type: 'start' }, { now: 1_000_000 });
+    finishGame(S, 'h');
+    assert.ok(S.history.some((m) => m.seat === 'B' && m.rate));
+    const v = viewFor(S, 'h');
+    assert.ok(v.history.some((m) => m.seat === 'B' && m.grade));
+    assert.ok(!v.history.some((m) => m.seat === 'B' && m.better));
+  });
+});
+
+describe('resigning and draws', () => {
+  /** A best-of-3 match, game one in play. */
+  function matchGame() {
+    const S = lobby();
+    ok(S, 'h', { type: 'settings', bestOf: 3 });
+    ok(S, 'h', { type: 'start' });
+    while (S.phase === 'opening') for (const [id, seat] of [['h', 'R'], ['b', 'B']]) if (S.phase === 'opening' && !S.opening.picks[seat]) ok(S, id, { type: 'open', card: S.hands[seat][0], col: openingCols(S.board, seat, S.opening.round)[0] });
+    return S;
+  }
+
+  test('a player who resigns loses: the other wins, on the scoreboard and in the match', () => {
+    const S = matchGame();
+    refused(S, 'w', { type: 'resign' });
+    ok(S, 'b', { type: 'resign' });
+    assert.deepEqual([S.phase, S.winner, S.how, S.reason], ['over', 'R', 'resign', 'Black resigned.']);
+    assert.equal(S.stats.players.h.won, 1);
+    assert.equal(S.stats.games, 1);
+    assert.equal(S.match.wins.h, 1);
+    assert.equal(viewFor(S, 'w').how, 'resign');
+    refused(S, 'h', { type: 'resign' }); // between games
+  });
+
+  test('resigning in the opening, cards still in hand stay out of sight', () => {
+    const S = lobby();
+    ok(S, 'h', { type: 'start' });
+    ok(S, 'h', { type: 'open', card: S.hands.R[0] });
+    ok(S, 'b', { type: 'resign' });
+    assert.equal(S.winner, 'R');
+    assert.equal(S.opening, null);
+    ok(S, 'h', { type: 'swap' });
+    assert.deepEqual(viewFor(S, 'h').hand, [], 'not Black’s cards, now the host sits there');
+    assert.deepEqual(viewFor(S, 'b').hand, []);
+  });
+
+  test('a draw offered and accepted ends the game level, and counts as a draw', () => {
+    const S = matchGame();
+    refused(S, 'w', { type: 'draw' });
+    ok(S, 'h', { type: 'draw' });
+    assert.deepEqual(viewFor(S, 'b').drawOffer, { seat: 'R', declined: false });
+    refused(S, 'h', { type: 'draw', accept: true }); // not your own offer
+    refused(S, 'h', { type: 'draw' }); // one is waiting
+    assert.equal(viewFor(S, 'h').mayOffer, false);
+    ok(S, 'b', { type: 'draw', accept: true });
+    assert.deepEqual([S.phase, S.winner, S.how], ['over', 'draw', 'agreed']);
+    assert.equal(S.stats.draws, 1);
+    assert.deepEqual([S.match.draws, S.match.wins.h, S.match.wins.b], [1, 0, 0]);
+    assert.equal(viewFor(S, 'b').drawOffer, null);
+  });
+
+  test('a draw can be turned down, or played on; a turned-down offer waits until both have moved to come again', () => {
+    const S = matchGame();
+    const first = S.turn, other = OTHER[first];
+    ok(S, idOf[first], { type: 'draw' });
+    ok(S, idOf[other], { type: 'draw', accept: false });
+    assert.deepEqual(viewFor(S, 'w').drawOffer, { seat: first, declined: true });
+    refused(S, idOf[first], { type: 'draw' });
+    autoMove(S);
+    assert.equal(S.drawOffer, null, 'gone after the next move');
+    refused(S, idOf[first], { type: 'draw' });
+    autoMove(S);
+    assert.equal(viewFor(S, idOf[first]).mayOffer, true);
+    ok(S, idOf[first], { type: 'draw' });
+    autoMove(S); // the offering player moves: the offer stands
+    assert.equal(S.drawOffer.declined, false);
+    autoMove(S); // the other plays on: that turns it down
+    assert.equal(S.drawOffer.declined, true);
+    assert.equal(S.phase, 'play');
+  });
+
+  test('against the practice bot, it answers at once: yes only when it holds fewer spaces', () => {
+    const S = newGame('ABCDE', 'h');
+    addPlayer(S, 'h', 'Ana');
+    ok(S, 'h', { type: 'bot', seat: 'B' });
+    act(S, 'h', { type: 'start' }, { now: 1_000_000 });
+    Object.assign(S, { phase: 'play', opening: null, turn: 'R', board: Array(SIZE * SIZE).fill(null) });
+    S.board[22] = { card: '5h', seat: 'R', depth: 1, under: [] };
+    S.board[2] = { card: '5s', seat: 'B', depth: 1, under: [] };
+    ok(S, 'h', { type: 'draw' });
+    assert.equal(S.drawOffer.declined, true, 'level: it plays on');
+    S.board[21] = { card: '6h', seat: 'R', depth: 1, under: [] };
+    S.drawOffer = null;
+    S.offeredAt.R = -9;
+    ok(S, 'h', { type: 'draw' });
+    assert.deepEqual([S.phase, S.winner], ['over', 'draw'], 'behind: it takes the draw');
+  });
+
+  test('someone taking over a seat mid-game clears a draw offer', () => {
+    const S = matchGame();
+    ok(S, 'h', { type: 'draw' });
+    S.players.b.online = false;
+    S.players.b.offlineAt = 0;
+    ok(S, 'w', { type: 'seat', seat: 'B' });
+    assert.equal(S.drawOffer, null);
+  });
+});
+
+describe('nudges', () => {
+  const T0 = 5_000_000;
+  /** Play under way at T0, no turn timer. */
+  function waiting() {
+    const S = lobby();
+    act(S, 'h', { type: 'start' }, { now: T0 });
+    while (S.phase === 'opening') for (const [id, seat] of [['h', 'R'], ['b', 'B']]) if (S.phase === 'opening' && !S.opening.picks[seat]) act(S, id, { type: 'open', card: S.hands[seat][0], col: openingCols(S.board, seat, S.opening.round)[0] }, { now: T0 });
+    return S;
+  }
+
+  test('anyone waiting can nudge the player on turn once they’ve had a while, then every so often', () => {
+    const S = waiting();
+    const on = idOf[S.turn], off = idOf[OTHER[S.turn]];
+    assert.equal(viewFor(S, off, T0 + 1000).nudgeIn, NUDGE_AFTER - 1000);
+    assert.equal(viewFor(S, off, T0).nudgeTo, S.turn);
+    assert.match(act(S, off, { type: 'nudge' }, { now: T0 + 1000 }), /a little longer/);
+    assert.equal(act(S, off, { type: 'nudge' }, { now: T0 + NUDGE_AFTER }), null);
+    assert.deepEqual([viewFor(S, on).nudges, viewFor(S, on).nudgeBy], [1, off]);
+    assert.match(act(S, 'w', { type: 'nudge' }, { now: T0 + NUDGE_AFTER + 1000 }), /a moment ago/);
+    assert.equal(act(S, 'w', { type: 'nudge' }, { now: T0 + NUDGE_AFTER + NUDGE_EVERY }), null);
+    assert.equal(S.nudge.n, 2);
+    assert.match(act(S, on, { type: 'nudge' }, { now: T0 + 2 * NUDGE_AFTER + NUDGE_EVERY }), /your move/);
+    shiftClock(S, 500);
+    assert.deepEqual([S.waitFrom, S.nudge.at], [T0 + 500, T0 + NUDGE_AFTER + NUDGE_EVERY + 500]);
+    act(S, on, { type: 'discard', card: S.hands[S.turn][0] }, { now: T0 + 200000 });
+    assert.deepEqual([S.nudge.n, S.waitFrom], [0, T0 + 200000], 'the next turn starts over');
+  });
+
+  test('not with a turn timer, nor for the bot or someone offline; in the opening, the one still to choose', () => {
+    const S = lobby();
+    ok(S, 'h', { type: 'settings', timer: 30 });
+    act(S, 'h', { type: 'start' }, { now: T0 });
+    assert.equal(viewFor(S, 'w', T0).nudgeTo, null);
+    assert.match(act(S, 'w', { type: 'nudge' }, { now: T0 + NUDGE_AFTER }), /turn timer/);
+    const O = lobby();
+    act(O, 'h', { type: 'start' }, { now: T0 });
+    assert.equal(viewFor(O, 'w', T0).nudgeTo, null, 'both still choosing');
+    act(O, 'h', { type: 'open', card: O.hands.R[0] }, { now: T0 });
+    assert.equal(viewFor(O, 'h', T0).nudgeTo, 'B');
+    O.players.b.online = false;
+    assert.equal(viewFor(O, 'h', T0).nudgeTo, null);
+    const B = newGame('ABCDE', 'h');
+    addPlayer(B, 'h', 'Ana');
+    ok(B, 'h', { type: 'bot', seat: 'B' });
+    act(B, 'h', { type: 'start' }, { now: T0 });
+    act(B, 'h', { type: 'open', card: B.hands.R[0] }, { now: T0 });
+    assert.equal(viewFor(B, 'h', T0).nudgeTo, null);
+  });
+
+  test('games saved before nudges, draws and resigning load', () => {
+    const S = waiting();
+    for (const k of ['nudge', 'waitFrom', 'drawOffer', 'offeredAt', 'how']) delete S[k];
+    normalizeState(S);
+    assert.deepEqual([S.nudge.n, S.drawOffer, S.how], [0, null, null]);
+    assert.ok(viewFor(S, 'w').nudgeIn >= 0);
+    autoMove(S);
+    assert.equal(typeof S.waitFrom, 'number');
+  });
+});
+
+describe('a match that follows the player', () => {
+  test('someone who leaves between games and comes back under the same name keeps their place and wins', () => {
+    const S = lobby();
+    ok(S, 'h', { type: 'settings', bestOf: 3 });
+    ok(S, 'h', { type: 'start' });
+    finishGame(S, 'b');
+    delete S.players.b; // Bo left the room, and comes back as someone new
+    addPlayer(S, 'b2', 'bo');
+    assert.equal(seated(S, 'B'), 'b2');
+    assert.deepEqual(S.match.ids, ['h', 'b2']);
+    assert.equal(S.match.wins.b2, 1);
+    ok(S, 'h', { type: 'start' });
+    assert.equal(S.match.games, 1, 'the same match goes on');
+    assert.deepEqual(seatsOf(S), { R: 'b2', B: 'h' }, 'in swapped colors');
+    assert.equal(viewFor(S, 'w').match.who.find((w) => w.id === 'b2').won, 1);
+  });
+
+  test('not while the player of that name is still here and online', () => {
+    const S = lobby();
+    ok(S, 'h', { type: 'settings', bestOf: 3 });
+    ok(S, 'h', { type: 'start' });
+    finishGame(S, 'b');
+    addPlayer(S, 'x', 'Bo');
+    assert.deepEqual(S.match.ids, ['h', 'b']);
+  });
+
+  test('a new match length while one is under way needs saying so; with none under way it doesn’t', () => {
+    const S = lobby();
+    ok(S, 'h', { type: 'settings', bestOf: 3 });
+    ok(S, 'h', { type: 'start' });
+    ok(S, 'h', { type: 'reset' });
+    ok(S, 'h', { type: 'settings', bestOf: 5 }); // no game of it finished yet: nothing to lose
+    assert.equal(S.match, null);
   });
 });

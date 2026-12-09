@@ -1,15 +1,19 @@
 // The home page: the Rejoin card (the rooms this browser was in during the last
 // 12 hours, newest first, each a link back in, and a Forget button for a room
 // that's over; the link's ?rejoin tells the game page to go straight back in,
-// see setup.js), the box for joining with just a room code, and the card of
-// this browser's past games with its export.
-import { recentRoom, local, remove } from './storage.js';
+// see setup.js), the box for joining with just a room code, the summary of
+// tonight's games to send to the group, and the card of this browser's past
+// games with its export.
+import { roomToOffer, local, remove } from './storage.js';
 import { GAMES } from './games.js';
-import { results, resultsSummary, resultsCsv } from './records.js';
+import { results, resultsSummary, resultsCsv, isPractice, tonight, nightSummary } from './records.js';
 
-/** The rooms to offer, newest first: [{ path, title, room, name, at }]. */
+/**
+ * The rooms to offer, newest first: [{ path, title, room, name, at }]. A room this browser left
+ * for another game with everyone else is empty now, so it isn't one (roomToOffer in storage.js).
+ */
 export function roomsToRejoin(now = Date.now()) {
-  return GAMES.map((g) => ({ g, last: recentRoom(g.keys, now) }))
+  return GAMES.map((g) => ({ g, last: roomToOffer(g.keys, now) }))
     .filter(({ last }) => last)
     .sort((a, b) => b.last.at - a.last.at)
     .map(({ g, last }) => ({ path: g.path, title: g.title, room: last.room, name: last.name, at: last.at }));
@@ -143,9 +147,10 @@ export function showResults(box = document.getElementById('past'), list = result
   if (!box || !list.length) return;
   const tallies = box.querySelector('.tallies');
   for (const t of resultsSummary(list)) {
+    // games against the practice bot on a line of their own, so a win against it isn't counted as one against people
     const li = document.createElement('li');
     const b = document.createElement('b');
-    b.textContent = titleOf(t.game);
+    b.textContent = `${titleOf(t.game)}${t.practice ? ' practice' : ''}`;
     li.append(b, ` ${tallyText(t)}`);
     tallies.append(li);
   }
@@ -157,7 +162,7 @@ export function showResults(box = document.getElementById('past'), list = result
     outcome.textContent = OUTCOME_WORDS[r.outcome];
     const when = document.createElement('span');
     when.className = 'mute';
-    when.textContent = `${titleOf(r.game)} · ${new Date(r.at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`;
+    when.textContent = `${titleOf(r.game)}${isPractice(r) ? ' practice' : ''} · ${new Date(r.at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`;
     const what = document.createElement('span');
     what.className = 'what';
     const others = r.players.length ? ` · ${r.players.join(', ')}` : '';
@@ -176,5 +181,48 @@ export function showResults(box = document.getElementById('past'), list = result
     a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   });
+  box.hidden = false;
+}
+
+// ---------------------------------------------------------------- tonight
+
+/**
+ * Fills in the card of tonight's games (the element with id "tonight"): who won what in each game,
+ * the best clue and the biggest comeback (nightSummary in records.js), with buttons to copy it for
+ * the group chat, or share it where the device has a share sheet. Stays hidden when there's been no
+ * game against people lately. Built with text nodes: names and clues came from other players.
+ * @param {any} [box] @param {import('./records.js').Result[]} [list] @param {any} [nav] the browser's navigator
+ */
+export function showTonight(box = document.getElementById('tonight'), list = results(), now = Date.now(), nav = globalThis.navigator) {
+  const night = nightSummary(tonight(list, now), titleOf);
+  if (!box || !night) return;
+  box.querySelector('.when').textContent = night.heading;
+  const lines = box.querySelector('.lines');
+  for (const line of night.lines) {
+    const li = document.createElement('li');
+    li.textContent = line;
+    lines.append(li);
+  }
+  const msg = box.querySelector('[role=status]');
+  const say = (text) => {
+    msg.textContent = text;
+  };
+  box.querySelector('[data-act=copy-night]').addEventListener('click', () => {
+    try {
+      nav.clipboard.writeText(night.text).then(
+        () => say('Copied. Paste it in the group chat.'),
+        () => say('Your browser didn’t allow copying.'),
+      );
+    } catch {
+      say('Your browser didn’t allow copying.');
+    }
+  });
+  const share = box.querySelector('[data-act=share-night]');
+  if (typeof nav?.share === 'function') {
+    share.hidden = false;
+    share.addEventListener('click', () => {
+      nav.share({ title: night.heading, text: night.text }).catch(() => {}); // closing the share sheet isn't a problem
+    });
+  }
   box.hidden = false;
 }
