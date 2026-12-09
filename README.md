@@ -63,6 +63,7 @@ Plain HTML, CSS and JavaScript modules. There is no build step: GitHub Pages ser
 | `common/sound.js` | Sound effects, made with Web Audio (no audio files) |
 | `common/base.css` | The shared look: colors, fonts, buttons, header, chat, player lists |
 | `<game>/index.html` | A game's landing page |
+| `images/` | The site icon and the pictures chat apps show when someone pastes a link. The pages point at the pictures with full addresses on txm3278.github.io, so a copy hosted elsewhere needs to change those |
 | `<game>/js/rules.js` | The game's rules, as pure functions: `act()` applies a player's action, `viewFor()` builds what one player may see |
 | `<game>/js/ui.js` | Draws the game screen from a view |
 | `<game>/js/main.js` | Starts the game and handles clicks and forms |

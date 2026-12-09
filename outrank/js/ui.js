@@ -200,10 +200,17 @@ function pileView(/** @type {View} */ V, order) {
     <button class="btn ghost sm" data-act="pile" data-pile="${i}">Close</button></div>`;
 }
 
-/** Your hand. In play, the selected card is raised; pick one to see where it can go. */
-function handView(/** @type {View} */ V, selectable) {
+/**
+ * Your hand. In play, the selected card is raised; pick one to see where it
+ * can go. With `dim`, a card with nowhere to go right now is dimmed: it can
+ * still be picked, to discard it.
+ */
+function handView(/** @type {View} */ V, selectable, dim = false) {
   const sel = state.local.selected;
-  const cards = V.hand.map((c) => `<button class="hcard" data-card="${esc(c)}" aria-pressed="${c === sel}" aria-label="${cardName(c)}"${selectable ? '' : ' disabled'}>${face(c)}</button>`);
+  const cards = V.hand.map((c) => {
+    const stuck = dim && !!V.mySeat && !legalCells(V.board, V.mySeat, rankOf(c)).length;
+    return `<button class="hcard${stuck ? ' stuck' : ''}" data-card="${esc(c)}" aria-pressed="${c === sel}" aria-label="${cardName(c)}${stuck ? ', nowhere to go' : ''}"${selectable ? '' : ' disabled'}>${face(c)}</button>`;
+  });
   for (let i = V.hand.length; i < HAND; i++) cards.push('<span class="hcard none" aria-hidden="true"><span class="pc"></span></span>');
   return `<div class="hand" role="group" aria-label="Your hand">${cards.join('')}</div>`;
 }
@@ -319,7 +326,7 @@ function play(/** @type {View} */ V) {
   const watchBar = !mine ? takeOverBar(V) : '';
   return `${watchBar}<h2>${title}</h2><p class="mute">${hint}</p>${away}${lastMove(V)}
     ${boardView(V, { targets, plans: myTurn ? [] : reach })}
-    ${mine ? `<div class="handbar">${handView(V, true)}
+    ${mine ? `<div class="handbar">${handView(V, true, true)}
       ${myTurn ? `<button class="btn ghost" data-act="discard" ${sel ? '' : 'disabled'}>Discard ${sel ? 'the ' + short(sel) : 'a card'}</button>` : ''}</div>` : ''}
     ${hostEnd(V)}`;
 }

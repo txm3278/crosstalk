@@ -44,6 +44,7 @@ button.cell{cursor:pointer}
 .cell.can:hover,.cell.can:focus-visible{background:color-mix(in srgb,var(--sun) 40%,transparent)}
 .cell.plan{outline:2px dashed color-mix(in srgb,var(--sun) 70%,transparent);outline-offset:-3px}
 .cell.cut .pc{opacity:.55}
+.grid button.cell:focus-visible{outline:4px solid #fff;outline-offset:-4px}
 .boardwrap{display:grid;gap:6px;max-width:min(480px,56vh);min-width:min(100%,300px);margin:10px auto 0}
 .rowlabel{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:700;color:var(--mute)}
 .demo .lbl{font-size:14px;color:#cfc6e0;margin:10px 0}
@@ -52,8 +53,8 @@ button.cell{cursor:pointer}
 .pc.took{box-shadow:0 0 0 3px var(--sun),0 2px 0 rgba(0,0,0,.35)}
 
 /* hand */
-/* the hand stays in view at the bottom of the screen while the board scrolls */
-.handbar{position:sticky;bottom:0;z-index:3;display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:center;gap:12px 16px;margin:12px -8px 0;padding:14px 8px 10px;padding-bottom:max(10px,env(safe-area-inset-bottom));background:linear-gradient(transparent,var(--panel) 18px)}
+/* the hand sits right under the board: it used to float over the bottom of the screen, which hid your home row on phones */
+.handbar{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:center;gap:12px 16px;margin:12px 0 0;padding:14px 0 4px}
 /* messages show at the top here, clear of the hand */
 #toast{bottom:auto;top:max(16px,env(safe-area-inset-top))}
 .endgame{justify-content:flex-end}
@@ -61,8 +62,10 @@ button.cell{cursor:pointer}
 .hcard{width:72px;height:96px;padding:0;border:0;background:none;cursor:pointer;border-radius:11px;transition:transform .12s}
 .hcard .pc{font-size:32px}.hcard .pc i{font-size:22px}
 .hcard[aria-pressed=true]{transform:translateY(-10px)}
+@media (max-width:600px){.hcard{width:62px;height:83px}.hcard .pc{font-size:28px}.hcard .pc i{font-size:19px}.hand{gap:8px}}
 .hcard[aria-pressed=true] .pc{box-shadow:0 0 0 4px var(--sun),0 8px 18px rgba(0,0,0,.35)}
 .hcard:disabled{cursor:default}
+.hcard.stuck .pc{opacity:.45}.hcard.stuck[aria-pressed=true] .pc{opacity:.75}
 .hcard.none .pc{background:none;border:2px dashed var(--line);box-shadow:none}
 
 /* scores and turn */

@@ -105,6 +105,20 @@ describe('Outrank screens', () => {
     assert.ok(!black.includes('you'), black);
   });
 
+  test('cards with nowhere to go are dimmed, and can still be picked to discard', () => {
+    const S = playing();
+    const id = S.turn === 'R' ? 'h' : 'b';
+    S.hands[S.turn] = ['2h', '14h', '13h'].map((c) => (S.turn === 'R' ? c : c.replace('h', 's')));
+    // every space taken by an ace of theirs, except our own 5: only a card above 5 has somewhere to go
+    const five = S.turn === 'R' ? '5h' : '5s';
+    S.board = S.board.map((x) => (x && x.seat === S.turn ? { ...x, card: five } : { card: S.turn === 'R' ? '14s' : '14h', seat: S.turn === 'R' ? 'B' : 'R', depth: 1, under: [] }));
+    const html = draw(S, id);
+    const stuck = [...html.matchAll(/class="hcard stuck"[^>]*aria-label="([^"]+)"/g)].map((m) => m[1]);
+    assert.deepEqual(stuck, [`2 of ${S.turn === 'R' ? 'hearts' : 'spades'}, nowhere to go`]);
+    assert.equal((html.match(/class="hcard"/g) || []).length, 2, 'the ace and king can go on the 5');
+    assert.ok(!/class="hcard stuck"[^>]*disabled/.test(html), 'still pickable');
+  });
+
   test('a doctored view can’t break the page or put markup on it', () => {
     const S = playing();
     const html = draw(S, S.turn === 'R' ? 'h' : 'b', Date.now(), (v) => {

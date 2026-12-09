@@ -141,7 +141,6 @@
 .pack.on{border-color:var(--ink)}
 .pack small{color:var(--mute);font-weight:500}
 textarea{display:block;font:inherit;font-size:16px;width:100%;min-height:76px;padding:10px 14px;border-radius:12px;border:2px solid var(--line);background:var(--panel);color:var(--ink);resize:vertical}
-textarea:focus{border-color:var(--ink);outline:none}
 .setrow{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center}
 .hint{font-size:14px;color:var(--mute);margin:6px 0 0}
 .setrow .hint{margin:0;flex:1 1 220px}
@@ -155,7 +154,7 @@ textarea:focus{border-color:var(--ink);outline:none}
 .clock{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin:12px 0 0!important;padding:8px 14px;border-radius:12px;background:var(--sun);color:#1b1526;font-weight:700}
 .clock b{font:400 26px/1 var(--disp);font-variant-numeric:tabular-nums}
 .clock small{flex-basis:100%;font-weight:500;font-size:14px}
-.clock.urgent{background:var(--bad);color:#fff}
+.clock.urgent{background:#b3202a;color:#fff}
 
 /* tonight's scoreboard */
 .tonight .ct small{font-size:14px;font-weight:500;color:var(--mute)}
@@ -187,7 +186,7 @@ textarea:focus{border-color:var(--ink);outline:none}
 .row.wide .pick{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));flex:1 1 270px;max-width:340px}
 .row.wide .d{width:auto;height:auto;min-height:52px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding:5px 3px}
 .d b{font:inherit;line-height:1}
-.d small{font:700 11px/1.1 var(--body);text-transform:uppercase;letter-spacing:.02em;overflow-wrap:anywhere;max-width:100%}
+.d small{font:600 13px/1.15 var(--body);overflow-wrap:anywhere;max-width:100%}
 
 /* the other team's clues by number, with your team's notes */
 .intel{margin-top:10px;padding-top:10px;border-top:1px solid color-mix(in srgb,var(--t) 30%,transparent)}

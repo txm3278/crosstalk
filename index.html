@@ -5,6 +5,20 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Game Night</title>
 <meta name="description" content="Small online games to play with friends, each on their own screen. No accounts, nothing to install.">
+<link rel="icon" href="images/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="images/apple-touch-icon.png">
+<meta name="theme-color" content="#141019">
+<!-- link previews in chat apps (they need full addresses) -->
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Game Night">
+<meta property="og:title" content="Game Night">
+<meta property="og:description" content="Small online games to play with friends, each on their own screen. No accounts, nothing to install.">
+<meta property="og:url" content="https://txm3278.github.io/game-night/">
+<meta property="og:image" content="https://txm3278.github.io/game-night/images/preview-game-night.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Game Night: Crosstalk and Outrank, small games to play with friends.">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=Saira+Stencil+One&display=swap" rel="stylesheet">
@@ -17,6 +31,7 @@
   .games{list-style:none;margin:36px 0 0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));gap:20px}
   .game{position:relative;display:flex;flex-direction:column;gap:12px;background:var(--panel);border:1px solid var(--line);border-radius:22px;padding:22px;transition:transform .15s,box-shadow .15s}
   .game:hover,.game:focus-within{transform:translateY(-3px);box-shadow:0 18px 40px -24px rgba(20,10,40,.6)}
+  @media (prefers-reduced-motion:reduce){.game{transition:none}.game:hover,.game:focus-within{transform:none}}
   .game h2{font:400 40px/1 var(--disp);margin:0}
   .game h2 a{text-decoration:none}
   .game h2 a::after{content:"";position:absolute;inset:0;border-radius:22px}
