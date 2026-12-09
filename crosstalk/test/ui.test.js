@@ -4,7 +4,7 @@ import { test, describe, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { page } from '../../common/testing/dom-stub.js';
 import { newGame, addPlayer, act, viewFor, members, shiftClock, TEAMS } from '../js/rules.js';
-import { state, render, cleanView } from '../js/ui.js';
+import { state, render, cleanView, recapText } from '../js/ui.js';
 
 /** Draws the screen as player `id` sees it, through the same cleaning as a view from the network. */
 function draw(S, id, now = Date.now()) {
@@ -201,6 +201,81 @@ describe('Crosstalk screens', () => {
     assert.match(html, /<select id="clockFrom">/);
     assert.match(html, /<select id="pause"><option value="1" selected>Wait for both teams/);
     assert.match(draw(S, 'p2'), /After each round:<\/b> the game moves on once both teams are ready/);
+  });
+
+  test('a picked number says who set it, and a name can’t put markup on the page', () => {
+    const S = started();
+    S.players.p3.name = '<i>Sam';
+    for (const k of TEAMS) assert.equal(act(S, S.teams[k].enc, { type: 'clues', clues: ['zqa', 'zqb', 'zqc'] }), null);
+    const g = guesser(S, 'A'), other = members(S, 'A').find((id) => id !== g);
+    assert.equal(act(S, g, { type: 'pick', k: 'decode', i: 0, v: 2 }), null);
+    const name = g === 'p3' ? '&lt;i&gt;Sam' : 'Host';
+    assert.match(draw(S, other), new RegExp(`<small class="by" aria-hidden="true">set by ${name}</small>`));
+    assert.match(draw(S, other), new RegExp(`aria-label="2: [^"]*, set by ${name}"`));
+    assert.match(draw(S, g), /set by you</);
+    assert.ok(!draw(S, 'p2').includes('set by'), 'the other team doesn’t see it');
+  });
+
+  test('in the tiebreak, the team sees who locked in and can unlock; a near miss is marked at the end', () => {
+    const S = started();
+    Object.assign(S, { phase: 'tiebreak', reason: 'That was the last of 8 rounds.' });
+    S.teams.B.words = ['Elephant', 'Glasses', 'House', 'Kiwi'];
+    assert.equal(act(S, 'p3', { type: 'tb', words: ['apple', 'pear', 'plum', 'fig'] }), null);
+    let html = draw(S, 'h');
+    assert.match(html, /Sam locked in your guesses for Cobalt’s words: 1\. apple/);
+    assert.match(html, /data-act="tbunlock">Unlock to change/);
+    assert.equal(act(S, 'h', { type: 'tbunlock' }), null);
+    html = draw(S, 'h');
+    assert.match(html, /id="tb0"[^>]*value="apple"/, 'the form starts from the unlocked guesses');
+    assert.match(html, /one letter missing or two swapped/);
+    assert.equal(act(S, 'h', { type: 'tb', words: ['elphant', '', '', ''] }), null);
+    assert.equal(act(S, 'p2', { type: 'tb', words: ['x', '', '', ''] }), null);
+    assert.match(draw(S, 'p4'), /elphant <span class="mute">\(Elephant\)<\/span> <small class="near">close enough<\/small>/);
+  });
+
+  test('at the end, the game recap lists each team’s words with their clues, ready to copy', () => {
+    const S = started();
+    playThrough(S);
+    Object.assign(S, { phase: 'over', winner: 'A', reason: 'Coral intercepted two codes.' });
+    const html = draw(S, 'p2');
+    assert.match(html, /data-act="recap">Copy the game recap/);
+    const text = recapText(state.view);
+    const lines = text.split('\n');
+    assert.equal(lines[0], 'Crosstalk, room ABCDE: Coral wins! Coral intercepted two codes.');
+    assert.equal(lines[2], 'Coral’s words (Host, Sam):');
+    const code = S.teams.A.code;
+    const w = code[0];
+    assert.equal(lines[2 + w], `${w}. ${S.teams.A.words[w - 1]}: zqa (round 1)`);
+    assert.ok(lines.includes('Cobalt’s words (Pat, Alex):'));
+    assert.ok(text.includes(': no clues'), 'the word no clue was given for');
+    assert.ok(html.includes('<details class="recap">'));
+  });
+
+  test('the host can let someone watching see everything; everyone sees the badge', () => {
+    const S = started();
+    addPlayer(S, 'w', 'Jo');
+    assert.match(draw(S, 'h'), /data-act="seer" data-id="w"[^>]*>Show everything</);
+    assert.ok(!draw(S, 'p2').includes('data-act="seer"'));
+    assert.ok(!draw(S, 'w').includes('Coral’s code, for'));
+    assert.equal(act(S, 'h', { type: 'seer', id: 'w' }), null);
+    assert.match(draw(S, 'p2'), /<em class="seer"[^>]*>sees all<\/em>/);
+    const html = draw(S, 'w');
+    assert.match(html, /The host lets you see both teams’ words, codes and picks/);
+    assert.match(html, /Coral’s code, for/);
+    assert.match(html, /Cobalt’s code, for/);
+    assert.ok(html.includes(S.teams.A.words[0]) && html.includes(S.teams.B.words[0]));
+    assert.match(html, /Their words, which the host lets you see/);
+    assert.ok(!html.includes('data-act="team"'), 'no asking to join a team');
+  });
+
+  test('the host can copy their own word list, which this browser remembers', () => {
+    const S = newGame('ABCDE', 'h');
+    addPlayer(S, 'h', 'Host');
+    assert.ok(!draw(S, 'h').includes('data-act="copylist"'));
+    assert.equal(act(S, 'h', { type: 'settings', custom: 'Alpha, Beta' }), null);
+    const html = draw(S, 'h');
+    assert.match(html, /data-act="copylist">Copy my list/);
+    assert.match(html, /remembers them for your next room/);
   });
 });
 

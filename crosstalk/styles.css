@@ -214,4 +214,18 @@ textarea{display:block;font:inherit;font-size:16px;width:100%;min-height:76px;pa
 @media (max-width:600px){
   .ikeys{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
-
+/* who set each number, the "sees all" badge, near misses and the game recap */
+.clue .by{display:block;font-size:13px;font-weight:500;color:var(--mute)}
+.ppl em.seer{background:var(--sun);color:#1b1526}
+.tbres .near{font-size:13px;font-weight:600;color:var(--mute)}
+.recap{margin-top:12px}
+.recap summary{cursor:pointer;font-weight:600}
+.recap pre{white-space:pre-wrap;overflow-wrap:anywhere;font-family:inherit;font-size:14px;line-height:1.5;background:color-mix(in srgb,var(--ink) 6%,transparent);border-radius:12px;padding:12px 14px;margin:8px 0 0}
+/* phones and narrow windows: chat right under the panel, above the boards, not below both */
+@media (max-width:900px){
+  .wrap>.mainc,.wrap>.side{display:contents}
+  .wrap .panel{order:1}
+  .wrap .chat{order:2;height:min(380px,60vh)}
+  .wrap .board{order:3}
+  .wrap .side>:not(.chat){order:4}
+}

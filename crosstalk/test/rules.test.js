@@ -1,7 +1,7 @@
 // Tests for the game rules. Run with: node --test
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { act, viewFor, newGame, addPlayer, members, wordsMatch, clueProblem, expire, normalizeState, parseCustomWords, wordPool, shiftClock, removable, CODES, OPP, TIMEOUT_CLUE, TAKEOVER_AFTER, NUDGE_EVERY, ADD_TIME } from '../js/rules.js';
+import { act, viewFor, newGame, addPlayer, members, wordsMatch, typoOf, clueProblem, expire, normalizeState, parseCustomWords, wordPool, shiftClock, removable, useSavedSettings, CODES, OPP, TIMEOUT_CLUE, TAKEOVER_AFTER, NUDGE_EVERY, ADD_TIME } from '../js/rules.js';
 import { WORDS, PACKS } from '../js/words.js';
 
 /** A lobby with a host (h) and three friends: h and p3 on Coral (A), p2 and p4 on Cobalt (B). */
@@ -1027,3 +1027,165 @@ describe('between games', () => {
     assert.deepEqual(S.teams.A.words.length, 4, 'the game itself is kept');
   });
 });
+
+/** A game that has reached the word tiebreak: Coral (h, p3) against Cobalt (p2, p4). */
+function atTiebreak() {
+  const S = started();
+  playRound(S, { decode: { A: false, B: false } });
+  moveOn(S);
+  playRound(S, { decode: { A: false, B: false } });
+  moveOn(S);
+  assert.equal(S.phase, 'tiebreak');
+  return S;
+}
+
+/** Both teams' clues are in, so the guessing has started. */
+function guessing(S) {
+  for (const k of ['A', 'B']) ok(S, S.teams[k].enc, { type: 'clues', clues: ['zqa', 'zqb', 'zqc'] });
+  assert.equal(S.phase, 'guess');
+  return S;
+}
+
+describe('a fairer tiebreak', () => {
+  test('the team sees who locked in, and can unlock to change its guesses until the other team is in', () => {
+    const S = atTiebreak();
+    ok(S, 'p3', { type: 'tb', words: ['a', 'b', 'c', 'd'] });
+    assert.equal(viewFor(S, 'h').teams.A.tb.by, 'p3');
+    assert.equal(viewFor(S, 'p2').teams.A.tb, null, 'the other team only sees that they’re in');
+    assert.equal(viewFor(S, 'p2').teams.A.tbIn, true);
+    refused(S, 'p2', { type: 'tbunlock' }); // Cobalt has nothing to unlock
+    ok(S, 'h', { type: 'tbunlock' });
+    assert.equal(viewFor(S, 'p2').teams.A.tbIn, false);
+    assert.deepEqual(viewFor(S, 'p3').teams.A.tbLast, ['a', 'b', 'c', 'd'], 'the form starts again from the unlocked guesses');
+    assert.equal(viewFor(S, 'p2').teams.A.tbLast, null);
+    ok(S, 'h', { type: 'tb', words: S.teams.B.words });
+    ok(S, 'p2', { type: 'tb', words: ['x', '', '', ''] });
+    assert.equal(S.phase, 'over');
+    assert.equal(S.winner, 'A');
+    refused(S, 'h', { type: 'tbunlock' });
+  });
+
+  test('a guess with one letter missing or two swapped counts, in a word of five letters or more', () => {
+    assert.ok(typoOf('elphant', 'Elephant'));
+    assert.ok(typoOf('elehpant', 'elephant'));
+    assert.ok(typoOf('Elphants', 'elephant'));
+    assert.ok(typoOf('the elephnat', 'Elephant'));
+    assert.ok(typoOf('glases', 'Glasses'));
+    assert.ok(typoOf('мсоква', 'Москва'));
+    assert.ok(!typoOf('horse', 'house'), 'a wrong letter makes another word');
+    assert.ok(!typoOf('eelephant', 'elephant'), 'not an extra letter');
+    assert.ok(!typoOf('elpehnat', 'elephant'), 'not two slips');
+    assert.ok(!typoOf('kiw', 'kiwi'), 'not in a short word');
+    assert.ok(!typoOf('कमल', 'कमाल'), 'not where a mark is a vowel');
+    assert.ok(!typoOf('', 'elephant'));
+  });
+
+  test('near misses are counted, and marked as such in the result', () => {
+    const S = atTiebreak();
+    S.teams.B.words = ['Elephant', 'Glasses', 'House', 'Kiwi'];
+    S.teams.A.words = ['Moon', 'Star', 'Comet', 'Planet'];
+    ok(S, 'h', { type: 'tb', words: ['elphant', 'glasses', 'horse', 'kiw'] });
+    ok(S, 'p2', { type: 'tb', words: ['moon', '', '', ''] });
+    assert.deepEqual(S.tbResult.A.m, [true, true, false, false]);
+    assert.deepEqual(S.tbResult.A.typo, [true, false, false, false]);
+    assert.equal(S.tbResult.A.n, 2);
+    assert.equal(S.winner, 'A');
+    assert.deepEqual(viewFor(S, 'p4').tbResult.A.typo, [true, false, false, false]);
+  });
+
+  test('a team sees who locked in its answers when guessing', () => {
+    const S = guessing(started());
+    const g = guesser(S, 'A');
+    S.teams.A.code.forEach((v, i) => ok(S, g, { type: 'pick', k: 'decode', i, v }));
+    ok(S, g, { type: 'lock' });
+    assert.equal(viewFor(S, S.teams.A.enc).teams.A.myLock.by, g);
+    assert.equal(viewFor(S, 'p2').teams.A.myLock, null);
+  });
+});
+
+describe('who set each number', () => {
+  test('each pick remembers who set it, for that team only', () => {
+    const S = lobby();
+    addPlayer(S, 'p5', 'Kim'); // a third player on Coral
+    ok(S, 'h', { type: 'start' });
+    guessing(S);
+    const [x, y] = members(S, 'A').filter((id) => id !== S.teams.A.enc);
+    ok(S, x, { type: 'pick', k: 'decode', i: 0, v: 2 });
+    ok(S, y, { type: 'pick', k: 'decode', i: 1, v: 3 });
+    assert.deepEqual(viewFor(S, x).teams.A.pickBy.dec, [x, y, null]);
+    ok(S, y, { type: 'pick', k: 'decode', i: 2, v: 2 }); // the 2 moves from clue 1 to clue 3
+    assert.deepEqual(S.teams.A.draft.decode, [0, 3, 2]);
+    assert.deepEqual(S.teams.A.pickBy.dec, [null, y, y]);
+    ok(S, x, { type: 'pick', k: 'decode', i: 1, v: 0 });
+    assert.deepEqual(S.teams.A.pickBy.dec, [null, null, y]);
+    assert.equal(viewFor(S, 'p2').teams.A.pickBy, null, 'the other team doesn’t see it');
+  });
+
+  test('a new round starts with nobody’s picks', () => {
+    const S = started();
+    playRound(S);
+    moveOn(S);
+    assert.deepEqual(S.teams.A.pickBy, { dec: [null, null, null], icp: [null, null, null] });
+  });
+});
+
+describe('seeing everything', () => {
+  /** A game under way, with Wren watching. */
+  function watched() {
+    const S = lobby();
+    addPlayer(S, 'w', 'Wren');
+    ok(S, 'w', { type: 'team', team: null });
+    refused(S, 'h', { type: 'seer', id: 'w' }); // not before the game
+    ok(S, 'h', { type: 'start' });
+    return S;
+  }
+
+  test('the host can let someone watching see what both teams see, and everyone sees who', () => {
+    const S = watched();
+    refused(S, 'p2', { type: 'seer', id: 'w' });
+    refused(S, 'h', { type: 'seer', id: 'p2' }); // on a team
+    ok(S, 'w', { type: 'team', team: 'A' }); // asks to join
+    ok(S, 'h', { type: 'seer', id: 'w' });
+    assert.equal(S.asks.w, undefined, 'their request to join is dropped');
+    const v = viewFor(S, 'w');
+    for (const k of ['A', 'B']) {
+      assert.deepEqual(v.teams[k].words, S.teams[k].words);
+      assert.deepEqual(v.teams[k].code, S.teams[k].code);
+    }
+    assert.deepEqual(viewFor(S, 'p2').seers, ['w']);
+    ok(S, 'h', { type: 'chat', ch: 'team', text: 'psst' });
+    assert.ok(!JSON.stringify(viewFor(S, 'w')).includes('psst'), 'team chat stays with the team');
+    refused(S, 'w', { type: 'team', team: 'B' });
+    addPlayer(S, 'x', 'Xi'); // someone else watching sees nothing new
+    assert.equal(viewFor(S, 'x').teams.A.words, null);
+    assert.equal(viewFor(S, 'x').teams.A.code, null);
+  });
+
+  test('it lasts until the game ends, and goes with a removed player', () => {
+    const S = watched();
+    ok(S, 'h', { type: 'seer', id: 'w' });
+    ok(S, 'h', { type: 'reset' });
+    assert.deepEqual(S.seers, {});
+    assert.equal(viewFor(S, 'w').seers.length, 0);
+    ok(S, 'w', { type: 'team', team: 'A' });
+    const T = watched();
+    ok(T, 'h', { type: 'seer', id: 'w' });
+    ok(T, 'h', { type: 'kick', id: 'w' });
+    assert.deepEqual(T.seers, {});
+  });
+});
+
+describe('the host’s saved settings', () => {
+  test('a new room starts with them, leaving out any that no longer work', () => {
+    const S = useSavedSettings(newGame('ABCDE', 'h'), { packs: ['classic', 'gone'], custom: ['Alpha', 'Beta'], timer: 60, clockFrom: 'start', pause: false, rounds: 8 });
+    assert.deepEqual(S.settings, { packs: ['classic'], custom: ['Alpha', 'Beta'], timer: 60, clockFrom: 'start', pause: false });
+    assert.equal(S.maxRounds, 8);
+    const own = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+    assert.deepEqual(useSavedSettings(newGame('B', 'h'), { packs: [], custom: own }).settings.packs, [], 'only their own words');
+    const few = useSavedSettings(newGame('C', 'h'), { packs: [], custom: ['a'] });
+    assert.deepEqual([few.settings.packs, few.settings.custom], [['classic'], ['a']], 'never fewer than eight words');
+    assert.equal(useSavedSettings(newGame('D', 'h'), null).settings.timer, 0);
+    assert.equal(useSavedSettings(newGame('E', 'h'), { timer: 45, rounds: 7 }).maxRounds, 0);
+  });
+});
+

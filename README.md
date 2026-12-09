@@ -18,24 +18,28 @@ Players connect directly to each other in the browser (via PeerJS). Whoever crea
 3. Each team has four secret words, numbered 1 to 4. Every round, one player per team gets a three-digit code (like 3·1·4) and writes a clue for each of those words.
 4. Your team guesses your code. From round 2, you also try to guess the other team's.
 5. Guess theirs right: one intercept. Miss your own: one fumble. Two intercepts wins, two fumbles loses.
+6. If a round limit runs out, or both teams finish in the same round, the score is intercepts minus fumbles. Still tied? Each team names the other team's four words. Plurals count, and so does one letter missing or two swapped in a word of five letters or more. A team can unlock its guesses to change them until the other team is in.
 
 #### Settings
 
-The host sets these in the waiting room before starting:
+The host sets these in the waiting room before starting. The host's browser remembers them, own words included, for the next room they create:
 
 - **Word packs:** Classic, Food & drink, Animals & nature, Places, Science & space, Myths & monsters. Mix any of them.
-- **Your own words:** inside jokes, names, places. Other players only see how many you added, unless you make one of them host.
+- **Your own words:** inside jokes, names, places. Other players only see how many you added, unless you make one of them host. "Copy my list" copies them, to keep or to use on another device.
 - **Rounds:** no limit (the default: play until a team wins), or 6, 8 or 10.
 - **Timer:** off, 30, 60 or 90 seconds. Once one team finishes a step, the other team has that long; or both teams can be timed from the start of each step. Unsent clues are sent as typed, and unfinished guesses are locked in as they are. During a game the host can pause the clock and add 30 seconds.
 - **After each round:** by default the game moves on from the results once someone on each team says they're ready, so nobody skips them before the other team has read them. The host can move everyone on without waiting, or set it so anyone can move on.
 
 #### Also in the room
 
-- **Watching:** anyone can watch instead of playing, and people who arrive mid-game start out watching. Watchers never see secret words or team chat. Once a game has started, joining a team shows you its words, so watchers ask and the host lets them in.
+- **Watching:** anyone can watch instead of playing, and people who arrive mid-game start out watching. Watchers never see secret words or team chat. Once a game has started, joining a team shows you its words, so watchers ask and the host lets them in. During a game, the host can also let someone watching see everything both teams see (words, codes, clues and picks, but not team chat). Everyone sees a "sees all" badge next to their name, and they stay watching until that game ends.
 - **Tonight's scoreboard:** wins for each team and each player's record, kept across games in the same room until the host clears it.
 - **Sounds:** short cues for your turn, results and chat. Each player can turn them off.
 - **Clue check:** an encryptor can't send one of their own words or another form of it ("foggy" for fog, "b e e" for bee). A clue that contains a word or part of one ("beehive" for bee, "cycle" for bicycle, but also "train" for rain) gets a warning, and the encryptor decides. It works in any alphabet and ignores accents on Latin, Greek and Cyrillic letters.
 - **Dropped connections:** a teammate can take over writing the clues once the encryptor has been gone 20 seconds, and gets a fresh code and the full time. An encryptor whose teammates have all been gone 20 seconds decodes and locks in for the team.
+- **Guessing together:** your team's picks are shared live, and each picked number shows who set it. The team sees who locked in.
+- **Game recap:** at the end, each team's words with every clue given for them, as text to copy into a group chat.
+- **Phones:** on a narrow screen, chat sits right under the game panel, above the boards.
 - **Team notes:** each team keeps shared notes on what the other team's words might be. They show beside the other team's past clues and on the intercept buttons.
 - **Hand off hosting:** the host can make another player the host, and leaving hands the game over automatically, so the game keeps going.
 - **Encryptors:** each round, whoever on the team has gone longest without being encryptor takes a turn, and the order carries on into the next game. The host can pick a team's encryptor before its clues are in (they get a fresh code).

@@ -3,21 +3,23 @@
 // countdown and sound cues.
 import * as net from '../../common/net.js';
 import * as rules from './rules.js';
-import { state, render, clockText, clueWarning, cleanView } from './ui.js';
+import { state, render, clockText, clueWarning, cleanView, recapText } from './ui.js';
 import { clean, clueProblem, TIMEOUT_CLUE } from './rules.js';
-import { toast } from '../../common/page.js';
+import { toast, copyText } from '../../common/page.js';
 import { startPage } from '../../common/setup.js';
 import { announceMessage } from '../../common/dom.js';
 import { getAttention } from '../../common/attention.js';
 import { newMessages } from '../../common/chat.js';
 import { play } from '../../common/sound.js';
-import { KEYS } from './keys.js';
+import { load, save } from '../../common/storage.js';
+import { KEYS, PREFS_KEY } from './keys.js';
 
 /** @type {(s: string) => any} */
 const $ = (s) => document.querySelector(s);
 
 const { confirmThen } = startPage({
-  game: rules,
+  // a new room starts with the settings this browser's host used last time
+  game: { ...rules, newGame: (room, id) => rules.useSavedSettings(rules.newGame(room, id), load(localStorage, PREFS_KEY)) },
   idPrefix: 'crosstalk-v1-',
   keys: KEYS,
   state,
@@ -35,8 +37,20 @@ const { confirmThen } = startPage({
     soundsFor(before, v);
     readOutChat(before, v);
     nudged(before, v);
+    rememberSettings(v);
+    // the team unlocked its tiebreak guesses: everyone's form starts again from them, not from what each had typed
+    const k = v?.myTeam;
+    if (k && v.phase === 'tiebreak' && before?.teams[k]?.tb && !v.teams[k].tb) for (const i of [0, 1, 2, 3]) delete state.local['tb' + i];
   },
 });
+
+/** After the host changes a setting, this browser keeps the settings for their next room. */
+function rememberSettings(v) {
+  if (!state.local.settingsChanged || !v || v.host !== v.me || v.phase !== 'lobby' || !v.settings.custom) return;
+  state.local.settingsChanged = false;
+  const S = v.settings;
+  save(localStorage, PREFS_KEY, { packs: S.packs, custom: S.custom, timer: S.timer, clockFrom: S.clockFrom, pause: S.pause, rounds: v.maxRounds });
+}
 
 // ---------------------------------------------------------------- sound cues
 
@@ -136,7 +150,7 @@ function sendNote(el, now) {
 // ---------------------------------------------------------------- events
 
 // Buttons that send an action with no extra data.
-const SIMPLE_ACTIONS = ['start', 'shuffle', 'pass', 'takeover', 'lock', 'unlock', 'reset', 'clearStats'];
+const SIMPLE_ACTIONS = ['start', 'shuffle', 'pass', 'takeover', 'lock', 'unlock', 'tbunlock', 'reset', 'clearStats'];
 const CLOCK_OPS = { pause: { pause: true }, resume: { pause: false }, add: { add: true } };
 
 document.addEventListener('click', (e) => {
@@ -162,7 +176,12 @@ document.addEventListener('click', (e) => {
   else if (a === 'nudge') net.send({ type: 'nudge', team: b.dataset.team });
   else if (a === 'encryptor') confirmThen('encryptor:' + b.dataset.id, () => net.send({ type: 'encryptor', id: b.dataset.id }));
   else if (a === 'endgame') confirmThen('endgame', () => net.send({ type: 'reset' }));
-  else if (a === 'tab') {
+  else if (a === 'seer') confirmThen('seer:' + b.dataset.id, () => net.send({ type: 'seer', id: b.dataset.id }));
+  else if (a === 'recap' && state.view) copyText(recapText(state.view), 'Game recap copied. Paste it into your group chat.', 'Your browser didn’t allow copying. Open “The whole game as text” and copy it from there.');
+  else if (a === 'copylist' && state.view?.settings.custom) {
+    const list = state.view.settings.custom;
+    copyText(list.join(', '), `Copied your ${list.length} word${list.length === 1 ? '' : 's'}.`, 'Your browser didn’t allow copying. Select the words in the box instead.');
+  } else if (a === 'tab') {
     state.local.tab = b.dataset.tab;
     render();
     $('#chatin')?.focus();
@@ -215,8 +234,9 @@ document.addEventListener('input', (e) => {
 
 document.addEventListener('change', (e) => {
   const el = /** @type {HTMLInputElement} */ (e.target);
-  if (el.dataset.note) sendNote(el, true);
-  else if (el.id === 'rounds') net.send({ type: 'rounds', n: +el.value });
+  if (el.dataset.note) return sendNote(el, true);
+  if (['rounds', 'timer', 'clockFrom', 'pause', 'customWords'].includes(el.id) || el.dataset.pack) state.local.settingsChanged = true;
+  if (el.id === 'rounds') net.send({ type: 'rounds', n: +el.value });
   else if (el.id === 'timer') net.send({ type: 'settings', timer: +el.value });
   else if (el.id === 'clockFrom') net.send({ type: 'settings', clockFrom: el.value });
   else if (el.id === 'pause') net.send({ type: 'settings', pause: el.value === '1' });

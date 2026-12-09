@@ -18,19 +18,21 @@ export interface RoundResult {
 export interface TeamView {
   members: string[];
   enc: string | null;
-  words: string[] | null; // your own team's, or both once the game is over
-  code: Code | null; // only for the encryptor, while clues are written and guessed
+  words: string[] | null; // your own team's, or both once the game is over (or for someone the host lets see everything)
+  code: Code | null; // only for the encryptor (and anyone seeing everything), while clues are written and guessed
   clues: string[] | null;
   sent: boolean;
   draft: { decode: Code; intercept: Code } | null; // your own team's live picks
+  pickBy: { dec: (string | null)[]; icp: (string | null)[] } | null; // who set each of those numbers
   locked: boolean;
-  myLock: { decode: Code; intercept: Code | null } | null;
+  myLock: { decode: Code; intercept: Code | null; late?: boolean; by?: string | null } | null;
   intercepts: number;
   fumbles: number;
   history: (RoundResult & { r: number })[];
   chat: Message[];
-  tb: { guess: string[] } | null;
+  tb: { guess: string[]; by?: string } | null;
   tbIn: boolean;
+  tbLast: string[] | null; // guesses the team unlocked to change
   notes: string[] | null;
   soloIn: number | null; // the encryptor alone: ms until they may decide for the team
   ready: boolean; // after a round's results: the team said it's ready to move on
@@ -51,13 +53,14 @@ export interface View {
   pausedLeft: number | null; // ms left on a clock the host has paused
   players: Record<string, { name: string; team: TeamKey | null; online: boolean }>;
   spectators: string[];
+  seers: string[]; // people watching whom the host lets see both teams' secrets this game
   teams: Record<TeamKey, TeamView>;
   chat: Message[];
   result: Record<TeamKey, RoundResult> | null;
   after: 'next' | 'tiebreak' | 'over' | null;
   winner: TeamKey | null;
   reason: string;
-  tbResult: Record<TeamKey, { m: boolean[]; n: number }> | null;
+  tbResult: Record<TeamKey, { m: boolean[]; typo?: boolean[]; n: number }> | null;
   stats: {
     games: number;
     draws: number;
