@@ -98,10 +98,12 @@ select{width:auto}
 .watchers .btn{margin-left:auto}
 /* one seat on offer per line, its text on the left and its button on the right, however many there are */
 .watchers .offer{flex:1 1 100%;display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
-/* waiting on someone: four bars pulsing like a signal. --sigt (see signal() in page.js) keeps the pulse
-   in step across rebuilds, so it doesn't start over whenever anything changes */
-.sig{display:inline-flex;align-items:flex-end;gap:4px;height:28px;margin-right:12px;vertical-align:middle}
-.sig i{width:6px;border-radius:3px;background:var(--t,var(--ink));animation:sig 1.2s ease-in-out infinite;animation-delay:var(--sigt,0s)}
+/* waiting on someone: four bars pulsing like a signal, at the start of the line. They're sized in em, so
+   they stand about as tall as the letters beside them, at any text size, and sit in the line like a word.
+   --sigt (see signal() in page.js) keeps the pulse in step across rebuilds, so it doesn't start over
+   whenever anything changes */
+.sig{display:inline-flex;align-items:flex-end;gap:.16em;height:.95em;margin-right:.5em;vertical-align:-.08em}
+.sig i{width:.24em;border-radius:.12em;background:var(--t,var(--ink));animation:sig 1.2s ease-in-out infinite;animation-delay:var(--sigt,0s)}
 .sig i:nth-child(1){height:30%}.sig i:nth-child(2){height:55%;animation-delay:calc(var(--sigt,0s) + .15s)}.sig i:nth-child(3){height:80%;animation-delay:calc(var(--sigt,0s) + .3s)}.sig i:nth-child(4){height:100%;animation-delay:calc(var(--sigt,0s) + .45s)}
 @keyframes sig{0%,100%{opacity:.25}50%{opacity:1}}
 @media (prefers-reduced-motion:reduce){.sig i{animation:none;opacity:.7}}
