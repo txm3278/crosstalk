@@ -1,0 +1,301 @@
+// Tests for Outrank's rules. Run from the repository root with: node --test
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  act, viewFor, newGame, addPlayer, normalizeState, deckFor, legalCells, linked, spaces, cellAt, rankOf, seated,
+  OTHER, HOME, SIZE,
+} from '../js/rules.js';
+
+/** A lobby with a host on Red, Bo on Black and Cy watching. */
+function lobby() {
+  const S = newGame('ABCDE', 'h');
+  addPlayer(S, 'h', 'Host');
+  addPlayer(S, 'b', 'Bo');
+  addPlayer(S, 'w', 'Cy');
+  return S;
+}
+
+const ok = (S, id, a) => assert.equal(act(S, id, a), null, `${a.type} by ${id} should be accepted`);
+const refused = (S, id, a) => assert.equal(typeof act(S, id, a), 'string', `${a.type} by ${id} should be refused`);
+const idOf = { R: 'h', B: 'b' };
+
+/** Deals, then sets both hands so the opening is predictable: Red opens with `r`, Black with `b`. */
+function opened(r = '5h', b = '9s') {
+  const S = lobby();
+  ok(S, 'h', { type: 'start' });
+  for (const [seat, card] of [['R', r], ['B', b]]) {
+    const deck = S.decks[seat].concat(S.hands[seat]).filter((c) => c !== card);
+    S.hands[seat] = [card, deck.pop(), deck.pop()];
+    S.decks[seat] = deck;
+  }
+  ok(S, 'h', { type: 'open', card: r });
+  ok(S, 'b', { type: 'open', card: b });
+  return S;
+}
+
+/** Plays the first legal move for whoever's turn it is, or discards if there is none. */
+function autoMove(S) {
+  const seat = S.turn;
+  for (const card of S.hands[seat]) {
+    const cells = legalCells(S.board, seat, rankOf(card));
+    if (cells.length) return ok(S, idOf[seat], { type: 'play', card, cell: cells[0] });
+  }
+  ok(S, idOf[seat], { type: 'discard', card: S.hands[seat][0] });
+}
+
+const total = (S) =>
+  ['R', 'B'].reduce((n, s) => n + S.hands[s].length + S.decks[s].length + S.discards[s], 0) +
+  S.board.reduce((n, c) => n + (c ? c.depth : 0), 0);
+
+describe('setup', () => {
+  test('each player has half a deck in their own colors', () => {
+    const red = deckFor('R'), black = deckFor('B');
+    assert.equal(red.length, 26);
+    assert.equal(new Set([...red, ...black]).size, 52);
+    assert.ok(red.every((c) => /[hd]$/.test(c)) && black.every((c) => /[sc]$/.test(c)));
+  });
+
+  test('the first two people sit down; the rest watch', () => {
+    const S = lobby();
+    assert.equal(seated(S, 'R'), 'h');
+    assert.equal(seated(S, 'B'), 'b');
+    assert.equal(S.players.w.seat, null);
+  });
+
+  test('only the host starts, and only with both seats filled', () => {
+    const S = lobby();
+    refused(S, 'b', { type: 'start' });
+    ok(S, 'b', { type: 'seat', seat: null });
+    refused(S, 'h', { type: 'start' });
+    ok(S, 'w', { type: 'seat', seat: 'B' });
+    ok(S, 'h', { type: 'start' });
+    assert.equal(S.phase, 'opening');
+    assert.deepEqual([S.hands.R.length, S.decks.R.length], [3, 23]);
+  });
+
+  test('the host can swap colors between games', () => {
+    const S = lobby();
+    refused(S, 'b', { type: 'swap' });
+    ok(S, 'h', { type: 'swap' });
+    assert.deepEqual([seated(S, 'R'), seated(S, 'B')], ['b', 'h']);
+  });
+});
+
+describe('opening', () => {
+  test('opening cards stay hidden until both are down, then the lower card starts', () => {
+    const S = lobby();
+    ok(S, 'h', { type: 'start' });
+    const card = S.hands.R[0];
+    ok(S, 'h', { type: 'open', card });
+    assert.equal(viewFor(S, 'b').opening.mine, null);
+    assert.equal(viewFor(S, 'b').opening.down.R, true);
+    assert.ok(!JSON.stringify(viewFor(S, 'b')).includes(`"${card}"`), 'Black can’t see Red’s opening card');
+    refused(S, 'h', { type: 'open', card: S.hands.R[0] });
+  });
+
+  test('lower opening card goes first and draws back up to three', () => {
+    const S = opened('5h', '9s');
+    assert.equal(S.phase, 'play');
+    assert.equal(S.turn, 'R');
+    assert.equal(S.board[cellAt(HOME.R, 2)].card, '5h');
+    assert.equal(S.board[cellAt(HOME.B, 2)].card, '9s');
+    assert.equal(S.hands.R.length, 3);
+    assert.equal(S.hands.B.length, 2);
+  });
+
+  test('a tie goes again in the next home-row space', () => {
+    const S = opened('7h', '7s');
+    assert.equal(S.phase, 'opening');
+    assert.equal(S.opening.round, 1);
+    assert.equal(S.hands.R.length, 3, 'each draws back up after a tie');
+    const r = S.hands.R.find((c) => rankOf(c) !== 7);
+    const b = S.hands.B.find((c) => rankOf(c) !== 7 && rankOf(c) !== rankOf(r));
+    ok(S, 'h', { type: 'open', card: r });
+    ok(S, 'b', { type: 'open', card: b });
+    assert.equal(S.phase, 'play');
+    assert.equal(S.turn, rankOf(r) < rankOf(b) ? 'R' : 'B');
+    assert.equal(S.board[cellAt(HOME.R, 1)].card, r);
+  });
+});
+
+describe('placing cards', () => {
+  /** A play-phase game with an empty board and chosen hands. */
+  function board(hands) {
+    const S = opened();
+    S.board = Array(SIZE * SIZE).fill(null);
+    S.hands.R = hands.R || ['2h', '8h', '14h'];
+    S.hands.B = hands.B || ['3s', '9s', '13s'];
+    S.turn = 'R';
+    return S;
+  }
+
+  test('any empty home-row space is open; nothing else is at first', () => {
+    const S = board({});
+    assert.deepEqual(legalCells(S.board, 'R', 8), [20, 21, 22, 23, 24]);
+    assert.deepEqual(legalCells(S.board, 'B', 8), [0, 1, 2, 3, 4]);
+  });
+
+  test('a card must link back to the home row, not diagonally', () => {
+    const S = board({});
+    ok(S, 'h', { type: 'play', card: '8h', cell: 22 });
+    S.turn = 'R';
+    const cells = legalCells(S.board, 'R', 10);
+    assert.ok(cells.includes(17), 'straight up from a linked card');
+    assert.ok(!cells.includes(16) && !cells.includes(18), 'not diagonal');
+    refused(S, 'h', { type: 'play', card: '14h', cell: 12 });
+  });
+
+  test('a card must be higher than the one it covers, either player’s', () => {
+    const S = board({ R: ['2h', '8h', '14h'] });
+    S.board[22] = { card: '9s', seat: 'B', depth: 1 };
+    refused(S, 'h', { type: 'play', card: '8h', cell: 22 });
+    S.board[22] = { card: '8s', seat: 'B', depth: 1 };
+    refused(S, 'h', { type: 'play', card: '8h', cell: 22 }); // same rank
+    ok(S, 'h', { type: 'play', card: '14h', cell: 22 });
+    assert.equal(S.board[22].seat, 'R');
+    assert.equal(S.board[22].depth, 2);
+    assert.equal(S.last.took, '8s');
+  });
+
+  test('you can cover your own card with a higher one', () => {
+    const S = board({});
+    ok(S, 'h', { type: 'play', card: '2h', cell: 21 });
+    S.turn = 'R';
+    ok(S, 'h', { type: 'play', card: '8h', cell: 21 });
+    assert.equal(S.board[21].card, '8h');
+  });
+
+  test('taking a space can cut the other player off from their home row', () => {
+    const S = board({});
+    // Black runs a line down the middle column; Red holds the space beside its end.
+    S.board[2] = { card: '3s', seat: 'B', depth: 1 };
+    S.board[7] = { card: '3c', seat: 'B', depth: 1 };
+    S.board[12] = { card: '4s', seat: 'B', depth: 1 };
+    S.board[22] = { card: '5h', seat: 'R', depth: 1 };
+    S.board[17] = { card: '5d', seat: 'R', depth: 1 };
+    assert.ok(linked(S.board, 'B').has(12));
+    ok(S, 'h', { type: 'play', card: '8h', cell: 12 }); // 12 is next to Red's 17
+    assert.ok(!linked(S.board, 'B').has(12));
+    assert.equal(spaces(S.board).R, 3);
+  });
+
+  test('only on your turn, and only cards in your hand', () => {
+    const S = board({});
+    refused(S, 'b', { type: 'play', card: '3s', cell: 2 });
+    refused(S, 'h', { type: 'play', card: '3s', cell: 22 });
+    refused(S, 'w', { type: 'play', card: '2h', cell: 22 });
+  });
+
+  test('you can always discard instead, and turns alternate', () => {
+    const S = board({});
+    ok(S, 'h', { type: 'discard', card: '14h' });
+    assert.equal(S.discards.R, 1);
+    assert.equal(S.turn, 'B');
+    assert.equal(S.hands.B.length, 3);
+  });
+});
+
+describe('a whole game', () => {
+  test('plays out to the end with every card accounted for', () => {
+    for (let g = 0; g < 30; g++) {
+      const S = lobby();
+      ok(S, 'h', { type: 'start' });
+      while (S.phase === 'opening') {
+        for (const [id, seat] of [['h', 'R'], ['b', 'B']]) {
+          if (S.phase === 'opening' && !S.opening.picks[seat]) ok(S, id, { type: 'open', card: S.hands[seat][0] });
+        }
+      }
+      let moves = 0;
+      while (S.phase === 'play') {
+        autoMove(S);
+        assert.equal(total(S), 52);
+        assert.ok(++moves < 60);
+      }
+      assert.equal(S.phase, 'over');
+      const n = spaces(S.board);
+      assert.ok(n.R + n.B <= 25);
+      assert.equal(S.winner, n.R === n.B ? 'draw' : n.R > n.B ? 'R' : 'B');
+      assert.equal(S.stats.games, 1);
+    }
+  });
+
+  test('the scoreboard counts each game once and survives a new game', () => {
+    const S = opened();
+    while (S.phase === 'play') autoMove(S);
+    const winner = S.winner;
+    ok(S, 'h', { type: 'reset' });
+    assert.equal(S.stats.games, 1);
+    if (winner !== 'draw') assert.equal(S.stats.players[idOf[winner]].won, 1);
+    else assert.equal(S.stats.draws, 1);
+    refused(S, 'b', { type: 'clearStats' });
+    ok(S, 'h', { type: 'clearStats' });
+    assert.equal(S.stats.games, 0);
+  });
+
+  test('an underdog finish: winning with a 2 or a 3 as the last card', () => {
+    const S = opened();
+    S.board = Array(SIZE * SIZE).fill(null);
+    for (let i = 5; i < 25; i++) S.board[i] = { card: '14d', seat: 'R', depth: 1 };
+    for (const s of ['R', 'B']) {
+      S.decks[s] = [];
+      S.hands[s] = [];
+    }
+    S.hands.R = ['2h'];
+    S.turn = 'R';
+    S.board[22] = null;
+    ok(S, 'h', { type: 'play', card: '2h', cell: 22 });
+    assert.equal(S.phase, 'over');
+    assert.equal(S.winner, 'R');
+    assert.equal(S.underdog, true);
+  });
+});
+
+describe('players and secrets', () => {
+  test('nobody sees the other hand, and watchers see no hand at all', () => {
+    const S = opened();
+    const red = viewFor(S, 'h'), black = viewFor(S, 'b'), watcher = viewFor(S, 'w');
+    assert.deepEqual(red.hand, S.hands.R);
+    assert.ok(!JSON.stringify(black).includes(JSON.stringify(S.hands.R)));
+    assert.equal(watcher.hand, null);
+    assert.equal(black.counts.R.hand, S.hands.R.length);
+    assert.ok(!('decks' in black), 'deck order never leaves the host');
+  });
+
+  test('a discarded card stays secret from the other player', () => {
+    const S = opened();
+    const card = S.hands.R[0];
+    ok(S, 'h', { type: 'discard', card });
+    assert.equal(viewFor(S, 'h').last.card, card);
+    assert.equal(viewFor(S, 'b').last.card, null);
+    assert.equal(viewFor(S, 'w').last.card, null);
+  });
+
+  test('a watcher can take over a seat whose player went offline', () => {
+    const S = opened();
+    refused(S, 'w', { type: 'seat', seat: 'B' });
+    S.players.b.online = false;
+    ok(S, 'w', { type: 'seat', seat: 'B' });
+    assert.equal(seated(S, 'B'), 'w');
+    assert.equal(S.players.b.seat, null);
+    assert.deepEqual(viewFor(S, 'w').hand, S.hands.B);
+    refused(S, 'h', { type: 'seat', seat: null }); // players can’t walk away mid-game
+  });
+
+  test('the host can hand the game to an online player', () => {
+    const S = opened();
+    refused(S, 'b', { type: 'handoff', id: 'w' });
+    ok(S, 'h', { type: 'handoff', id: 'b' });
+    assert.equal(S.host, 'b');
+  });
+
+  test('older saved games load', () => {
+    const S = lobby();
+    delete S.stats;
+    normalizeState(S);
+    assert.equal(S.stats.games, 0);
+  });
+
+  test('OTHER pairs the seats', () => {
+    assert.deepEqual(OTHER, { R: 'B', B: 'R' });
+  });
+});

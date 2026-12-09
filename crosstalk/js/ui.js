@@ -500,7 +500,7 @@ export function render() {
   const side = chat(V, L) + (V.phase === 'lobby' ? HOW_TO : playersCard(V)) + (showScores ? scoreboard(V) : '') + prefs();
 
   game.innerHTML = `${header(V, L)}<main class="wrap">
-    <div class="mainc"><section class="panel ${k ? 't' + k : ''}${entering ? ' enter' : ''}" aria-live="polite">${main}</section>${boards}</div>
+    <div class="mainc"><section class="panel ${k ? 't' + k : ''}${entering ? ' arrive' : ''}" aria-live="polite">${main}</section>${boards}</div>
     <aside class="side">${side}</aside></main>`;
 
   L.tokens = Object.fromEntries(TEAMS.map((t) => [t, { i: V.teams[t].intercepts, f: V.teams[t].fumbles }]));

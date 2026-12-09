@@ -1,9 +1,11 @@
 // Browser storage that never throws (private windows and some embeds block it).
+// Every game on the site shares this browser's storage, so each one names its
+// keys with its own prefix (see keysFor). The player's name is shared.
 //
-// sessionStorage (this tab):  'ct-me'          who this tab is, so a reload rejoins
-// localStorage (this browser): 'ct-last'        the last room, for the Rejoin button
-//                              'ct-name'        the last name typed
-//                              'ct-host-<CODE>' the host's full game state, so a reload resumes it
+// sessionStorage (this tab):  '<prefix>me'          who this tab is, so a reload rejoins
+// localStorage (this browser): '<prefix>last'        the last room, for the Rejoin button
+//                              '<prefix>host-<CODE>' the host's full game state, so a reload resumes it
+//                              'gn-name'             the last name typed, in any game
 
 const open = (get) => {
   try {
@@ -15,13 +17,16 @@ const open = (get) => {
 export const session = open(() => window.sessionStorage);
 export const local = open(() => window.localStorage);
 
-export const KEYS = {
-  me: 'ct-me',
-  last: 'ct-last',
-  name: 'ct-name',
-  hostPrefix: 'ct-host-',
-  host: (room) => 'ct-host-' + room,
-};
+/** The storage keys for one game, e.g. keysFor('ct-'). */
+export function keysFor(prefix) {
+  return {
+    me: prefix + 'me',
+    last: prefix + 'last',
+    name: 'gn-name',
+    hostPrefix: prefix + 'host-',
+    host: (room) => prefix + 'host-' + room,
+  };
+}
 
 export function load(store, key) {
   try {
@@ -57,3 +62,6 @@ export function removeAllStartingWith(store, prefix) {
     // ignore
   }
 }
+
+/** The name this browser last played under, in any game. */
+export const savedName = () => load(local, 'gn-name') ?? load(local, 'ct-name');

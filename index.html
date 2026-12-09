@@ -3,86 +3,57 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Crosstalk</title>
-<meta name="description" content="Crosstalk is an online team word game for 4 to 16 players. Give clues your team can decode without letting the other team intercept your code.">
+<title>Game Night</title>
+<meta name="description" content="Small online games to play with friends, each on their own screen. No accounts, nothing to install.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=Saira+Stencil+One&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="common/base.css">
+<style>
+  .hub{max-width:1100px;margin:0 auto;padding:clamp(28px,6vw,80px) max(5vw,16px) 40px}
+  .hub .logo{font-size:clamp(56px,11vw,120px);margin:0 0 12px}
+  .hub .logo span{color:var(--sun)}
+  .hub .lede{max-width:46ch}
+  .games{list-style:none;margin:36px 0 0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));gap:20px}
+  .game{position:relative;display:flex;flex-direction:column;gap:12px;background:var(--panel);border:1px solid var(--line);border-radius:22px;padding:22px;transition:transform .15s,box-shadow .15s}
+  .game:hover,.game:focus-within{transform:translateY(-3px);box-shadow:0 18px 40px -24px rgba(20,10,40,.6)}
+  .game h2{font:400 40px/1 var(--disp);margin:0}
+  .game h2 a{text-decoration:none}
+  .game h2 a::after{content:"";position:absolute;inset:0;border-radius:22px}
+  .game p{margin:0}
+  .facts{display:flex;flex-wrap:wrap;gap:6px}
+  .facts span{font-size:14px;font-weight:600;padding:3px 10px;border-radius:99px;background:color-mix(in srgb,var(--ink) 9%,transparent)}
+  .art{height:120px;border-radius:14px;background:var(--win);display:flex;align-items:center;justify-content:center;gap:8px;overflow:hidden}
+  .ct-art b{font:400 44px/1 var(--disp);width:56px;height:64px;display:grid;place-items:center;border-radius:10px;background:var(--sun);color:#1b1526}
+  .ct-art b:nth-child(2){background:#ff5a44}.ct-art b:nth-child(3){background:#3b63ff;color:#fff}
+  .or-art span{width:54px;height:72px;border-radius:9px;background:#fbf6ea;display:flex;flex-direction:column;align-items:center;justify-content:center;font:400 28px/1 var(--disp);box-shadow:0 3px 0 rgba(0,0,0,.4)}
+  .or-art span i{font:700 20px/1 var(--body);font-style:normal}
+  .or-art .r{color:#cf1d37;transform:rotate(-8deg)}.or-art .k{color:#1b1526;transform:rotate(6deg) translateY(6px)}
+  .go{margin-top:auto;font-weight:700}
+  .hubfoot{max-width:1100px;margin:0 auto;padding:0 max(5vw,16px) 40px;color:var(--mute);font-size:14px}
+</style>
 </head>
 <body>
-
-<section id="landing" class="landing">
-  <div class="hero">
-    <h1 class="logo"><span>Cross</span><span>talk</span></h1>
-    <p class="lede">The team word game where you give clues your friends will crack and your rivals won’t. For 4 to 16 players, each on their own screen.</p>
-  </div>
-
-  <div class="demo tA" aria-hidden="true">
-    <div>
-      <p class="lbl">Coral’s secret words. Only Coral can see them.</p>
-      <div class="keys">
-        <div class="key"><div class="cap"><b class="n">1</b><span class="win">Anchor</span></div></div>
-        <div class="key"><div class="cap"><b class="n">2</b><span class="win">Comet</span></div></div>
-        <div class="key"><div class="cap"><b class="n">3</b><span class="win">Velvet</span></div></div>
-        <div class="key"><div class="cap"><b class="n">4</b><span class="win">Orchard</span></div></div>
-      </div>
-    </div>
-    <div class="demo-mid">
-      <div class="ticket"><div class="dig"><b>3</b></div><div class="dig"><b>1</b></div><div class="dig"><b>4</b></div></div>
-      <div class="demo-clues"><span><b>3</b> plush</span><span><b>1</b> moor</span><span><b>4</b> cider</span></div>
-    </div>
-    <div class="tB">
-      <p class="lbl">What Cobalt sees: just the clues, piling up round after round.</p>
-      <div class="keys">
-        <div class="key"><div class="cap"><b class="n">1</b><span class="win"><span class="q">?</span></span></div></div>
-        <div class="key"><div class="cap"><b class="n">2</b><span class="win"><span class="q">?</span></span></div></div>
-        <div class="key"><div class="cap"><b class="n">3</b><span class="win"><span class="q">?</span></span></div></div>
-        <div class="key"><div class="cap"><b class="n">4</b><span class="win"><span class="q">?</span></span></div></div>
-      </div>
-    </div>
-  </div>
-
-  <form id="enter" class="enter" autocomplete="off">
-    <label class="field"><span>Your name</span><input id="name" type="text" maxlength="20" placeholder="What should friends call you?"></label>
-    <button class="btn" type="button" data-act="create">Create a room</button>
-    <div class="or">or join a friend’s room</div>
-    <div class="joinrow">
-      <label class="field"><span>Room code</span><input id="code" type="text" maxlength="5" placeholder="ABCDE" inputmode="text" autocapitalize="characters"></label>
-      <button class="btn ghost" type="submit">Join room</button>
-    </div>
-    <button class="btn ghost" type="button" data-act="rejoin" id="rejoin" hidden></button>
-    <p class="err" id="err" role="alert" hidden></p>
-    <p class="mute" id="lstatus" role="status" hidden></p>
-    <p class="mute" style="font-size:14px;margin:0">Share the link to this page with your friends. Whoever creates the room keeps their tab open: their browser runs the game.</p>
-  </form>
-
-  <details class="rules">
-    <summary>How to play</summary>
-    <ol>
-      <li><b>Two teams, Coral and Cobalt</b>, with at least two players each. Each team gets four secret words, numbered 1 to 4. Only your own team sees them.</li>
-      <li><b>Each round, one player per team is the encryptor</b> (it rotates). They get a secret three-digit code such as 3·1·4 and write one clue for each digit’s word, in that order.</li>
-      <li><b>When both teams have sent their clues</b>, each team works out two things at once: its own code (the encryptor stays quiet and leaves locking in to their teammates) and, from round 2 on, the other team’s code.</li>
-      <li><b>Crack the other team’s code</b> and you earn an intercept. <b>Miss your own team’s code</b> and you take a fumble.</li>
-      <li><b>Two intercepts wins. Two fumbles loses.</b> If neither happens within the round limit, or both teams finish together, the score is intercepts minus fumbles. Still tied? Each team tries to name the other team’s four words.</li>
-      <li><b>Every clue stays on the board.</b> Give clues your team will get without building a pattern the other team can read.</li>
-    </ol>
-  </details>
-</section>
-
-<div id="game" hidden></div>
-<div id="toast" role="status" aria-live="polite" hidden></div>
-<footer id="foot">Players connect to each other directly through the free PeerJS service. Nothing is stored online.</footer>
-
-<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
-<script>
-  // The game is split into JavaScript modules, which browsers refuse to load from a file on disk.
-  if (location.protocol === 'file:') {
-    const e = document.getElementById('err');
-    e.textContent = 'Open this page through a web server, not as a file. See the README for a one-line local server.';
-    e.hidden = false;
-  }
-</script>
-<script type="module" src="js/main.js"></script>
+<main class="hub">
+  <h1 class="logo">Game <span>Night</span></h1>
+  <p class="lede">Small games to play with friends, each on your own screen. Pick one, create a room, and send the link. No accounts, nothing to install.</p>
+  <ul class="games">
+    <li class="game">
+      <div class="art ct-art" aria-hidden="true"><b>3</b><b>1</b><b>4</b></div>
+      <h2><a href="crosstalk/">Crosstalk</a></h2>
+      <div class="facts"><span>4–16 players</span><span>Two teams</span><span>Word clues</span></div>
+      <p>Give clues your team can decode without letting the other team crack your code.</p>
+      <span class="go" aria-hidden="true">Play Crosstalk →</span>
+    </li>
+    <li class="game">
+      <div class="art or-art" aria-hidden="true"><span class="r">J<i>♥</i></span><span class="k">7<i>♠</i></span></div>
+      <h2><a href="outrank/">Outrank</a></h2>
+      <div class="facts"><span>2 players</span><span>Friends can watch</span><span>Cards</span></div>
+      <p>Beat your opponent’s cards with higher ones on a 5×5 board, and hold the most ground when the cards run out.</p>
+      <span class="go" aria-hidden="true">Play Outrank →</span>
+    </li>
+  </ul>
+</main>
+<footer class="hubfoot">Players connect to each other directly through the free PeerJS service. Whoever creates a room keeps their tab open: their browser runs the game. Nothing is stored online.</footer>
 </body>
 </html>

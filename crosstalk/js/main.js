@@ -1,16 +1,20 @@
 // Entry point: connects the network to the screen, handles clicks and forms,
 // runs the countdown and sound cues, and rejoins the game this tab was in
 // after a reload.
-import * as net from './net.js';
+import * as net from '../../common/net.js';
+import * as rules from './rules.js';
 import { state, render, toast, showError, showRejoin, setHash, clockText, clueWarning } from './ui.js';
 import { clean, clueProblem, TIMEOUT_CLUE } from './rules.js';
-import { session, local, load, KEYS } from './storage.js';
+import { session, local, load, savedName, KEYS } from './storage.js';
 import { play, soundOn, setSound, unlockAudio } from './sound.js';
 
 const $ = (s) => document.querySelector(s);
 const NO_LIBRARY = 'The connection library didn’t load. Check your internet connection and reload.';
 
 net.init({
+  game: rules,
+  idPrefix: 'crosstalk-v1-', // PeerJS ids are global, so namespace ours
+  keys: KEYS,
   onUpdate(patch) {
     const before = state.view;
     Object.assign(state, patch);
@@ -278,8 +282,8 @@ document.addEventListener('change', (e) => {
 
 // ---------------------------------------------------------------- start up
 
-const savedName = load(local, KEYS.name);
-if (savedName) $('#name').value = savedName;
+const nameBefore = savedName();
+if (nameBefore) $('#name').value = nameBefore;
 const hashCode = location.hash.slice(1).toUpperCase().replace(/[^A-Z]/g, '');
 if (hashCode.length === 5) $('#code').value = hashCode;
 if (!net.hasPeerLibrary()) showError(NO_LIBRARY);
@@ -291,5 +295,5 @@ if (me && me.room && me.cid && net.hasPeerLibrary()) {
 } else {
   showRejoin();
   render();
-  if (hashCode.length === 5 && !savedName) $('#name').focus();
+  if (hashCode.length === 5 && !nameBefore) $('#name').focus();
 }
