@@ -1,7 +1,7 @@
 // Tests for the game rules. Run with: node --test
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { act, viewFor, newGame, addPlayer, members, wordsMatch, expire, normalizeState, parseCustomWords, wordPool, CODES, OPP, TIMEOUT_CLUE } from '../js/rules.js';
+import { act, viewFor, newGame, addPlayer, members, wordsMatch, clueProblem, expire, normalizeState, parseCustomWords, wordPool, CODES, OPP, TIMEOUT_CLUE } from '../js/rules.js';
 import { WORDS, PACKS } from '../js/words.js';
 
 /** A lobby with a host (h) and three friends: h and p3 on Coral (A), p2 and p4 on Cobalt (B). */
@@ -14,8 +14,9 @@ function lobby() {
   return S;
 }
 
-function started() {
+function started(rounds = 0) {
   const S = lobby();
+  if (rounds) assert.equal(act(S, 'h', { type: 'rounds', n: rounds }), null);
   assert.equal(act(S, 'h', { type: 'start' }), null);
   return S;
 }
@@ -27,7 +28,7 @@ const wrong = (code) => [code[1], code[0], code[2]];
 
 /** Plays one round. `decode[k]` / `intercept[k]` say whether team k guesses right. */
 function playRound(S, { decode = { A: true, B: true }, intercept = { A: false, B: false } } = {}) {
-  for (const k of ['A', 'B']) ok(S, S.teams[k].enc, { type: 'clues', clues: ['one', 'two', 'three'] });
+  for (const k of ['A', 'B']) ok(S, S.teams[k].enc, { type: 'clues', clues: ['zqa', 'zqb', 'zqc'] });
   assert.equal(S.phase, 'guess');
   for (const k of ['A', 'B']) {
     const T = S.teams[k], O = S.teams[OPP[k]], g = guesser(S, k);
@@ -128,6 +129,19 @@ describe('rounds', () => {
     assert.deepEqual(S.teams.A.draft.decode, [0, 0, 0]);
   });
 
+  test('the encryptor can’t lock in or unlock for their team', () => {
+    const S = started();
+    for (const k of ['A', 'B']) ok(S, S.teams[k].enc, { type: 'clues', clues: ['a', 'b', 'c'] });
+    const enc = S.teams.A.enc;
+    const g = guesser(S, 'A');
+    S.teams.A.code.forEach((v, i) => ok(S, g, { type: 'pick', k: 'decode', i, v }));
+    refused(S, enc, { type: 'lock' });
+    assert.equal(S.teams.A.locked, null);
+    ok(S, g, { type: 'lock' });
+    refused(S, enc, { type: 'unlock' });
+    assert.ok(S.teams.A.locked);
+  });
+
   test('locking needs every pick; locked teams can unlock', () => {
     const S = started();
     for (const k of ['A', 'B']) ok(S, S.teams[k].enc, { type: 'clues', clues: ['a', 'b', 'c'] });
@@ -187,7 +201,7 @@ describe('winning', () => {
   });
 
   test('a tie after the last round goes to the word tiebreak', () => {
-    const S = started();
+    const S = started(8);
     for (let r = 1; r <= 8; r++) {
       playRound(S);
       if (r < 8) ok(S, 'h', { type: 'next' });
@@ -446,7 +460,7 @@ describe('game night scoreboard', () => {
   });
 
   test('a drawn tiebreak counts as a draw', () => {
-    const S = started();
+    const S = started(8);
     for (let r = 1; r <= 8; r++) {
       playRound(S);
       if (r < 8) ok(S, 'h', { type: 'next' });
@@ -477,5 +491,88 @@ describe('game night scoreboard', () => {
     assert.deepEqual(old.settings.packs, ['classic']);
     assert.equal(old.stats.games, 0);
     ok(old, 'h', { type: 'start' });
+  });
+});
+
+describe('round limit', () => {
+  test('there is no limit by default: the game goes on until a team wins', () => {
+    const S = started();
+    assert.equal(S.maxRounds, 0);
+    for (let r = 1; r <= 12; r++) {
+      playRound(S);
+      assert.equal(S.after, 'next', `round ${r} should not end the game`);
+      ok(S, 'h', { type: 'next' });
+    }
+    assert.equal(S.round, 13);
+  });
+
+  test('the host can pick 6, 8 or 10 rounds, or no limit', () => {
+    const S = lobby();
+    for (const n of [6, 8, 10, 0]) ok(S, 'h', { type: 'rounds', n });
+    refused(S, 'h', { type: 'rounds', n: 7 });
+  });
+});
+
+describe('clue check', () => {
+  const words = ['banana', 'fire', 'hamburger', 'Lake house'];
+
+  test('spots a clue that gives away one of your words', () => {
+    for (const [clue, word] of [
+      ['Bananas', 'banana'], ['firetruck', 'fire'], ['camp fire', 'fire'], ['ham', 'hamburger'],
+      ['burger', 'hamburger'], ['houseboat', 'Lake house'], ['lake', 'Lake house'],
+    ]) assert.equal(clueProblem(clue, words), word, clue);
+  });
+
+  test('lets ordinary clues through', () => {
+    for (const clue of ['yellow', 'monkey snack', 'lane', 'the', 'flame', '—', 'giant']) {
+      assert.equal(clueProblem(clue, [...words, 'planet', 'ant']), null, clue);
+    }
+  });
+
+  test('the encryptor can’t send a clue that gives away a word', () => {
+    const S = started();
+    S.teams.A.words = words.slice();
+    const enc = S.teams.A.enc;
+    const msg = act(S, enc, { type: 'clues', clues: ['yellow', 'firetruck', 'grill'] });
+    assert.match(msg, /firetruck.*fire/);
+    assert.equal(S.teams.A.clues, null);
+    ok(S, enc, { type: 'clues', clues: ['yellow', 'flame', 'grill'] });
+  });
+});
+
+describe('team notes', () => {
+  test('teammates share notes the other team can’t see', () => {
+    const S = started();
+    ok(S, 'h', { type: 'notes', i: 2, text: '  something   edible? ' });
+    assert.deepEqual(viewFor(S, 'p3').teams.A.notes, ['', '', 'something edible?', '']);
+    assert.equal(viewFor(S, 'p2').teams.A.notes, null);
+    addPlayer(S, 'late', 'Jo');
+    assert.equal(viewFor(S, 'late').teams.A.notes, null);
+    refused(S, 'late', { type: 'notes', i: 0, text: 'x' });
+    refused(S, 'h', { type: 'notes', i: 4, text: 'x' });
+  });
+
+  test('notes start empty in each new game, and not before', () => {
+    const S = lobby();
+    refused(S, 'h', { type: 'notes', i: 0, text: 'x' });
+    ok(S, 'h', { type: 'start' });
+    ok(S, 'h', { type: 'notes', i: 0, text: 'x' });
+    ok(S, 'h', { type: 'reset' });
+    ok(S, 'h', { type: 'start' });
+    assert.deepEqual(S.teams.A.notes, ['', '', '', '']);
+  });
+});
+
+describe('host hand-off', () => {
+  test('the host can hand the game to an online player', () => {
+    const S = started();
+    refused(S, 'p2', { type: 'handoff', id: 'p3' });
+    refused(S, 'h', { type: 'handoff', id: 'h' });
+    S.players.p4.online = false;
+    refused(S, 'h', { type: 'handoff', id: 'p4' });
+    ok(S, 'h', { type: 'handoff', id: 'p2' });
+    assert.equal(S.host, 'p2');
+    assert.equal(viewFor(S, 'p2').host, 'p2');
+    refused(S, 'h', { type: 'reset' });
   });
 });

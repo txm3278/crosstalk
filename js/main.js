@@ -2,8 +2,8 @@
 // runs the countdown and sound cues, and rejoins the game this tab was in
 // after a reload.
 import * as net from './net.js';
-import { state, render, toast, showError, showRejoin, setHash, clockText } from './ui.js';
-import { clean, OPP, TIMEOUT_CLUE } from './rules.js';
+import { state, render, toast, showError, showRejoin, setHash, clockText, clueWarning } from './ui.js';
+import { clean, clueProblem, TIMEOUT_CLUE } from './rules.js';
 import { session, local, load, KEYS } from './storage.js';
 import { play, soundOn, setSound, unlockAudio } from './sound.js';
 
@@ -87,13 +87,17 @@ setInterval(() => {
   if (left === 0) sendTypedCluesIfOutOfTime(V);
 }, 250);
 
-/** When the clock runs out on an encryptor, send whatever they've typed (blanks become dashes). */
+/** When the clock runs out on an encryptor, send whatever they've typed. Blanks, and clues that give a word away, become dashes. */
 function sendTypedCluesIfOutOfTime(V) {
   const k = V.myTeam;
   if (V.phase !== 'clue' || !k || V.teams[k].enc !== V.me || V.teams[k].sent) return;
   if (state.local.autoSent === V.round) return;
   state.local.autoSent = V.round;
-  const clues = [0, 1, 2].map((i) => clean(state.local['clue' + i], 40) || TIMEOUT_CLUE);
+  const words = V.teams[k].words;
+  const clues = [0, 1, 2].map((i) => {
+    const c = clean(state.local['clue' + i], 40);
+    return c && !clueProblem(c, words) ? c : TIMEOUT_CLUE;
+  });
   net.send({ type: 'clues', clues });
 }
 
@@ -154,16 +158,32 @@ function copyInvite() {
   }
 }
 
-function askToLeave() {
+/** Two-click confirm: the first click arms the button for 3 seconds, the second runs `then`. */
+function confirmThen(key, then) {
   const L = state.local;
-  if (L.leaveArm && Date.now() - L.leaveArm < 3000) {
-    L.leaveArm = 0;
-    net.leave();
+  if (L.arm && L.arm.key === key && Date.now() - L.arm.at < 3000) {
+    L.arm = null;
+    then();
     return;
   }
-  L.leaveArm = Date.now();
+  L.arm = { key, at: Date.now() };
   render();
-  setTimeout(() => state.view && render(), 3100); // turn "Sure? Leave" back into "Leave"
+  setTimeout(() => state.view && render(), 3100); // turn "Sure? …" back into the plain label
+}
+
+// The host leaving passes the game to another player, so it keeps going without them.
+const askToLeave = () => confirmThen('leave', () => net.leaveRoom());
+
+// ---------------------------------------------------------------- team notes
+
+// Notes save as you type, a moment after you stop, and right away when you click out.
+const noteTimers = {};
+function sendNote(el, now) {
+  const i = +el.dataset.note;
+  clearTimeout(noteTimers[i]);
+  const go = () => net.send({ type: 'notes', i, text: el.value }, { quiet: true });
+  if (now) go();
+  else noteTimers[i] = setTimeout(go, 400);
 }
 
 // ---------------------------------------------------------------- events
@@ -185,6 +205,7 @@ document.addEventListener('click', (e) => {
   else if (a === 'team') net.send({ type: 'team', team: b.dataset.team });
   else if (a === 'watch') net.send({ type: 'team', team: null });
   else if (a === 'kick') net.send({ type: 'kick', id: b.dataset.id });
+  else if (a === 'handoff') confirmThen('handoff:' + b.dataset.id, () => net.handOff(b.dataset.id));
   else if (a === 'copy') copyInvite();
   else if (a === 'leave') askToLeave();
   else if (a === 'sound') {
@@ -204,6 +225,9 @@ document.addEventListener('submit', (e) => {
   else if (f.id === 'clueform') {
     const clues = [0, 1, 2].map((i) => ($('#clue' + i).value || '').trim());
     if (clues.some((c) => !c)) return toast('Write all three clues.');
+    const words = state.view.teams[state.view.myTeam].words;
+    const bad = clues.find((c) => clueProblem(c, words));
+    if (bad) return toast(`“${bad}” gives away your word “${clueProblem(bad, words)}”. Pick another clue.`);
     net.send({ type: 'clues', clues });
   } else if (f.id === 'chatform') {
     const input = $('#chatin');
@@ -221,6 +245,14 @@ document.addEventListener('submit', (e) => {
 document.addEventListener('input', (e) => {
   const el = e.target;
   if (el.matches('[data-keep]')) state.local[el.id] = el.value; // survives re-renders
+  if (el.dataset.note) sendNote(el, false);
+  if (/^clue[0-2]$/.test(el.id) && state.view) {
+    const V = state.view;
+    const warn = clueWarning(el.value, V.teams[V.myTeam]?.words);
+    const box = document.getElementById(el.id + '-warn');
+    if (box) box.textContent = warn;
+    el.toggleAttribute('aria-invalid', !!warn);
+  }
   if (el.id === 'code') {
     const caret = el.selectionStart;
     el.value = el.value.toUpperCase();
@@ -234,7 +266,8 @@ document.addEventListener('input', (e) => {
 
 document.addEventListener('change', (e) => {
   const el = e.target;
-  if (el.id === 'rounds') net.send({ type: 'rounds', n: +el.value });
+  if (el.dataset.note) sendNote(el, true);
+  else if (el.id === 'rounds') net.send({ type: 'rounds', n: +el.value });
   else if (el.id === 'timer') net.send({ type: 'settings', timer: +el.value });
   else if (el.id === 'customWords') net.send({ type: 'settings', custom: el.value });
   else if (el.dataset.pack) {
