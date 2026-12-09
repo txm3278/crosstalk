@@ -65,7 +65,7 @@ Plain HTML, CSS and JavaScript modules. There is no build step: GitHub Pages ser
 | `<game>/js/ui.js` | Draws the game screen from a view |
 | `<game>/js/main.js` | Starts the game and handles clicks and forms |
 | `<game>/test/rules.test.js` | Tests for the rules |
-| `common/test/net.test.js` | Tests for the connections, with a stand-in for PeerJS (`common/test/fake-peer.js`) |
+| `common/test/net.test.js` | Tests for the connections, with a stand-in for PeerJS (`common/testing/fake-peer.js`) |
 
 ### Adding a game
 

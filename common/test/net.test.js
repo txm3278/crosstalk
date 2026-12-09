@@ -2,7 +2,7 @@
 // Each test opens a room in one fake browser and joins from others. Run with: node --test
 import { test, describe, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { resetNetwork, dropNext, rawClient } from './fake-peer.js';
+import { resetNetwork, dropNext, rawClient } from '../testing/fake-peer.js';
 import { keysFor } from '../storage.js';
 import * as outrank from '../../outrank/js/rules.js';
 
