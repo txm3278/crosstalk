@@ -3,20 +3,13 @@
 // after a reload.
 import * as net from '../../common/net.js';
 import * as rules from './rules.js';
-import { state, render, toast, showError, showRejoin, setHash, clockText, clueWarning } from './ui.js';
+import { state, render, toast, showError, showRejoin, setHash, clockText, clueWarning, cleanView } from './ui.js';
 import { clean, clueProblem, TIMEOUT_CLUE } from './rules.js';
 import { session, local, load, savedName, KEYS } from './storage.js';
 import { play, soundOn, setSound, unlockAudio } from './sound.js';
-import { coerceView } from '../../common/dom.js';
 
+/** @type {(s: string) => any} */
 const $ = (s) => document.querySelector(s);
-const TEAM = ['A', 'B'];
-// What the fields of a view may hold, so a doctored view can't put markup on the page (see coerceView).
-const VIEW_SHAPE = {
-  numbers: ['round', 'maxRounds', 'deadlineIn', 'intercepts', 'fumbles', 'code', 'decode', 'intercept', 'r', 'n', 'ts',
-    'timer', 'customCount', 'poolSize', 'games', 'draws', 'won', 'played', 'clued', 'decoded', 'intercepted', 'A', 'B'],
-  oneOf: { myTeam: TEAM, team: TEAM, winner: TEAM, phase: ['lobby', 'clue', 'guess', 'reveal', 'tiebreak', 'over'], after: ['next', 'tiebreak', 'over'] },
-};
 const NO_LIBRARY = 'The connection library didn’t load. Check your internet connection and reload.';
 
 net.init({
@@ -25,12 +18,16 @@ net.init({
   keys: KEYS,
   onUpdate(patch) {
     const before = state.view;
-    if (patch.view) patch = { ...patch, view: coerceView(patch.view, VIEW_SHAPE) };
+    if (patch.view) patch = { ...patch, view: cleanView(patch.view) };
     Object.assign(state, patch);
     if ('view' in patch) {
       const v = patch.view;
       // Each device counts down on its own clock from "ms left" in the view.
       state.deadlineAt = v && v.deadlineIn != null ? Date.now() + v.deadlineIn : null;
+      state.viewAt = Date.now();
+      // An encryptor waiting to decode alone: redraw when the wait is over, since the host sends nothing then.
+      const solo = v?.myTeam ? v.teams[v.myTeam]?.soloIn : null;
+      if (solo > 0) setTimeout(() => state.view === v && render(), solo + 50);
       soundsFor(before, v);
     }
     render();
@@ -100,7 +97,7 @@ setInterval(() => {
   if (left === 0) sendTypedCluesIfOutOfTime(V);
 }, 250);
 
-/** When the clock runs out on an encryptor, send whatever they've typed. Blanks, and clues that give a word away, become dashes. */
+/** When the clock runs out on an encryptor, send whatever they've typed. Blanks, and clues the host would refuse, become dashes. */
 function sendTypedCluesIfOutOfTime(V) {
   const k = V.myTeam;
   if (V.phase !== 'clue' || !k || V.teams[k].enc !== V.me || V.teams[k].sent) return;
@@ -109,7 +106,7 @@ function sendTypedCluesIfOutOfTime(V) {
   const words = V.teams[k].words;
   const clues = [0, 1, 2].map((i) => {
     const c = clean(state.local['clue' + i], 40);
-    return c && !clueProblem(c, words) ? c : TIMEOUT_CLUE;
+    return c && !clueProblem(c, words)?.blocked ? c : TIMEOUT_CLUE;
   });
   net.send({ type: 'clues', clues });
 }
@@ -205,7 +202,7 @@ function sendNote(el, now) {
 const SIMPLE_ACTIONS = ['start', 'shuffle', 'pass', 'takeover', 'lock', 'unlock', 'next', 'reset', 'clearStats'];
 
 document.addEventListener('click', (e) => {
-  const b = e.target.closest('[data-act],[data-pick]');
+  const b = /** @type {HTMLButtonElement | null} */ (/** @type {Element} */ (e.target).closest('[data-act],[data-pick]'));
   if (!b || b.disabled) return;
   if (b.dataset.pick) {
     // Send the number to set (0 clears), so two teammates tapping the same one agree.
@@ -220,6 +217,7 @@ document.addEventListener('click', (e) => {
   else if (a === 'rejoin') rejoin();
   else if (a === 'team') net.send({ type: 'team', team: b.dataset.team });
   else if (a === 'watch') net.send({ type: 'team', team: null });
+  else if (a === 'letin') net.send({ type: 'letin', id: b.dataset.id, ok: b.dataset.ok === '1' });
   else if (a === 'kick') confirmThen('kick:' + b.dataset.id, () => net.send({ type: 'kick', id: b.dataset.id }));
   else if (a === 'handoff') confirmThen('handoff:' + b.dataset.id, () => net.handOff(b.dataset.id));
   else if (a === 'copy') copyInvite();
@@ -236,15 +234,20 @@ document.addEventListener('click', (e) => {
 
 document.addEventListener('submit', (e) => {
   e.preventDefault();
-  const f = e.target;
+  const f = /** @type {HTMLFormElement} */ (e.target);
   if (f.id === 'enter') joinRoom();
   else if (f.id === 'clueform') {
     const clues = [0, 1, 2].map((i) => ($('#clue' + i).value || '').trim());
     if (clues.some((c) => !c)) return toast('Write all three clues.');
     const words = state.view.teams[state.view.myTeam].words;
-    const bad = clues.find((c) => clueProblem(c, words));
-    if (bad) return toast(`“${bad}” gives away your word “${clueProblem(bad, words)}”. Pick another clue.`);
-    net.send({ type: 'clues', clues });
+    const problems = clues.map((c) => clueProblem(c, words));
+    const i = problems.findIndex((x) => x?.blocked);
+    if (i >= 0) return toast(`“${clues[i]}” gives away your word “${problems[i].word}”. Pick another clue.`);
+    const send = () => net.send({ type: 'clues', clues });
+    if (!problems.some(Boolean)) return send();
+    // A clue only looks like one of the words: the encryptor confirms it isn't a giveaway.
+    if (!state.local.arm || state.local.arm.key !== 'sendclues') toast('A clue looks a lot like one of your words. Send again if it isn’t a giveaway.');
+    confirmThen('sendclues', send);
   } else if (f.id === 'chatform') {
     const input = $('#chatin');
     const text = input.value.trim();
@@ -259,15 +262,18 @@ document.addEventListener('submit', (e) => {
 });
 
 document.addEventListener('input', (e) => {
-  const el = e.target;
+  const el = /** @type {HTMLInputElement} */ (e.target);
   if (el.matches('[data-keep]')) state.local[el.id] = el.value; // survives re-renders
   if (el.dataset.note) sendNote(el, false);
   if (/^clue[0-2]$/.test(el.id) && state.view) {
     const V = state.view;
     const warn = clueWarning(el.value, V.teams[V.myTeam]?.words);
     const box = document.getElementById(el.id + '-warn');
-    if (box) box.textContent = warn;
-    el.toggleAttribute('aria-invalid', !!warn);
+    if (box) {
+      box.textContent = warn?.text || '';
+      box.classList.toggle('soft', !!warn && !warn.blocked);
+    }
+    el.toggleAttribute('aria-invalid', !!warn?.blocked);
   }
   if (el.id === 'code') {
     const caret = el.selectionStart;
@@ -281,13 +287,13 @@ document.addEventListener('input', (e) => {
 });
 
 document.addEventListener('change', (e) => {
-  const el = e.target;
+  const el = /** @type {HTMLInputElement} */ (e.target);
   if (el.dataset.note) sendNote(el, true);
   else if (el.id === 'rounds') net.send({ type: 'rounds', n: +el.value });
   else if (el.id === 'timer') net.send({ type: 'settings', timer: +el.value });
   else if (el.id === 'customWords') net.send({ type: 'settings', custom: el.value });
   else if (el.dataset.pack) {
-    const packs = [...document.querySelectorAll('[data-pack]')].filter((x) => x.checked).map((x) => x.dataset.pack);
+    const packs = [.../** @type {NodeListOf<HTMLInputElement>} */ (document.querySelectorAll('[data-pack]'))].filter((x) => x.checked).map((x) => x.dataset.pack);
     net.send({ type: 'settings', packs });
   }
 });

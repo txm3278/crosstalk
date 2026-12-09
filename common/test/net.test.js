@@ -2,7 +2,7 @@
 // Each test opens a room in one fake browser and joins from others. Run with: node --test
 import { test, describe, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { resetNetwork, dropNext, rawClient } from '../testing/fake-peer.js';
+import { resetNetwork, dropNext, rawClient, failSignIn } from '../testing/fake-peer.js';
 import { keysFor } from '../storage.js';
 import * as outrank from '../../outrank/js/rules.js';
 
@@ -170,6 +170,49 @@ describe('coming and going', () => {
     assert.deepEqual(W.toasts, []);
   });
 
+  test('someone who isn’t needed leaves the room altogether when they go', async () => {
+    const { H } = await room();
+    const W = await browser();
+    W.net.join({ cid: token(3), name: 'Watcher', room: null, host: false }, ROOM);
+    tick(20);
+    assert.equal(playerCount(H), 3);
+    W.net.leave();
+    tick(500);
+    assert.equal(playerCount(H), 2, 'a watcher who leaves doesn’t pile up as an offline player');
+  });
+
+  test('between games, a player who leaves frees their seat for the next person to arrive', async () => {
+    const { H, P } = await room();
+    P.net.leave();
+    tick(500);
+    assert.equal(H.view.seats.B, null);
+    const N = await browser();
+    N.net.join({ cid: token(4), name: 'New', room: null, host: false }, ROOM);
+    tick(20);
+    assert.equal(N.view.mySeat, 'B');
+  });
+
+  test('a connection that goes quiet counts as gone from when it was last heard', async () => {
+    const H = await browser('host-');
+    H.net.host({ cid: token(1), name: 'Host', room: null, host: true }, ROOM, false);
+    tick(10);
+    const quiet = rawClient(roomPeer); // takes Black, then never sends another message
+    tick(5);
+    hello(quiet, token(7), 'Quiet');
+    tick(10);
+    const W = await browser();
+    W.net.join({ cid: token(3), name: 'Watcher', room: null, host: false }, ROOM);
+    tick(20);
+    H.net.send({ type: 'start' });
+    tick(10);
+    const quietId = H.view.seats.B;
+    tick(95000); // the host gives up on a silent player after its drop time
+    assert.equal(H.view.players[quietId].online, false);
+    W.net.send({ type: 'seat', seat: 'B' }); // the takeover wait was over long before the host noticed
+    tick(10);
+    assert.equal(W.view.mySeat, 'B', W.toasts.at(-1));
+  });
+
   test('a dropped connection keeps its seat for a while', async () => {
     const { H, P } = await room();
     const W = await browser();
@@ -232,6 +275,23 @@ describe('host hand-off', () => {
     assert.equal(P.view.chat[0].text, 'before');
   });
 
+  test('a seated host who leaves mid-game frees their seat at once', async () => {
+    const { H, P } = await room();
+    const W = await browser();
+    W.net.join({ cid: token(3), name: 'Watcher', room: null, host: false }, ROOM);
+    tick(20);
+    H.net.send({ type: 'start' });
+    tick(10);
+    const patId = P.view.me;
+    H.net.handOff(patId, true);
+    tick(15000);
+    assert.equal(P.view.host, patId);
+    assert.equal(H.view, null, 'the old host left');
+    W.net.send({ type: 'seat', seat: 'R' });
+    tick(10);
+    assert.equal(W.view.mySeat, 'R', W.toasts.at(-1));
+  });
+
   test('a hand-off that times out leaves exactly one host', async () => {
     const { H, P } = await room();
     const hostId = H.view.me;
@@ -260,5 +320,35 @@ describe('host hand-off', () => {
     assert.match(copy.status, /another tab/);
     H.net.send({ type: 'chat', text: 'from the real host' });
     assert.equal(saved().chat.at(-1).text, 'from the real host');
+  });
+});
+
+describe('the signal server', () => {
+  test('a player whose first try can’t sign in keeps trying with a new connection', async () => {
+    const H = await browser('host-');
+    H.net.host({ cid: token(1), name: 'Host', room: null, host: true }, ROOM, false);
+    tick(10);
+    const P = await browser();
+    failSignIn();
+    P.net.join({ cid: token(2), name: 'Pat', room: null, host: false }, ROOM);
+    tick(20);
+    assert.match(P.status, /signal server/);
+    tick(5000);
+    assert.ok(P.view, 'joined on the next try');
+    assert.equal(P.failed, null);
+  });
+
+  test('a host whose room can’t sign in tries again', async () => {
+    const H = await browser('host-');
+    failSignIn();
+    H.net.host({ cid: token(1), name: 'Host', room: null, host: true }, ROOM, false);
+    tick(20);
+    assert.match(H.status, /signal server/);
+    tick(5000);
+    assert.equal(H.status, '');
+    const P = await browser();
+    P.net.join({ cid: token(2), name: 'Pat', room: null, host: false }, ROOM);
+    tick(20);
+    assert.ok(P.view);
   });
 });

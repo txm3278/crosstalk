@@ -24,16 +24,17 @@ Players connect directly to each other in the browser (via PeerJS). Whoever crea
 The host sets these in the waiting room before starting:
 
 - **Word packs:** Classic, Food & drink, Animals & nature, Places, Science & space, Myths & monsters. Mix any of them.
-- **Your own words:** inside jokes, names, places. Other players only see how many you added.
+- **Your own words:** inside jokes, names, places. Other players only see how many you added, unless you make one of them host.
 - **Rounds:** no limit (the default: play until a team wins), or 6, 8 or 10.
 - **Timer:** off, 30, 60 or 90 seconds. Once one team finishes a step, the other team has that long. Unsent clues are sent as typed, and unfinished guesses are locked in as they are.
 
 #### Also in the room
 
-- **Watching:** anyone can watch instead of playing, and people who arrive mid-game start out watching. Watchers never see secret words or team chat, and can join a team at any time.
+- **Watching:** anyone can watch instead of playing, and people who arrive mid-game start out watching. Watchers never see secret words or team chat. Once a game has started, joining a team shows you its words, so watchers ask and the host lets them in.
 - **Tonight's scoreboard:** wins for each team and each player's record, kept across games in the same room until the host clears it.
 - **Sounds:** short cues for your turn, results and chat. Each player can turn them off.
-- **Clue check:** an encryptor can't send a clue that gives away one of their own words, such as the word itself, another form of it ("foggy" for fog), or part of it ("ham" for hamburger, "beehive" for bee). It works in any alphabet and ignores accents.
+- **Clue check:** an encryptor can't send one of their own words or another form of it ("foggy" for fog, "b e e" for bee). A clue that contains a word or part of one ("beehive" for bee, "cycle" for bicycle, but also "train" for rain) gets a warning, and the encryptor decides. It works in any alphabet and ignores accents on Latin, Greek and Cyrillic letters.
+- **Dropped connections:** a teammate can take over writing the clues once the encryptor has been gone 20 seconds, and gets a fresh code and the full time. An encryptor whose teammates have all been gone 20 seconds decodes and locks in for the team.
 - **Team notes:** each team keeps shared notes on what the other team's words might be. They show beside the other team's past clues and on the intercept buttons.
 - **Hand off hosting:** the host can make another player the host, and leaving hands the game over automatically, so the game keeps going.
 
@@ -42,11 +43,11 @@ The host sets these in the waiting room before starting:
 1. Red against Black. Each player gets half a deck: Red has the hearts and diamonds, Black the spades and clubs. Aces are high.
 2. The board is 5×5, and your home row is the edge nearest you.
 3. To start, both players secretly place a card in the middle of their home row. The lower card moves first. On a tie, each player places another card on either side of their first one.
-4. On your turn, draw back up to three cards, then play one on an empty space or on top of a lower card (yours or theirs). Or discard one.
+4. On your turn, play one of your three cards on an empty space or on top of a lower card (yours or theirs), or discard one. Then draw back up to three straight away, so you can plan your next move during the other player's turn. Covered cards stay in the pile, and anyone can click a pile to see them.
 5. Every card must link back to your home row through spaces you hold: up, down, left or right, not diagonally.
 6. When both players run out of cards, whoever holds the most spaces wins.
 
-The first two people in the room play; anyone else watches, and can take over a seat if a player has been gone for 30 seconds (or left on purpose). The host can end a game that can't go on, swap colors between games, and a scoreboard keeps track of the night.
+The first two people in the room play; anyone else watches, and can take over a seat if a player has been gone for 30 seconds (or left on purpose). Between games, anyone can sit in for a player who's offline. The host can end a game that can't go on, swap colors between games, and a scoreboard keeps track of the night.
 
 ## How it's built
 
@@ -65,14 +66,20 @@ Plain HTML, CSS and JavaScript modules. There is no build step: GitHub Pages ser
 | `<game>/js/ui.js` | Draws the game screen from a view |
 | `<game>/js/main.js` | Starts the game and handles clicks and forms |
 | `<game>/test/rules.test.js` | Tests for the rules |
+| `<game>/test/ui.test.js` | Tests that draw the game's screens in Node, with a stand-in for the page (`common/testing/dom-stub.js`) |
 | `common/test/net.test.js` | Tests for the connections, with a stand-in for PeerJS (`common/testing/fake-peer.js`) |
+| `common/types.d.ts`, `types/` | Types for the type check: what a game's rules must provide, the messages between host and players, and the parts of PeerJS the site uses. The browser never loads them |
+| `eslint.config.js`, `tsconfig.json` | Settings for ESLint and the type check |
+| `.github/workflows/check.yml` | Runs the tests, ESLint and the type check on every pull request |
 
 ### Adding a game
 
 1. Make a folder for it, with an `index.html` that loads `../common/base.css` and the PeerJS script.
-2. Write `js/rules.js` with `newGame`, `addPlayer`, `act`, `viewFor`, `normalizeState`, `MAX_PLAYERS` and `STATE_VERSION`. `act` must handle `{ type: 'handoff', id }` so the host can pass the game on. Optionally add `shiftClock` (moves timestamps after a hand-off), `removable` (which offline players can make room in a full room) and `expire` (for a game clock). Outrank's rules are a short example.
+2. Write `js/rules.js` with `newGame`, `addPlayer`, `act`, `viewFor`, `normalizeState`, `MAX_PLAYERS` and `STATE_VERSION`. `act` must handle `{ type: 'handoff', id }` so the host can pass the game on. Optionally add `shiftClock` (moves timestamps after a hand-off), `removable` (which players can be dropped when they leave, or when they're offline and the room is full) and `expire` (for a game clock). `GameModule` in `common/types.d.ts` lists all of it. Outrank's rules are a short example.
+   Keep `rules.js` pure: no page, network or storage. ESLint enforces it, because the host and the tests run the same rules.
 3. In `js/main.js`, call `net.init({ game: rules, idPrefix: '<game>-v1-', keys: keysFor('<xx>-'), ... })` with a prefix of its own.
-4. Add tests next to it, and a card for it on the home page.
+4. In `js/ui.js`, pass player text through `esc()`, and clean views from the host before drawing them (`coerceView`; see Outrank's `cleanView`).
+5. Add tests next to it, and a card for it on the home page.
 
 ## Running it locally
 
@@ -89,3 +96,12 @@ Run the tests (Node 20 or newer):
 ```
 node --test
 ```
+
+ESLint and the type check need their tools installed once (Node 24 recommended). Nothing they install is served by the site:
+
+```
+npm install
+npm run check
+```
+
+`npm run check` runs the tests, then `npm run lint` (ESLint) and `npm run typecheck` (TypeScript checking the JavaScript and its type comments, with no build step). Pull requests run the same checks on GitHub.

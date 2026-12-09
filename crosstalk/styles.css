@@ -206,6 +206,7 @@ textarea:focus{border-color:var(--ink);outline:none}
 .field .past{font-weight:500;font-size:13px;color:var(--mute)}
 .field .warn{font-weight:700;font-size:14px;color:var(--bad)}
 .field .warn:empty{display:none}
+.field .warn.soft{color:var(--mute)}
 .field input[aria-invalid]{border-color:var(--bad)}
 
 @media (max-width:600px){

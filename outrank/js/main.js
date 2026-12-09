@@ -2,21 +2,15 @@
 // and forms, plays sound cues, and rejoins the game this tab was in after a reload.
 import * as net from '../../common/net.js';
 import * as rules from './rules.js';
-import { state, render, toast, showError, showRejoin, setHash } from './ui.js';
+import { state, render, toast, showError, showRejoin, setHash, cleanView } from './ui.js';
 import { session, local, load, savedName } from '../../common/storage.js';
 import { play, soundOn, setSound, unlockAudio } from '../../common/sound.js';
-import { coerceView } from '../../common/dom.js';
 import { KEYS } from './keys.js';
 
+/** @type {(s: string) => any} */
 const $ = (s) => document.querySelector(s);
 const NO_LIBRARY = 'The connection library didn’t load. Check your internet connection and reload.';
 const { clean, SEATS } = rules;
-const SEAT = ['R', 'B'];
-// What the fields of a view may hold, so a doctored view can't put markup on the page (see coerceView).
-const VIEW_SHAPE = {
-  numbers: ['depth', 'deck', 'discards', 'cell', 'round', 'cols', 'games', 'draws', 'won', 'played', 'spaces', 'ts'],
-  oneOf: { seat: SEAT, mySeat: SEAT, turn: SEAT, winner: [...SEAT, 'draw'], phase: ['lobby', 'opening', 'play', 'over'], kind: ['open', 'play', 'discard'] },
-};
 
 net.init({
   game: rules,
@@ -24,9 +18,16 @@ net.init({
   keys: KEYS,
   onUpdate(patch) {
     const before = state.view;
-    if (patch.view) patch = { ...patch, view: coerceView(patch.view, VIEW_SHAPE) };
+    if (patch.view) patch = { ...patch, view: cleanView(patch.view) };
     Object.assign(state, patch);
-    if ('view' in patch) soundsFor(before, patch.view);
+    if ('view' in patch) {
+      const v = patch.view;
+      state.viewAt = Date.now();
+      // A seat someone watching may take once a wait is over: redraw then, since the host sends nothing.
+      const waits = v ? Object.values(v.players).map((p) => p.wait).filter((w) => w > 0) : [];
+      if (waits.length) setTimeout(() => state.view === v && render(), Math.min(...waits) + 50);
+      soundsFor(before, v);
+    }
     render();
   },
   onError: toast,
@@ -44,6 +45,7 @@ net.init({
 
 // ---------------------------------------------------------------- sound cues
 
+/** @param {import('./types.d.ts').View} before @param {import('./types.d.ts').View} after */
 function soundsFor(before, after) {
   if (!before || !after || before.room !== after.room) return;
   const mine = after.mySeat;
@@ -139,7 +141,7 @@ function confirmThen(key, then) {
 const SIMPLE_ACTIONS = ['start', 'swap', 'reset', 'clearStats'];
 
 document.addEventListener('click', (e) => {
-  const b = e.target.closest('[data-act],[data-card],[data-cell]');
+  const b = /** @type {HTMLButtonElement | null} */ (/** @type {Element} */ (e.target).closest('[data-act],[data-card],[data-cell]'));
   if (!b || b.disabled) return;
   const L = state.local;
   if (b.dataset.card) {
@@ -157,6 +159,12 @@ document.addEventListener('click', (e) => {
   else if (a === 'create') createRoom();
   else if (a === 'rejoin') rejoin();
   else if (a === 'seat') net.send({ type: 'seat', seat: b.dataset.seat });
+  else if (a === 'pile') {
+    // show the cards in a pile, or hide them again
+    const i = +b.dataset.pile;
+    L.pile = L.pile === i ? null : i;
+    render();
+  }
   else if (a === 'watch') net.send({ type: 'seat', seat: null });
   else if (a === 'open') {
     if (!L.selected) return toast('Pick a card from your hand first.');
@@ -178,7 +186,7 @@ document.addEventListener('click', (e) => {
 
 document.addEventListener('submit', (e) => {
   e.preventDefault();
-  const f = e.target;
+  const f = /** @type {HTMLFormElement} */ (e.target);
   if (f.id === 'enter') joinRoom();
   else if (f.id === 'chatform') {
     const input = $('#chatin');
@@ -191,7 +199,7 @@ document.addEventListener('submit', (e) => {
 });
 
 document.addEventListener('input', (e) => {
-  const el = e.target;
+  const el = /** @type {HTMLInputElement} */ (e.target);
   if (el.matches('[data-keep]')) state.local[el.id] = el.value;
   if (el.id === 'code') {
     const caret = el.selectionStart;

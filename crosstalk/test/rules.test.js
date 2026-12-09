@@ -146,11 +146,28 @@ describe('rounds', () => {
     for (const k of ['A', 'B']) ok(S, S.teams[k].enc, { type: 'clues', clues: ['a', 'b', 'c'] });
     const enc = S.teams.A.enc;
     refused(S, enc, { type: 'pick', k: 'decode', i: 0, v: 1 });
+    assert.equal(viewFor(S, enc).teams.A.soloIn, null);
     S.players[guesser(S, 'A')].online = false;
     S.teams.A.code.forEach((v, i) => ok(S, enc, { type: 'pick', k: 'decode', i, v }));
     ok(S, enc, { type: 'lock' });
     assert.ok(S.teams.A.locked);
     ok(S, enc, { type: 'unlock' });
+    assert.equal(viewFor(S, enc).teams.A.soloIn, 0);
+  });
+
+  test('a teammate who only just dropped out (or a host reload) doesn’t leave the encryptor alone yet', () => {
+    const S = started();
+    for (const k of ['A', 'B']) ok(S, S.teams[k].enc, { type: 'clues', clues: ['a', 'b', 'c'] });
+    const enc = S.teams.A.enc, mateId = guesser(S, 'A'), mate = S.players[mateId];
+    const t = 5_000_000;
+    mate.online = false;
+    mate.offlineAt = t - 5000;
+    assert.match(act(S, enc, { type: 'pick', k: 'decode', i: 0, v: 1 }, { now: t }), /15 seconds/);
+    assert.match(act(S, enc, { type: 'lock' }, { now: t }), /seconds/);
+    assert.equal(viewFor(S, enc, t).teams.A.soloIn, 15000);
+    assert.equal(viewFor(S, mateId, t).teams.A.soloIn, null); // only the encryptor is told
+    S.teams.A.code.forEach((v, i) => assert.equal(act(S, enc, { type: 'pick', k: 'decode', i, v }, { now: t + 15000 }), null));
+    assert.equal(act(S, enc, { type: 'lock' }, { now: t + 15000 }), null);
   });
 
   test('the encryptor can’t lock in or unlock for their team', () => {
@@ -256,18 +273,25 @@ describe('winning', () => {
     assert.ok(wordsMatch('Café', 'cafe'));
     assert.ok(wordsMatch('москва', 'Москва'));
     assert.ok(wordsMatch('北京', '北京'));
+    assert.ok(wordsMatch('the anchor', 'Anchor'));
+    assert.ok(wordsMatch('wolves', 'wolf'));
+    assert.ok(!wordsMatch('कमाल', 'कमल'));
     assert.ok(!wordsMatch('fog', 'foggy'));
     assert.ok(!wordsMatch('', 'glass'));
     assert.ok(!wordsMatch('cat', 'dog'));
   });
 
-  test('a new game keeps the players and chat', () => {
+  test('a new game keeps the players and the room chat, but not team chat', () => {
     const S = started();
-    ok(S, 'h', { type: 'chat', ch: 'team', text: 'gg' });
+    ok(S, 'h', { type: 'chat', ch: 'team', text: 'their words are fruit' });
+    ok(S, 'p2', { type: 'chat', ch: 'all', text: 'gg' });
     ok(S, 'h', { type: 'reset' });
     assert.equal(S.phase, 'lobby');
     assert.equal(Object.keys(S.players).length, 4);
-    assert.equal(S.teams.A.chat.length, 1);
+    assert.equal(S.chat.length, 1);
+    // whoever is on Coral next time can't read what Coral said last game
+    ok(S, 'p2', { type: 'team', team: 'A' });
+    assert.ok(!JSON.stringify(viewFor(S, 'p2')).includes('fruit'));
   });
 });
 
@@ -323,19 +347,31 @@ describe('players coming and going', () => {
     assert.equal(S.chat[0].ts, ts + 500);
   });
 
-  test('the encryptor can pass the role on', () => {
+  test('the encryptor can pass the role on, and the new encryptor gets a fresh code', () => {
     const S = started();
-    const enc = S.teams.B.enc;
+    const enc = S.teams.B.enc, seen = S.teams.B.code.join('');
     ok(S, enc, { type: 'pass' });
     assert.notEqual(S.teams.B.enc, enc);
+    assert.notEqual(S.teams.B.code.join(''), seen); // the old encryptor now guesses, so the code they saw is gone
+    assert.equal(viewFor(S, enc).teams.B.code, null);
+  });
+
+  test('taking over deals a fresh code too', () => {
+    const S = started();
+    const enc = S.teams.B.enc, mate = guesser(S, 'B'), seen = S.teams.B.code.join('');
+    S.players[enc].online = false;
+    S.players[enc].offlineAt = 0; // left on purpose
+    ok(S, mate, { type: 'takeover' });
+    assert.notEqual(S.teams.B.code.join(''), seen);
   });
 
   test('removing the encryptor hands the role to a teammate', () => {
     const S = started();
-    const enc = S.teams.B.enc;
+    const enc = S.teams.B.enc, seen = S.teams.B.code.join('');
     ok(S, 'h', { type: 'kick', id: enc });
     assert.equal(S.players[enc], undefined);
     assert.equal(S.teams.B.enc, members(S, 'B')[0]);
+    assert.notEqual(S.teams.B.code.join(''), seen);
     refused(S, 'h', { type: 'kick', id: 'h' });
   });
 
@@ -417,6 +453,19 @@ describe('round timer', () => {
     assert.equal(S.deadline, null);
   });
 
+  test('a new encryptor gets the full time, not what was left', () => {
+    const S = timed(30);
+    at(S, S.teams.A.enc, { type: 'clues', clues: ['a', 'b', 'c'] }, T0);
+    const enc = S.teams.B.enc, mate = guesser(S, 'B');
+    S.players[enc].online = false;
+    S.players[enc].offlineAt = T0 - 1000;
+    at(S, mate, { type: 'takeover' }, T0 + 20000);
+    assert.equal(S.deadline, T0 + 50000);
+    S.players[enc].online = true;
+    at(S, mate, { type: 'pass' }, T0 + 25000); // passing back gives the full time again
+    assert.equal(S.deadline, T0 + 55000);
+  });
+
   test('when guessing, the clock locks in the slower team’s current picks', () => {
     const S = timed(60);
     for (const k of ['A', 'B']) at(S, S.teams[k].enc, { type: 'clues', clues: ['a', 'b', 'c'] }, T0);
@@ -464,13 +513,40 @@ describe('spectators', () => {
     assert.ok(!JSON.stringify(v).includes('coral secret'));
   });
 
-  test('a spectator can join a team mid-game, but players can’t leave theirs', () => {
+  test('mid-game, a spectator asks to join a team and the host lets them in; players can’t leave theirs', () => {
     const S = started();
     addPlayer(S, 'late', 'Jo');
     ok(S, 'late', { type: 'team', team: 'B' });
+    assert.equal(S.players.late.team, null);
+    assert.equal(viewFor(S, 'late').teams.B.words, null);
+    assert.equal(viewFor(S, 'late').myAsk, 'B');
+    assert.deepEqual(viewFor(S, 'h').asks, [{ id: 'late', team: 'B' }]);
+    assert.equal(viewFor(S, 'p2').asks, null);
+    refused(S, 'p2', { type: 'letin', id: 'late', ok: true });
+    ok(S, 'h', { type: 'letin', id: 'late', ok: true });
+    assert.equal(S.players.late.team, 'B');
     assert.ok(viewFor(S, 'late').teams.B.words);
+    assert.deepEqual(viewFor(S, 'h').asks, []);
     refused(S, 'late', { type: 'team', team: null });
     refused(S, 'p2', { type: 'team', team: null });
+  });
+
+  test('the host can say no, a request can be taken back, and a removed player’s request goes with them', () => {
+    const S = started();
+    addPlayer(S, 'x', 'Jo');
+    ok(S, 'x', { type: 'team', team: 'A' });
+    ok(S, 'h', { type: 'letin', id: 'x', ok: false });
+    assert.equal(S.players.x.team, null);
+    ok(S, 'x', { type: 'team', team: 'A' });
+    ok(S, 'x', { type: 'team', team: null });
+    assert.deepEqual(viewFor(S, 'h').asks, []);
+    ok(S, 'h', { type: 'letin', id: 'x', ok: true }); // nothing to answer any more
+    assert.equal(S.players.x.team, null);
+    ok(S, 'x', { type: 'team', team: 'A' });
+    ok(S, 'h', { type: 'kick', id: 'x' });
+    assert.ok(!Object.hasOwn(S.asks, 'x'));
+    ok(S, 'h', { type: 'reset' });
+    assert.deepEqual(S.asks, {});
   });
 
   test('in the lobby anyone can watch, and watchers aren’t shuffled or counted', () => {
@@ -586,36 +662,47 @@ describe('round limit', () => {
 
 describe('clue check', () => {
   const words = ['banana', 'fire', 'hamburger', 'Lake house'];
+  const blocked = (clue, list) => (clueProblem(clue, list)?.blocked ? clueProblem(clue, list).word : null);
+  const warned = (clue, list) => (clueProblem(clue, list)?.blocked === false ? clueProblem(clue, list).word : null);
 
-  test('spots a clue that gives away one of your words', () => {
+  test('blocks a clue that is one of your words or a form of it, even spelled out or in another alphabet', () => {
+    const more = [...words, 'bee', 'fog', 'cherry', 'Москва', 'Café', 'bake', 'wolf', 'knife', 'The'];
     for (const [clue, word] of [
-      ['Bananas', 'banana'], ['firetruck', 'fire'], ['camp fire', 'fire'], ['ham', 'hamburger'],
-      ['burger', 'hamburger'], ['houseboat', 'Lake house'], ['lake', 'Lake house'],
-    ]) assert.equal(clueProblem(clue, words), word, clue);
+      ['Bananas', 'banana'], ['camp fire', 'fire'], ['fires', 'fire'], ['lake', 'Lake house'], ['b e e', 'bee'], ['Bee', 'bee'],
+      ['foggy', 'fog'], ['cherries', 'cherry'], ['МОСКВА', 'Москва'], ['cafe', 'Café'], ['baking', 'bake'],
+      ['wolves', 'wolf'], ['knives', 'knife'], ['the', 'The'],
+    ]) assert.equal(blocked(clue, more), word, clue);
   });
 
-  test('catches short words, other forms of a word, spelled-out words and other alphabets', () => {
-    const more = ['bee', 'fog', 'fox', 'cherry', 'bicycle', 'Москва', 'Café', 'bake'];
+  test('warns, without blocking, about a clue that contains a word or part of one', () => {
+    const more = [...words, 'bee', 'fox', 'bicycle', 'rain', 'mall', 'key', 'carpet', '猫'];
     for (const [clue, word] of [
-      ['beehive', 'bee'], ['foggy', 'fog'], ['foxhole', 'fox'], ['cherries', 'cherry'], ['cycle', 'bicycle'],
-      ['b e e', 'bee'], ['МОСКВА', 'Москва'], ['cafe', 'Café'], ['baking', 'bake'], ['Bee', 'bee'],
-    ]) assert.equal(clueProblem(clue, more), word, clue);
+      ['firetruck', 'fire'], ['ham', 'hamburger'], ['burger', 'hamburger'], ['houseboat', 'Lake house'],
+      ['beehive', 'bee'], ['foxhole', 'fox'], ['cycle', 'bicycle'], ['train', 'rain'], ['small', 'mall'],
+      ['monkey', 'key'], ['car', 'carpet'], ['子猫', '猫'],
+    ]) assert.equal(warned(clue, more), word, clue);
   });
 
   test('lets ordinary clues through', () => {
     for (const clue of ['yellow', 'monkey snack', 'lane', 'the', 'flame', '—', 'giant', 'start', 'scar', 'hive', 'wood']) {
       assert.equal(clueProblem(clue, [...words, 'planet', 'ant', 'art', 'car', 'bee']), null, clue);
     }
+    // words that merely start the same way aren't forms of each other
+    for (const [clue, word] of [['beer', 'bee'], ['being', 'bee'], ['runs', 'rune'], ['pins', 'pine'], ['kits', 'kite'], ['ferris', 'ferry'], ['fuss', 'fuse']]) {
+      assert.equal(clueProblem(clue, [word]), null, clue);
+    }
+    // in Hindi the marks are vowels: कमाल (wonder) is not कमल (lotus)
+    assert.equal(clueProblem('कमाल', ['कमल']), null);
   });
 
-  test('the encryptor can’t send a clue that gives away a word', () => {
+  test('the host refuses a blocked clue but accepts one that only looks like a word', () => {
     const S = started();
     S.teams.A.words = words.slice();
     const enc = S.teams.A.enc;
-    const msg = act(S, enc, { type: 'clues', clues: ['yellow', 'firetruck', 'grill'] });
-    assert.match(msg, /firetruck.*fire/);
+    const msg = act(S, enc, { type: 'clues', clues: ['yellow', 'fires', 'grill'] });
+    assert.match(msg, /fires.*fire/);
     assert.equal(S.teams.A.clues, null);
-    ok(S, enc, { type: 'clues', clues: ['yellow', 'flame', 'grill'] });
+    ok(S, enc, { type: 'clues', clues: ['yellow', 'firetruck', 'grill'] });
   });
 });
 

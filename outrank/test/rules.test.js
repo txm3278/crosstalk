@@ -112,14 +112,24 @@ describe('opening', () => {
     refused(S, 'h', { type: 'open', card: S.hands.R[0] });
   });
 
-  test('lower opening card goes first and draws back up to three', () => {
+  test('lower opening card goes first, and both players draw back up to three', () => {
     const S = opened('5h', '9s');
     assert.equal(S.phase, 'play');
     assert.equal(S.turn, 'R');
     assert.equal(S.board[cellAt(HOME.R, 2)].card, '5h');
     assert.equal(S.board[cellAt(HOME.B, 2)].card, '9s');
     assert.equal(S.hands.R.length, 3);
-    assert.equal(S.hands.B.length, 2);
+    assert.equal(S.hands.B.length, 3);
+  });
+
+  test('you draw back up as soon as you move, so you can plan during the other player’s turn', () => {
+    const S = opened('5h', '9s');
+    const before = S.decks.R.length;
+    ok(S, 'h', { type: 'discard', card: S.hands.R[0] });
+    assert.equal(S.turn, 'B');
+    assert.equal(S.hands.R.length, 3);
+    assert.equal(S.decks.R.length, before - 1);
+    assert.equal(viewFor(S, 'h').hand.length, 3);
   });
 
   test('the first opening card goes in the middle', () => {
@@ -330,7 +340,66 @@ describe('a whole game', () => {
   });
 });
 
+describe('piles', () => {
+  test('a covered card stays in the pile, and everyone can see it', () => {
+    const S = opened();
+    S.board = Array(SIZE * SIZE).fill(null);
+    S.board[22] = { card: '4h', seat: 'R', depth: 1, under: [] };
+    S.board[17] = { card: '3s', seat: 'B', depth: 1, under: [] };
+    for (const c of [2, 7, 12]) S.board[c] = { card: '13c', seat: 'B', depth: 1, under: [] }; // Black's line home
+    S.hands.R = ['5h', '9d', '2h'];
+    S.hands.B = ['8s', '2s', '3c'];
+    S.turn = 'R';
+    ok(S, 'h', { type: 'play', card: '5h', cell: 17 }); // Red covers Black's 3
+    ok(S, 'b', { type: 'play', card: '8s', cell: 17 }); // and Black covers that
+    assert.equal(S.board[17].depth, 3);
+    assert.deepEqual(S.board[17].under, [{ card: '5h', seat: 'R' }, { card: '3s', seat: 'B' }]);
+    for (const id of ['h', 'b', 'w']) assert.deepEqual(viewFor(S, id).board[17].under, S.board[17].under);
+  });
+
+  test('older saved games without piles still load', () => {
+    const S = opened();
+    S.board[22] = { card: '4h', seat: 'R', depth: 2 }; // saved before piles were kept
+    const T = normalizeState(JSON.parse(JSON.stringify(S)));
+    assert.equal(T.board[22].card, '4h');
+  });
+});
+
 describe('players and secrets', () => {
+  test('a discard after your last play rules out an underdog finish', () => {
+    const S = opened();
+    S.board = Array(SIZE * SIZE).fill(null);
+    for (let i = 5; i < 25; i++) S.board[i] = { card: '14d', seat: 'R', depth: 1 };
+    for (const s of ['R', 'B']) {
+      S.decks[s] = [];
+      S.hands[s] = [];
+    }
+    S.board[22] = null;
+    S.hands.R = ['3h', '9h'];
+    S.hands.B = ['5s', '6s'];
+    S.turn = 'R';
+    ok(S, 'h', { type: 'play', card: '3h', cell: 22 });
+    ok(S, 'b', { type: 'discard', card: '5s' });
+    ok(S, 'h', { type: 'discard', card: '9h' }); // Red's very last move is a discard
+    ok(S, 'b', { type: 'discard', card: '6s' });
+    assert.equal(S.phase, 'over');
+    assert.equal(S.winner, 'R');
+    assert.equal(S.underdog, false);
+  });
+
+  test('the view says who left, and how long until a dropped player’s seat can be taken', () => {
+    const S = opened();
+    const t = 9_000_000;
+    S.players.b.online = false;
+    S.players.b.offlineAt = t - 10000;
+    assert.equal(viewFor(S, 'w', t).players.b.wait, TAKEOVER_AFTER - 10000);
+    assert.equal(viewFor(S, 'w', t).players.b.left, false);
+    S.players.b.offlineAt = 0;
+    assert.equal(viewFor(S, 'w', t).players.b.wait, 0);
+    assert.equal(viewFor(S, 'w', t).players.b.left, true);
+    assert.equal(viewFor(S, 'w', t).players.h.wait, null);
+  });
+
   test('nobody sees the other hand, and watchers see no hand at all', () => {
     const S = opened();
     const red = viewFor(S, 'h'), black = viewFor(S, 'b'), watcher = viewFor(S, 'w');
