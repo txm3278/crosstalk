@@ -28,7 +28,16 @@
 .cell.homeB{background:color-mix(in srgb,#cfc8dc 22%,transparent)}
 .cell .pc{position:relative;font-size:18px;font-size:clamp(13px,5.6cqi,26px)}
 .cell .pc i{font-size:13px;font-size:clamp(10px,3.8cqi,18px)}
-.cell .depth{position:absolute;right:6px;bottom:5px;font:700 11px/1 var(--body);color:#6d6380}
+.cell .under{position:absolute;right:2px;bottom:2px;padding:2px 4px;border-radius:6px;background:rgba(18,14,25,.88);color:#fff;font:700 11px/1 var(--body);font-size:clamp(10px,3.4cqi,15px);white-space:nowrap;pointer-events:none}
+.cell .under .r{color:#ff9a9a}.cell .under .k{color:#fff}
+button.cell.stack[aria-pressed=true]{outline:3px solid var(--sun);outline-offset:-3px}
+.pile{display:grid;gap:8px;justify-items:start;margin-top:4px;padding:10px 12px;border-radius:14px;background:color-mix(in srgb,var(--ink) 6%,transparent)}
+.pile p{margin:0;font-size:15px}
+.pilecards{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.pilecard{display:grid;justify-items:center;gap:3px}
+.pilecard .pc{width:46px;height:60px;font-size:22px}.pilecard .pc i{font-size:15px}
+.pilecard small{font-size:12px;color:var(--mute)}
+.pile .arrow{color:var(--mute);font-weight:700}
 .cell.last .pc{box-shadow:0 0 0 3px var(--sun),0 2px 0 rgba(0,0,0,.35)}
 button.cell{cursor:pointer}
 .cell.can{outline:3px dashed var(--sun);outline-offset:-3px;background:color-mix(in srgb,var(--sun) 20%,transparent)}

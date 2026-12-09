@@ -3,16 +3,19 @@
 // focus and the chat scroll position intact across rebuilds.
 // Anything another player typed (names, chat) goes through esc() first.
 import {
-  SEATS, OTHER, SEAT_NAMES as SN, SIZE, HAND, HOME, TAKEOVER_AFTER, legalCells, linked, cellAt, rankOf, suitOf, rankName, cardName, SUIT_SYMBOLS,
+  SEATS, OTHER, SEAT_NAMES as SN, SIZE, HAND, HOME, legalCells, linked, cellAt, rankOf, suitOf, rankName, cardName, SUIT_SYMBOLS,
 } from './rules.js';
 import { local, load } from '../../common/storage.js';
 import { soundOn } from '../../common/sound.js';
-import { rememberFocus, restoreFocus, announce, holdWhileBusy } from '../../common/dom.js';
+import { rememberFocus, restoreFocus, announce, holdWhileBusy, coerceView } from '../../common/dom.js';
 import { KEYS } from './keys.js';
 
+/** @import { View, PageState } from './types.d.ts' */
+/** @type {PageState} */
 export const state = {
   view: null, // the latest view; null shows the landing page
   status: '', // connection banner text, '' when all is well
+  viewAt: 0, // when the latest view arrived, on this device's clock (for waits counted from it)
   local: {}, // this tab only: the selected card, unsent chat, button confirmations, animation memory
 };
 
@@ -20,27 +23,77 @@ const $ = (s) => document.querySelector(s);
 const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ESCAPES[c]);
 
-const nameOf = (V, id) => V.players[id]?.name || 'Someone';
-const isHost = (V) => V.host === V.me;
+const nameOf = (/** @type {View} */ V, id) => V.players[id]?.name || 'Someone';
+const isHost = (/** @type {View} */ V) => V.host === V.me;
 const armed = (key) => {
   const arm = state.local.arm;
   return !!arm && arm.key === key && Date.now() - arm.at < 3000;
 };
 const SIGNAL = '<span class="sig" aria-hidden="true">●</span>';
 
-/** A playing card face. */
+// What the fields of a view may hold, so a doctored view can't put markup on the page or break it (see coerceView).
+const VIEW_SHAPE = {
+  numbers: ['depth', 'deck', 'discards', 'cell', 'round', 'cols', 'games', 'draws', 'won', 'played', 'spaces', 'ts', 'wait'],
+  oneOf: { seat: SEATS, mySeat: SEATS, turn: SEATS, winner: [...SEATS, 'draw'], phase: ['lobby', 'opening', 'play', 'over'], kind: ['open', 'play', 'discard'] },
+};
+const CARD = /^(?:[2-9]|1[0-4])[hdsc]$/; // rank 2 to 14 (ace), then the suit
+const realCard = (c) => (typeof c === 'string' && CARD.test(c) ? c : null);
+
+/** Cleans a view from the host before anything is drawn from it: numbers, set values, and real cards only. */
+export function cleanView(view) {
+  const v = coerceView(view, VIEW_SHAPE);
+  if (!v || typeof v !== 'object') return null;
+  if (v.hand) v.hand = Array.isArray(v.hand) ? v.hand.map(realCard).filter(Boolean) : [];
+  if (Array.isArray(v.board)) {
+    v.board = v.board.map((x) => {
+      if (!x || !realCard(x.card)) return null;
+      x.under = Array.isArray(x.under) ? x.under.filter((u) => u && realCard(u.card)) : [];
+      return x;
+    });
+  }
+  if (v.last) {
+    for (const k of ['card', 'took']) if (k in v.last) v.last[k] = realCard(v.last[k]);
+    if (v.last.cards) for (const s of SEATS) v.last.cards[s] = realCard(v.last.cards[s]);
+  }
+  if (v.opening) v.opening.mine = realCard(v.opening.mine);
+  return v;
+}
+
+/** Ms left of a wait the host sent in the latest view, counted on this device's clock. */
+const waitLeft = (ms) => Math.max(0, (ms || 0) - (Date.now() - state.viewAt));
+
+/**
+ * Whether someone else may take a seat now: null if its player is online,
+ * else { open, what, secs }. A seat can be taken at once when it's empty, its
+ * player left on purpose, or between games; mid-game, once they've been gone
+ * TAKEOVER_AFTER (`secs` is roughly how long is left). `what` is HTML-safe.
+ */
+function seatState(/** @type {View} */ V, s) {
+  const id = V.seats[s];
+  if (!id) return { open: true, what: `${SN[s]}’s seat is empty`, secs: 0 };
+  const p = V.players[id];
+  if (!p || p.online) return null;
+  const name = esc(nameOf(V, id));
+  if (p.left) return { open: true, what: `${name} left the game`, secs: 0 };
+  const left = waitLeft(p.wait);
+  return { open: !left, what: left ? `${name} dropped out` : `${name} is offline`, secs: Math.ceil(left / 1000) };
+}
+const seatText = (st) => `${st.what}.${st.open ? '' : ` If they’re not back in about ${st.secs} seconds, someone watching can take over.`}`;
+
+/** A playing card face (a face-down card if it isn't a real card). */
 function face(card, extra = '') {
+  if (!card) return `<span class="pc back ${extra}"></span>`;
   const red = suitOf(card) === 'h' || suitOf(card) === 'd';
   return `<span class="pc ${red ? 'r' : 'k'} ${extra}">${rankName(rankOf(card))}<i>${SUIT_SYMBOLS[suitOf(card)]}</i></span>`;
 }
 const back = () => '<span class="pc back"></span>';
-const short = (card) => rankName(rankOf(card)) + SUIT_SYMBOLS[suitOf(card)];
+const short = (card) => (card ? rankName(rankOf(card)) + SUIT_SYMBOLS[suitOf(card)] : 'card');
 
 /** Who sat in a seat: during play the current player; after a game, whoever played it. */
-const seatId = (V, seat) => (V.phase === 'over' && V.final ? V.final[seat] : V.seats[seat]);
+const seatId = (/** @type {View} */ V, seat) => (V.phase === 'over' && V.final ? V.final[seat] : V.seats[seat]);
 
 /** "You", a name, or the color, for status lines. */
-function seatPlayer(V, seat) {
+function seatPlayer(/** @type {View} */ V, seat) {
   const id = seatId(V, seat);
   if (id && id === V.me) return 'You';
   const name = V.players[id]?.name || (V.phase === 'over' && V.final?.names?.[seat]);
@@ -49,7 +102,7 @@ function seatPlayer(V, seat) {
 
 // ---------------------------------------------------------------- header
 
-function header(V) {
+function header(/** @type {View} */ V) {
   const score = (s) => {
     const c = V.counts[s];
     const left = c.hand + c.deck;
@@ -74,7 +127,7 @@ function header(V) {
  * could go once it's your turn (shown, not clickable). Each space is labelled
  * by row and column as they appear on screen, for screen readers.
  */
-function boardView(V, { targets = [], openSpots = [], plans = [] } = {}) {
+function boardView(/** @type {View} */ V, { targets = [], openSpots = [], plans = [] } = {}) {
   const flip = V.mySeat === 'B';
   const bottom = flip ? 'B' : 'R';
   const live = { R: linked(V.board, 'R'), B: linked(V.board, 'B') };
@@ -88,11 +141,14 @@ function boardView(V, { targets = [], openSpots = [], plans = [] } = {}) {
     const top = V.board[i];
     const isLast = V.last && V.last.kind === 'play' && V.last.cell === i;
     const cut = top && !live[top.seat]?.has(i);
+    const under = top?.under || [];
     let content = '';
     let what = 'empty';
     if (top) {
-      content = face(top.card) + (top.depth > 1 ? `<span class="depth" title="${esc(top.depth)} cards here">×${esc(top.depth)}</span>` : '');
-      what = `${cardName(top.card)}, ${SN[top.seat] || ''}${top.depth > 1 ? `, ${esc(top.depth)} cards stacked` : ''}${cut ? ', cut off from home' : ''}`;
+      // a pile shows the card just under the top one, and how many more are below that
+      const peek = under.length ? `<span class="under" aria-hidden="true">${miniCard(under[0].card)}${under.length > 1 ? ` +${under.length - 1}` : ''}</span>` : '';
+      content = face(top.card) + peek;
+      what = `${cardName(top.card)}, ${SN[top.seat] || ''}${under.length ? `, on top of ${under.map((u) => cardName(u.card)).join(', ')}` : ''}${cut ? ', cut off from home' : ''}`;
     }
     for (const s of SEATS) {
       const down = V.opening?.down[s];
@@ -110,21 +166,43 @@ function boardView(V, { targets = [], openSpots = [], plans = [] } = {}) {
       return `<button class="${cls} can" data-act="open" data-col="${i % SIZE}" aria-label="Place ${cardName(sel)} face down here. ${place}">${content}</button>`;
     }
     const plan = sel && plans.includes(i) ? ' plan' : '';
-    return `<div class="${cls}${plan}" role="img" aria-label="${place}: ${what}${plan ? `. The ${cardName(sel)} could go here` : ''}"${top ? ` title="${cardName(top.card)}${cut ? ': cut off from home' : ''}"` : ''}>${content}</div>`;
+    const planText = plan ? `. The ${cardName(sel)} could go here` : '';
+    if (under.length) {
+      // a pile: click it to see every card in it
+      const open = state.local.pile === i;
+      return `<button class="${cls}${plan} stack" data-act="pile" data-pile="${i}" aria-pressed="${open}" aria-label="${place}: ${what}${planText}. Show the pile" title="${cardName(top.card)} on top of ${under.length === 1 ? 'one card' : under.length + ' cards'}. Click to see them">${content}</button>`;
+    }
+    return `<div class="${cls}${plan}" role="img" aria-label="${place}: ${what}${planText}"${top ? ` title="${cardName(top.card)}${cut ? ': cut off from home' : ''}"` : ''}>${content}</div>`;
   });
   const label = (s, where) => `<div class="rowlabel s${s}"><span class="sw"></span>${SN[s]}’s home row${V.seats[s] === V.me ? ' (yours)' : ''} ${where}</div>`;
-  return `<div class="boardwrap">${label(OTHER[bottom], '')}<div class="grid" role="group" aria-label="Board, ${SN[OTHER[bottom]]}’s home row at the top">${cells.join('')}</div>${label(bottom, '')}</div>`;
+  return `<div class="boardwrap">${label(OTHER[bottom], '')}<div class="grid" role="group" aria-label="Board, ${SN[OTHER[bottom]]}’s home row at the top">${cells.join('')}</div>${label(bottom, '')}${pileView(V, order)}</div>`;
+}
+
+/** A card's rank and suit in small type, in its suit's color. */
+const miniCard = (card) => `<b class="${suitOf(card) === 'h' || suitOf(card) === 'd' ? 'r' : 'k'}">${short(card)}</b>`;
+
+/** The pile the player clicked, top to bottom: which cards, and whose. */
+function pileView(/** @type {View} */ V, order) {
+  const i = state.local.pile;
+  const top = i == null ? null : V.board[i];
+  if (!top || !top.under?.length) return '';
+  const n = order.indexOf(i);
+  const cards = [top, ...top.under].map((c, k) => `<span class="pilecard">${face(c.card)}<small>${k ? '' : 'top · '}${SN[c.seat] || ''}</small></span>`);
+  return `<div class="pile" role="group" aria-label="The pile in row ${Math.floor(n / SIZE) + 1}, column ${(n % SIZE) + 1}">
+    <p><b>Row ${Math.floor(n / SIZE) + 1}, column ${(n % SIZE) + 1}:</b> ${top.under.length + 1} cards, top to bottom.</p>
+    <div class="pilecards">${cards.join('<span class="arrow" aria-hidden="true">›</span>')}</div>
+    <button class="btn ghost sm" data-act="pile" data-pile="${i}">Close</button></div>`;
 }
 
 /** Your hand. In play, the selected card is raised; pick one to see where it can go. */
-function handView(V, selectable) {
+function handView(/** @type {View} */ V, selectable) {
   const sel = state.local.selected;
   const cards = V.hand.map((c) => `<button class="hcard" data-card="${esc(c)}" aria-pressed="${c === sel}" aria-label="${cardName(c)}"${selectable ? '' : ' disabled'}>${face(c)}</button>`);
   for (let i = V.hand.length; i < HAND; i++) cards.push('<span class="hcard none" aria-hidden="true"><span class="pc"></span></span>');
   return `<div class="hand" role="group" aria-label="Your hand">${cards.join('')}</div>`;
 }
 
-function lastMove(V) {
+function lastMove(/** @type {View} */ V) {
   const L = V.last;
   if (!L) return '';
   if (L.kind === 'open') {
@@ -140,13 +218,14 @@ function lastMove(V) {
 
 // ---------------------------------------------------------------- phases
 
-function lobby(V) {
+function lobby(/** @type {View} */ V) {
   const seat = (s) => {
     const id = V.seats[s];
     const mine = id === V.me;
     let action = '';
     if (!id) action = `<button class="btn team" data-act="seat" data-seat="${s}">Play ${SN[s]}</button>`;
     else if (mine) action = '<button class="btn ghost sm" data-act="watch">Watch instead</button>';
+    else if (!V.players[id].online) action = `<button class="btn team sm" data-act="seat" data-seat="${s}">${V.players[id].left ? 'They left: play' : 'They’re offline: play'} ${SN[s]}</button>`;
     return `<div class="seat s${s}"><h3><span class="sw"></span>${SN[s]}</h3>
       <div class="who">${id ? `<i class="dot${V.players[id].online ? ' on' : ''}"></i> <span class="pn">${esc(nameOf(V, id))}</span>${mine ? ' <em>you</em>' : ''}` : '<span class="mute">Empty seat</span>'}</div>
       ${action}</div>`;
@@ -167,7 +246,7 @@ function lobby(V) {
     <div class="actions">${isHost(V) ? hostControls : `<p class="mute">Waiting for ${esc(nameOf(V, V.host))} to start the game.</p>`}</div>`;
 }
 
-function opening(V) {
+function opening(/** @type {View} */ V) {
   const mine = V.mySeat;
   const first = V.opening.round === 0;
   const cols = V.opening.cols;
@@ -185,19 +264,29 @@ function opening(V) {
       : 'It’s a tie! Pick another card, then click the glowing space on either side of your first card where you want it. The lower card goes first.';
   const selected = state.local.selected;
   return `<h2>${placed ? 'Card placed' : first ? 'Choose your opening card' : 'Tie: choose again'}</h2>
-    <p class="mute">${text}</p>${first ? '' : lastMove(V)}
+    <p class="mute">${text}</p>${opponentNote(V)}${first ? '' : lastMove(V)}
     ${boardView(V, { openSpots: placed ? [] : spots })}
     <div class="handbar">${handView(V, !placed)}
-      ${placed || cols.length !== 1 ? '' : `<button class="btn team s${mine}" data-act="open" data-col="${esc(cols[0])}" ${selected ? '' : 'disabled'}>Place ${selected ? 'the ' + short(selected) : 'a card'} face down</button>`}</div>
+      ${placed || cols.length !== 1 ? '' : `<button id="placecard" class="btn team s${mine}" data-act="open" data-col="${esc(cols[0])}" ${selected ? '' : 'disabled'}>Place ${selected ? 'the ' + short(selected) : 'a card'} face down</button>`}</div>
     ${hostEnd(V)}`;
 }
 
+/** For a seated player: a line when the other seat's player is offline, has left, or the seat is empty. */
+function opponentNote(/** @type {View} */ V) {
+  const st = V.mySeat && seatState(V, OTHER[V.mySeat]);
+  if (!st) return '';
+  const next = isHost(V)
+    ? 'Wait for them, let someone watching take over, or end the game below.'
+    : 'Waiting for them to come back, or for someone watching to take over.';
+  return `<p class="bad">${st.what}. ${next}</p>`;
+}
+
 /** The host can end a game that can't go on (say, a player left for good) and go back to the waiting room. */
-const hostEnd = (V) => (isHost(V)
+const hostEnd = (/** @type {View} */ V) => (isHost(V)
   ? `<div class="actions endgame"><button class="btn ghost sm" data-act="endgame">${armed('endgame') ? 'Sure? End this game' : 'End game'}</button></div>`
   : '');
 
-function play(V) {
+function play(/** @type {View} */ V) {
   const mine = V.mySeat;
   const myTurn = mine && V.turn === mine;
   const sel = state.local.selected;
@@ -206,7 +295,7 @@ function play(V) {
   let title, hint;
   if (!mine) {
     title = `${SN[V.turn]} to play`;
-    hint = `${esc(nameOf(V, V.seats[V.turn]))} is choosing a card.`;
+    hint = V.seats[V.turn] ? `${esc(nameOf(V, V.seats[V.turn]))} is choosing a card.` : `${SN[V.turn]}’s seat is empty.`;
   } else if (myTurn) {
     title = 'Your turn';
     hint = !sel
@@ -215,13 +304,12 @@ function play(V) {
         ? `The ${short(sel)} can go on any glowing space. Or discard it.`
         : `The ${short(sel)} has nowhere to go. Pick another card, or discard it.`;
   } else {
-    title = `${esc(nameOf(V, V.seats[V.turn]))}’s turn`;
+    title = V.seats[V.turn] ? `${esc(nameOf(V, V.seats[V.turn]))}’s turn` : `${SN[V.turn]}’s turn`;
     hint = !sel
       ? `${SIGNAL} Waiting for ${SN[V.turn]} to play. Pick a card to see where it could go.`
       : `${SIGNAL} Waiting for ${SN[V.turn]}. ${reach.length ? `The ${short(sel)} could go on the outlined spaces, if they stay free.` : `The ${short(sel)} has nowhere to go right now.`}`;
   }
-  const opponentGone = mine && V.seats[OTHER[mine]] && !V.players[V.seats[OTHER[mine]]]?.online;
-  const away = opponentGone ? `<p class="bad">${esc(nameOf(V, V.seats[OTHER[mine]]))} is offline. ${isHost(V) ? 'Wait for them, or end the game below.' : 'Waiting for them to come back.'}</p>` : '';
+  const away = opponentNote(V);
   const watchBar = !mine ? takeOverBar(V) : '';
   return `${watchBar}<h2>${title}</h2><p class="mute">${hint}</p>${away}${lastMove(V)}
     ${boardView(V, { targets, plans: myTurn ? [] : reach })}
@@ -230,16 +318,18 @@ function play(V) {
     ${hostEnd(V)}`;
 }
 
-/** Someone watching can step in for a player who left (once they've been gone a little while). */
-function takeOverBar(V) {
-  const open = SEATS.filter((s) => !V.seats[s] || !V.players[V.seats[s]]?.online);
+/** Someone watching can step in for a player who left, once they've been gone TAKEOVER_AFTER (or at once if they left on purpose). */
+function takeOverBar(/** @type {View} */ V) {
+  const open = SEATS.filter((s) => seatState(V, s));
   if (!open.length) return '<p class="mute">You’re watching.</p>';
-  const wait = Math.round(TAKEOVER_AFTER / 1000);
-  return `<div class="watchers">${open.map((s) => `<span>${V.seats[s] ? `${esc(nameOf(V, V.seats[s]))} is offline. If they’re gone ${wait} seconds, you can take over.` : SN[s] + '’s seat is empty.'}</span>
-    <button class="btn team sm s${s}" data-act="seat" data-seat="${s}">Take over ${SN[s]}</button>`).join('')}</div>`;
+  return `<div class="watchers">${open.map((s) => {
+    const st = seatState(V, s);
+    return `<span>${seatText(st)}</span>
+      ${st.open ? `<button class="btn team sm s${s}" data-act="seat" data-seat="${s}">Take over ${SN[s]}</button>` : ''}`;
+  }).join('')}</div>`;
 }
 
-function over(V) {
+function over(/** @type {View} */ V) {
   const w = V.winner;
   const mine = V.final ? SEATS.find((s) => V.final[s] === V.me) : V.mySeat; // the color you played, even if seats changed since
   const title = w === 'draw' ? 'It’s a draw' : mine === w ? 'You win!' : `${SN[w]} wins!`;
@@ -250,14 +340,25 @@ function over(V) {
       ${V.underdog ? '<span class="underdog">Underdog finish: won on a 2 or a 3!</span>' : ''}</div>
     ${lastMove(V)}
     ${boardView(V)}
+    ${nextSeats(V)}
     <div class="actions">${isHost(V) ? hostControls : `<p class="mute">${esc(nameOf(V, V.host))} can start another game.</p>`}</div>`;
+}
+
+/** After a game: anyone can sit in an empty seat, or one whose player is offline, for the next game. */
+function nextSeats(/** @type {View} */ V) {
+  const buttons = SEATS.filter((s) => V.seats[s] !== V.me).map((s) => {
+    const st = seatState(V, s);
+    if (!st) return '';
+    return `<span>${st.what}.</span><button class="btn team sm s${s}" data-act="seat" data-seat="${s}">Play ${SN[s]} next game</button>`;
+  }).join('');
+  return buttons ? `<div class="watchers">${buttons}</div>` : '';
 }
 
 const PHASES = { lobby, opening, play, over };
 
 // ---------------------------------------------------------------- side column
 
-function playerItem(V, id) {
+function playerItem(/** @type {View} */ V, id) {
   const p = V.players[id];
   if (!p) return '';
   const inGame = V.phase === 'opening' || V.phase === 'play';
@@ -274,14 +375,14 @@ function playerItem(V, id) {
     ${actions ? `<span class="acts">${actions}</span>` : ''}</li>`;
 }
 
-function playersCard(V) {
+function playersCard(/** @type {View} */ V) {
   const groups = SEATS.map((s) => `<div class="pgroup s${s}"><h4><span class="sw"></span>${SN[s]}</h4>
     <ul class="ppl">${V.seats[s] ? playerItem(V, V.seats[s]) : '<li class="mute">Empty seat</li>'}</ul></div>`);
   if (V.watchers.length) groups.push(`<div class="pgroup"><h4>Watching</h4><ul class="ppl">${V.watchers.map((id) => playerItem(V, id)).join('')}</ul></div>`);
   return `<section class="card"><h3 class="ct">Players</h3>${groups.join('')}</section>`;
 }
 
-function chat(V, L) {
+function chat(/** @type {View} */ V, L) {
   const messages = V.chat.map((m) => {
     const p = V.players[m.from];
     return `<p class="msg${p?.seat ? ' s' + esc(p.seat) : ''}"><b>${esc(p ? p.name : 'Someone')}</b> ${esc(m.text)}</p>`;
@@ -293,7 +394,7 @@ function chat(V, L) {
       <button class="btn sm" type="submit">Send</button></form></section>`;
 }
 
-function scoreboard(V) {
+function scoreboard(/** @type {View} */ V) {
   const st = V.stats;
   const rows = Object.entries(st.players).filter(([, p]) => p.played)
     .sort((a, b) => b[1].won - a[1].won || b[1].spaces - a[1].spaces || a[1].name.localeCompare(b[1].name));
@@ -307,10 +408,10 @@ function scoreboard(V) {
 }
 
 const HOW_TO = `<section class="card howto"><h3 class="ct">How a turn works</h3><ol>
-  <li>Draw back up to three cards.</li>
-  <li>Play one on an empty space or on a lower card, yours or theirs.</li>
+  <li>Play a card on an empty space or on a lower card, yours or theirs.</li>
   <li>It must sit in your home row or next to a space you hold that links home. Not diagonally.</li>
   <li>Or discard a card instead.</li>
+  <li>Then draw back up to three, so you can plan your next move while the other player takes theirs.</li>
   <li>When both run out of cards, most spaces wins.</li></ol></section>`;
 
 const prefs = () =>
@@ -358,7 +459,8 @@ export function render() {
     <div class="mainc"><section class="panel${tint}${entering ? ' arrive' : ''}">${main}</section></div>
     <aside class="side">${side}</aside></main>`;
 
-  restoreFocus(focus);
+  // a played card's space or a placed card's button is gone: move on to your hand, or the next button
+  restoreFocus(focus, '#game .hand button.hcard:not([disabled]), #game .panel .actions button:not([disabled])');
   announce($('#game .panel h2')?.textContent);
   const newLog = $('#chatlog');
   if (newLog && chatAtBottom) newLog.scrollTop = newLog.scrollHeight;

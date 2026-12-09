@@ -16,11 +16,18 @@ const store = () => {
     clear: () => m.clear(),
   };
 };
+// @ts-expect-error a two-property stand-in for window
 globalThis.window = { localStorage: store(), sessionStorage: store() };
 
 const registry = new Map(); // peer id → Peer
 let anon = 0;
 let drop = null; // drop the next message of this type
+let failSignIns = 0; // this many new peers can't reach the signal server
+
+/** Makes the next `n` new peers fail to sign in to the signal server. */
+export const failSignIn = (n = 1) => {
+  failSignIns = n;
+};
 
 /** Makes the next message with this `t` vanish in transit. */
 export const dropNext = (t) => {
@@ -30,6 +37,7 @@ export const dropNext = (t) => {
 export function resetNetwork() {
   registry.clear();
   drop = null;
+  failSignIns = 0;
   window.localStorage.clear();
   window.sessionStorage.clear();
 }
@@ -81,6 +89,13 @@ export class Peer extends Emitter {
     this.conns = [];
     setTimeout(() => {
       if (this.destroyed) return;
+      if (failSignIns > 0) {
+        // like PeerJS when the signal server can't be reached: report it, then give up on this peer
+        failSignIns--;
+        this.emit('error', { type: 'server-error' });
+        this.destroy();
+        return;
+      }
       if (registry.has(this.id)) this.emit('error', { type: 'unavailable-id' });
       else {
         registry.set(this.id, this);
@@ -113,6 +128,7 @@ export class Peer extends Emitter {
     for (const c of this.conns) c.close();
   }
 }
+// @ts-expect-error the fake stands in for the PeerJS global
 globalThis.Peer = Peer;
 
 /**

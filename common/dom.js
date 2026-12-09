@@ -5,7 +5,7 @@
 // is still composing a word.
 
 // The data attributes that tell one control from another, in the order they're matched.
-const KEY_ATTRS = ['act', 'id', 'seat', 'team', 'card', 'cell', 'col', 'pick', 'i', 'v', 'tab', 'pack', 'note'];
+const KEY_ATTRS = ['act', 'id', 'seat', 'team', 'card', 'cell', 'col', 'pile', 'pick', 'i', 'v', 'tab', 'pack', 'note'];
 
 /** A selector that finds the same control again after the screen is rebuilt, or null. */
 export function focusKey(el) {
@@ -17,7 +17,7 @@ export function focusKey(el) {
 
 /** What to put back after a rebuild: the focused control, its caret, and its typed text if it's a live field. */
 export function rememberFocus() {
-  const el = document.activeElement;
+  const el = /** @type {HTMLInputElement} */ (document.activeElement);
   const key = focusKey(el);
   if (!key) return null;
   return {
@@ -28,19 +28,21 @@ export function rememberFocus() {
   };
 }
 
-let restoring = false; // focus moved by restoreFocus, not by the player
-
-export function restoreFocus(f) {
+/**
+ * Puts focus back after a rebuild. If the control is gone (a played card's
+ * space, a Lock button that became Unlock), focus moves to the first match of
+ * `fallback` instead of dropping to the page.
+ */
+export function restoreFocus(f, fallback = '') {
   if (!f) return;
-  const el = document.querySelector(f.key);
-  if (!el || el.disabled) return;
-  if (f.live !== null && el.matches('[data-live]')) el.value = f.live;
-  restoring = true;
-  try {
-    el.focus({ preventScroll: true });
-  } finally {
-    restoring = false;
+  let el = /** @type {HTMLInputElement | null} */ (document.querySelector(f.key));
+  if (!el || el.disabled) {
+    el = fallback ? document.querySelector(fallback) : null;
+    if (el) el.focus({ preventScroll: true });
+    return;
   }
+  if (f.live !== null && el.matches('[data-live]')) el.value = f.live;
+  el.focus({ preventScroll: true });
   try {
     if (f.start != null) el.setSelectionRange(f.start, f.end);
   } catch {
@@ -62,9 +64,11 @@ export function announce(text) {
 }
 
 /**
- * Holds rebuilds while the player is opening or using a dropdown in the game
- * (until it changes or loses focus) and while a phone keyboard is composing a
- * word, for up to 15 seconds.
+ * Holds rebuilds while the player is using a dropdown in the game, so it
+ * doesn't snap shut, and while a phone keyboard is composing a word.
+ * A dropdown's hold ends when it changes, loses focus, or is closed with
+ * Escape, Enter or Tab, and after 5 seconds at most: closing one without a
+ * change fires no event at all. Composing holds for up to 15 seconds.
  * Returns held(): true means skip this rebuild; `rerender` runs once released.
  */
 export function holdWhileBusy(rerender) {
@@ -80,18 +84,22 @@ export function holdWhileBusy(rerender) {
       rerender();
     }
   };
-  const hold = () => {
+  const hold = (ms) => {
     on = true;
     clearTimeout(timer);
-    timer = setTimeout(release, 15000);
+    timer = setTimeout(release, ms);
   };
   const isSelect = (e) => e.target && e.target.matches && e.target.matches('#game select');
-  document.addEventListener('focusin', (e) => !restoring && isSelect(e) && hold());
-  document.addEventListener('pointerdown', (e) => isSelect(e) && hold());
-  document.addEventListener('keydown', (e) => isSelect(e) && hold());
+  const CLOSE_KEYS = ['Escape', 'Enter', 'Tab'];
+  document.addEventListener('pointerdown', (e) => {
+    if (isSelect(e)) hold(5000);
+    else if (on) setTimeout(release); // clicked elsewhere: any dropdown is shut
+  });
+  document.addEventListener('keydown', (e) => isSelect(e) && !CLOSE_KEYS.includes(e.key) && hold(5000));
+  document.addEventListener('keyup', (e) => isSelect(e) && CLOSE_KEYS.includes(e.key) && setTimeout(release));
   document.addEventListener('change', (e) => isSelect(e) && setTimeout(release));
   document.addEventListener('focusout', (e) => isSelect(e) && setTimeout(release));
-  document.addEventListener('compositionstart', (e) => e.target.closest?.('#game') && hold());
+  document.addEventListener('compositionstart', (e) => /** @type {Element} */ (e.target).closest?.('#game') && hold(15000));
   document.addEventListener('compositionend', () => setTimeout(release));
   return () => {
     if (on) pending = true;

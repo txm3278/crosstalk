@@ -217,7 +217,7 @@ function deal(S) {
  */
 function resolveOpening(S) {
   const { round, picks } = S.opening;
-  for (const s of SEATS) S.board[cellAt(HOME[s], picks[s].col)] = { card: picks[s].card, seat: s, depth: 1 };
+  for (const s of SEATS) S.board[cellAt(HOME[s], picks[s].col)] = { card: picks[s].card, seat: s, depth: 1, under: [] };
   S.last = { seat: null, kind: 'open', cards: { R: picks.R.card, B: picks.B.card } };
   const r = rankOf(picks.R.card), b = rankOf(picks.B.card);
   if (r === b && SEATS.every((s) => cardsLeft(S, s) && openingCols(S.board, s, round + 1).length)) {
@@ -227,16 +227,22 @@ function resolveOpening(S) {
   }
   S.opening = null;
   S.phase = 'play';
+  for (const s of SEATS) draw(S, s); // both hands are full before the first move
   startTurn(S, r === b ? SEATS[rnd(2)] : r < b ? 'R' : 'B');
 }
 
 function startTurn(S, seat) {
   S.turn = seat;
-  draw(S, seat);
+  draw(S, seat); // already full, except in a game saved before players drew at the end of their turn
 }
 
-/** After a move: the other player goes next if they have cards left; the game ends when nobody has. */
+/**
+ * After a move: the player draws back up straight away, so they can plan
+ * their next move during the other player's turn. Then the other player goes
+ * next if they have cards left; the game ends when nobody has.
+ */
 function endTurn(S, seat) {
+  draw(S, seat);
   const other = OTHER[seat];
   if (cardsLeft(S, other)) startTurn(S, other);
   else if (cardsLeft(S, seat)) startTurn(S, seat);
@@ -363,7 +369,9 @@ const ACTIONS = {
     if (top && rankOf(top.card) > rankOf(a.card)) return `A ${rankName(rankOf(a.card))} can’t beat a ${rankName(rankOf(top.card))}.`;
     if (!legalCells(S.board, seat, rankOf(a.card)).includes(cell)) return 'That space doesn’t link back to your home row.';
     S.hands[seat].splice(i, 1);
-    S.board[cell] = { card: a.card, seat, depth: (top?.depth || 0) + 1 };
+    // the covered cards stay in the pile, face up, so anyone can see what's underneath (newest first)
+    const under = top ? [{ card: top.card, seat: top.seat }, ...(top.under || [])] : [];
+    S.board[cell] = { card: a.card, seat, depth: (top?.depth || 0) + 1, under };
     S.last = { seat, kind: 'play', card: a.card, cell, took: top && top.seat !== seat ? top.card : null };
     S.lastPlayed[seat] = a.card;
     endTurn(S, seat);
@@ -377,6 +385,7 @@ const ACTIONS = {
     S.hands[seat].splice(i, 1);
     S.discards[seat]++;
     S.last = { seat, kind: 'discard', card: a.card };
+    S.lastPlayed[seat] = null; // an underdog finish needs the 2 or 3 to be the winner's very last move
     endTurn(S, seat);
   },
 
@@ -426,13 +435,21 @@ export function act(S, id, a, opts = {}) {
 // ---------------------------------------------------------------- views
 
 /** What one player may see: everything on the board, but only their own hand. */
-export function viewFor(S, id) {
+export function viewFor(S, id, now = Date.now()) {
   const p = has(S.players, id) ? S.players[id] : null;
   const mine = p ? p.seat : null;
+  const midGame = S.phase === 'opening' || S.phase === 'play';
   const players = {};
   for (const pid of Object.keys(S.players)) {
     const q = S.players[pid];
-    players[pid] = { name: q.name, seat: q.seat, online: q.online };
+    players[pid] = {
+      name: q.name,
+      seat: q.seat,
+      online: q.online,
+      left: !q.online && q.offlineAt === 0, // left on purpose: their seat can be taken at once
+      // a seated player who dropped out mid-game: ms until someone watching can take over (0 = now)
+      wait: !q.online && q.seat && midGame ? Math.max(0, TAKEOVER_AFTER - (now - (q.offlineAt ?? 0))) : null,
+    };
   }
   const counts = {};
   for (const s of SEATS) counts[s] = { hand: S.hands[s].length, deck: S.decks[s].length, discards: S.discards[s] };
