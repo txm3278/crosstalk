@@ -17,11 +17,12 @@ export const WIN_TOKENS = 2; // intercepts needed to win, and fumbles that lose
 export const INTERCEPT_FROM = 2; // first round in which teams may intercept
 export const MAX_PLAYERS = 16;
 export const CHAT_MAX = 60; // messages kept per chat channel
-export const ROUND_CHOICES = [6, 8, 10];
+export const ROUND_CHOICES = [0, 6, 8, 10]; // 0 = no limit: play until a team wins
 export const TIMER_CHOICES = [0, 30, 60, 90]; // seconds; 0 = no timer
 export const MIN_WORDS = 8; // a game deals 4 words to each team
 export const MAX_CUSTOM_WORDS = 100;
 export const TIMEOUT_CLUE = '—'; // stands in for a clue that wasn't written in time
+export const NOTE_MAX = 60; // characters per team note
 export const STATE_VERSION = 1; // bump if the saved state's shape changes incompatibly
 
 const TN = TEAM_NAMES;
@@ -103,6 +104,7 @@ function newTeam() {
     history: [], // one entry per finished round: { r, code, clues, enc, decode, intercept, decOk, icpOk, late }
     chat: [], // team-only messages
     tb: null, // tiebreak guesses: { guess: [four words] }
+    notes: ['', '', '', ''], // the team's shared guesses at the other team's words 1 to 4
   };
 }
 
@@ -116,7 +118,7 @@ export function newGame(room, hostId) {
     host: hostId,
     phase: 'lobby', // lobby → clue → guess → reveal → (clue again | tiebreak) → over
     round: 0,
-    maxRounds: 8,
+    maxRounds: 0, // 0 = no limit
     settings: defaultSettings(),
     deadline: null, // when the timer runs out (host clock, ms), or null
     seq: 0, // counter that orders players within a team
@@ -139,6 +141,7 @@ export function normalizeState(S) {
   S.stats = S.stats || newStats();
   if (S.deadline === undefined) S.deadline = null;
   if (S.recorded === undefined) S.recorded = S.phase === 'over';
+  for (const k of TEAMS) if (!Array.isArray(S.teams[k].notes)) S.teams[k].notes = ['', '', '', ''];
   return S;
 }
 
@@ -290,7 +293,7 @@ function decideWhatsNext(S) {
     recordGame(S);
     return;
   }
-  if (!aWins && S.round < S.maxRounds) {
+  if (!aWins && (!S.maxRounds || S.round < S.maxRounds)) {
     S.after = 'next';
     return;
   }
@@ -316,6 +319,35 @@ export function wordsMatch(a, b) {
   a = normalizeWord(a);
   b = normalizeWord(b);
   return !!a && (a === b || a + 's' === b || b + 's' === a || a + 'es' === b || b + 'es' === a);
+}
+
+// Small words that don't give anything away, even when a secret phrase contains them.
+const STOP_WORDS = new Set(['a', 'an', 'the', 'of', 'in', 'on', 'at', 'to', 'by', 'and', 'or', 'for', 'with', 'my', 'our', 'your', 'its', 'is']);
+const tokens = (s) => String(s ?? '').toLowerCase().split(/[^a-z0-9]+/).filter((t) => t && !STOP_WORDS.has(t));
+
+/**
+ * The team's own secret word that a clue gives away, or null. A clue can't be
+ * one of the words or its plural ("bananas"), contain one ("firetruck" for
+ * fire, "houseboat" for lake house), or be the start or end of one ("ham" or
+ * "burger" for hamburger).
+ */
+export function clueProblem(clue, words) {
+  const ct = tokens(clue);
+  const joined = ct.join('');
+  if (!joined) return null;
+  for (const word of words || []) {
+    const wt = tokens(word);
+    const whole = wt.join('');
+    if (whole.length >= 4 && joined.includes(whole)) return word;
+    for (const w of wt) {
+      for (const c of ct) {
+        if (wordsMatch(c, w)) return word;
+        if (w.length >= 4 && c.includes(w)) return word;
+        if (c.length >= 3 && w.length - c.length >= 3 && (w.startsWith(c) || w.endsWith(c))) return word;
+      }
+    }
+  }
+  return null;
 }
 
 function resolveTiebreak(S) {
@@ -407,7 +439,7 @@ const ACTIONS = {
 
   rounds(S, a, { isHost, phase }) {
     if (!isHost || phase !== 'lobby') return 'Only the host can change that.';
-    if (!ROUND_CHOICES.includes(a.n)) return 'Pick 6, 8 or 10 rounds.';
+    if (!ROUND_CHOICES.includes(a.n)) return 'Pick no limit, or 6, 8 or 10 rounds.';
     S.maxRounds = a.n;
   },
 
@@ -444,6 +476,10 @@ const ACTIONS = {
     if (T.clues) return 'Your clues are already sent.';
     const c = Array.isArray(a.clues) ? a.clues.map((x) => clean(x, 40)) : [];
     if (c.length !== 3 || c.some((x) => !x)) return 'Write all three clues.';
+    for (const x of c) {
+      const word = clueProblem(x, T.words);
+      if (word) return `“${x}” gives away your word “${word}”. Pick another clue.`;
+    }
     T.clues = c;
     if (TEAMS.every((t) => S.teams[t].clues)) {
       S.phase = 'guess';
@@ -484,8 +520,9 @@ const ACTIONS = {
     T.draft[which] = d;
   },
 
-  lock(S, a, { k, T, phase, now }) {
+  lock(S, a, { id, k, T, phase, now }) {
     if (phase !== 'guess' || !T) return 'It’s not time to guess yet.';
+    if (T.enc === id) return 'You wrote the clues, so your teammates lock in.';
     if (T.locked) return;
     const full = (x) => x.every((v) => v > 0);
     const canIntercept = S.round >= INTERCEPT_FROM;
@@ -496,8 +533,9 @@ const ACTIONS = {
     else startClock(S, now);
   },
 
-  unlock(S, a, { T, phase }) {
+  unlock(S, a, { id, T, phase }) {
     if (phase !== 'guess' || !T || !T.locked) return 'Nothing to unlock.';
+    if (T.enc === id) return 'You wrote the clues, so your teammates decide this.';
     T.locked = null;
     if (!TEAMS.some((t) => S.teams[t].locked)) S.deadline = null; // nobody is waiting any more
   },
@@ -518,6 +556,23 @@ const ACTIONS = {
     if (guess.length !== 4 || guess.every((x) => !x)) return 'Name at least one of their words.';
     T.tb = { guess };
     if (TEAMS.every((t) => S.teams[t].tb)) resolveTiebreak(S);
+  },
+
+  // A team's shared guess at one of the other team's words: { i: 0-3, text }.
+  notes(S, a, { T, phase }) {
+    if (!T) return 'Join a team to take notes.';
+    if (phase === 'lobby') return 'Notes open when the game starts.';
+    if (!isInt(a.i, 0, 3)) return 'Unknown note.';
+    T.notes[a.i] = clean(a.text, NOTE_MAX);
+  },
+
+  // Makes another player the host. The network code then moves the game to their browser.
+  handoff(S, a, { id, isHost }) {
+    if (!isHost) return 'Only the host can hand off the game.';
+    const target = String(a.id);
+    if (target === id || !S.players[target]) return 'Pick another player to host.';
+    if (!S.players[target].online) return `${S.players[target].name} is offline.`;
+    S.host = target;
   },
 
   chat(S, a, { id, T, now }) {
@@ -600,6 +655,7 @@ export function viewFor(S, id, now = Date.now()) {
       chat: mine ? T.chat : [],
       tb: mine || ph === 'over' ? T.tb : null,
       tbIn: !!T.tb,
+      notes: mine ? T.notes : null,
     };
   }
 
