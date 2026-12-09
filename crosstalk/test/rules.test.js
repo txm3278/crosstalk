@@ -1189,3 +1189,16 @@ describe('the host’s saved settings', () => {
   });
 });
 
+describe('the scoreboard rows', () => {
+  test('a player who leaves and comes back as someone new keeps their row', () => {
+    const S = newGame('ABCDE', 'h');
+    addPlayer(S, 'h', 'Host');
+    addPlayer(S, 'b', 'Bo');
+    S.stats.players.b = { name: 'Bo', played: 1, won: 1, clued: 4, decoded: 3, intercepted: 1 };
+    delete S.players.b; // Bo left
+    addPlayer(S, 'b2', 'Bo');
+    assert.equal(viewFor(S, 'b2').stats.players.b2.clued, 4);
+    assert.ok(!S.stats.players.b);
+  });
+});
+

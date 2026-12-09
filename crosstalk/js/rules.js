@@ -9,6 +9,7 @@
 // to refuse it), send it from the page with net.send({ type: 'yourAction', ... }),
 // and cover it in test/rules.test.js.
 import { PACKS, DEFAULT_PACKS } from './words.js';
+import { claimStatsRow } from '../../common/scoreboard.js';
 
 export const TEAMS = ['A', 'B'];
 export const OPP = { A: 'B', B: 'A' };
@@ -267,6 +268,7 @@ export function addPlayer(S, id, name) {
   let team = null;
   if (S.phase === 'lobby') team = members(S, 'A').length <= members(S, 'B').length ? 'A' : 'B';
   S.players[id] = { name: clean(name, 20) || 'Player', team, online: true, seq: ++S.seq };
+  claimStatsRow(S.stats.players, S.players, id); // someone back as a new player keeps their row
 }
 
 /**

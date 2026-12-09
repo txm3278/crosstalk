@@ -1,5 +1,5 @@
-// Tests for the shared page pieces: QR codes, new chat messages, recent rooms
-// and the home page's Rejoin card. Run with: node --test
+// Tests for the shared page pieces: QR codes, new chat messages, recent rooms,
+// the home page's Rejoin card and scoreboard rows. Run with: node --test
 import '../testing/fake-peer.js'; // a stand-in for the browser's storage
 import { test, describe, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -8,6 +8,7 @@ import { qrModules, qrSvg } from '../qr.js';
 import { newMessages } from '../chat.js';
 import { keysFor, recentRoom } from '../storage.js';
 import { roomsToRejoin, showRooms } from '../home.js';
+import { claimStatsRow } from '../scoreboard.js';
 
 /** Reads a QR code the way a phone would: drawn as pixels, then scanned. */
 function scan(rows) {
@@ -135,3 +136,23 @@ describe('recent rooms', () => {
     assert.equal(box.hidden, true);
   });
 });
+
+describe('scoreboard rows', () => {
+  test('someone back as a new player keeps their row; people online keep their own', () => {
+    const rows = { gone: { name: 'Ana', won: 3 }, away: { name: 'Cy', won: 1 }, here: { name: 'Bo', won: 2 } };
+    const players = { away: { name: 'Cy', online: false }, here: { name: 'Bo', online: true } };
+    players.ana2 = { name: ' ana', online: true };
+    claimStatsRow(rows, players, 'ana2');
+    assert.deepEqual(rows.ana2, { name: 'Ana', won: 3 }, 'the row of someone no longer in the room');
+    assert.ok(!rows.gone);
+    players.cy2 = { name: 'Cy', online: true };
+    claimStatsRow(rows, players, 'cy2');
+    assert.equal(rows.cy2.won, 1, 'or in the room but offline');
+    players.bo2 = { name: 'Bo', online: true };
+    claimStatsRow(rows, players, 'bo2');
+    assert.ok(!rows.bo2 && rows.here.won === 2, 'two people online with one name stay apart');
+    claimStatsRow(rows, players, 'here');
+    assert.equal(rows.here.won, 2, 'a row of their own stays put');
+  });
+});
+

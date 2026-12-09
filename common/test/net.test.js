@@ -2,7 +2,7 @@
 // Each test opens a room in one fake browser and joins from others. Run with: node --test
 import { test, describe, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { resetNetwork, dropNext, rawClient, failSignIn, Peer } from '../testing/fake-peer.js';
+import { resetNetwork, dropNext, rawClient, failSignIn, setReleaseDelay, hangConnects, Peer } from '../testing/fake-peer.js';
 import { BUILD } from '../version.js';
 import { keysFor } from '../storage.js';
 import * as outrank from '../../outrank/js/rules.js';
@@ -468,3 +468,116 @@ describe('the signal server', () => {
     assert.ok(P.view);
   });
 });
+
+describe('a host that moves or goes', () => {
+  /** The host, Pat, and Wes watching. */
+  async function three() {
+    const { H, P } = await room();
+    const W = await browser();
+    W.net.join({ cid: token(3), name: 'Wes', room: null, host: false }, ROOM);
+    tick(20);
+    return { H, P, W };
+  }
+  /** Ticks until `done()`, up to `max` ms; returns how long it took. */
+  const until = (done, max = 30000) => {
+    let t = 0;
+    while (!done() && t < max) {
+      tick(10);
+      t += 10;
+    }
+    return t;
+  };
+  const backWith = (b, host) => b.view?.host === host && b.status === '';
+
+  test('everyone is back with the new host within a couple of seconds', async () => {
+    const { H, P, W } = await three();
+    setReleaseDelay(500); // the signal server frees the old host's code half a second after it lets go
+    const patId = P.view.me;
+    H.net.handOff(patId);
+    tick(20);
+    assert.match(W.status, /Pat is taking over as host/, 'the others hear who the game is moving to');
+    const t = until(() => backWith(W, patId) && backWith(H, patId) && backWith(P, patId));
+    assert.ok(t <= 2500, `everyone was back after ${t} ms`);
+    // the tries that found no host yet are over: nothing comes of them later
+    const said = new Set();
+    for (let ms = 0; ms < 20000; ms += 10) {
+      tick(10);
+      said.add(W.status).add(H.status);
+    }
+    assert.deepEqual([...said], ['']);
+  });
+
+  test('a new host who leaves before anyone has reconnected waits, and hands the game on', async () => {
+    const { H, P, W } = await three();
+    const hostId = H.view.me, patId = P.view.me;
+    H.net.handOff(patId);
+    until(() => P.view?.host === patId && P.status === '' && P.view.players[patId] && !P.view.players[hostId].online);
+    assert.ok(!P.view.players[hostId].online && !P.view.players[W.view.me].online, 'nobody has reconnected yet');
+    P.net.leaveRoom();
+    assert.match(P.status, /Waiting for another player to reconnect/);
+    until(() => P.view === null && backWith(H, H.view?.me) && backWith(W, H.view?.me));
+    assert.equal(P.view, null, 'Pat left');
+    assert.equal(H.view.host, hostId, 'the game went to the first to reconnect');
+    assert.equal(W.view.host, hostId);
+    assert.ok(!H.view.players[patId] || !H.view.players[patId].online);
+  });
+
+  test('leaving again while waiting goes at once, and nobody to wait for means no wait', async () => {
+    const { H, P } = await room();
+    P.net.join({ cid: token(4), name: 'Someone', room: null, host: false }, 'ZZZZZ'); // Pat's connection drops
+    tick(20);
+    assert.equal(H.net.hostingForOthers(), true, 'Pat is likely back soon');
+    H.net.leaveRoom();
+    assert.match(H.status, /Waiting for another player/);
+    H.net.leaveRoom();
+    assert.equal(H.view, null);
+    const A = await browser('host-');
+    A.net.host({ cid: token(5), name: 'Alone', room: null, host: true }, 'ROOMB', false);
+    tick(10);
+    A.net.leaveRoom();
+    assert.equal(A.view, null, 'alone, the host just leaves');
+  });
+
+  test('the host is warned before closing a tab others are playing in, and told once that it runs the game', async () => {
+    const H = await browser('host-');
+    H.net.host({ cid: token(1), name: 'Host', room: null, host: true }, ROOM, false);
+    tick(10);
+    assert.equal(H.net.hostingForOthers(), false, 'nobody else here');
+    const P = await browser();
+    P.net.join({ cid: token(2), name: 'Pat', room: null, host: false }, ROOM);
+    tick(20);
+    assert.equal(H.net.hostingForOthers(), true);
+    assert.equal(H.toasts.filter((m) => /You’re hosting/.test(m)).length, 1);
+    P.net.leave();
+    tick(20);
+    assert.equal(H.net.hostingForOthers(), false, 'Pat left on purpose');
+    const W = await browser();
+    W.net.join({ cid: token(3), name: 'Wes', room: null, host: false }, ROOM);
+    tick(20);
+    assert.equal(H.toasts.filter((m) => /You’re hosting/.test(m)).length, 1, 'only once');
+    assert.equal(P.net.hostingForOthers(), false, 'players never get the warning');
+  });
+
+  test('a player whose host has gone is told the game is saved on the host’s device, and rejoins when it’s back', async () => {
+    const { H, P } = await room();
+    H.net.send({ type: 'chat', text: 'kept' });
+    tick(10);
+    H.net.leave(); // as good as closing the tab: the host's peer goes, and nobody is told
+    tick(10000);
+    assert.match(P.status, /offline/);
+    tick(15000);
+    assert.match(P.status, /seems to be closed.*saved in their browser/);
+    hangConnects(1); // a try that neither connects nor fails says the same
+    const said = new Set();
+    for (let t = 0; t < 20000; t += 10) {
+      tick(10);
+      said.add(P.status);
+    }
+    assert.deepEqual([...said].filter((m) => !/seems to be closed/.test(m)), []);
+    H.net.host({ cid: token(1), name: 'Host', room: ROOM, host: true }, ROOM, true);
+    const t = until(() => backWith(P, H.view?.me));
+    assert.ok(t <= 10000, `Pat was back after ${t} ms`);
+    assert.equal(P.view.chat.at(-1).text, 'kept');
+  });
+});
+

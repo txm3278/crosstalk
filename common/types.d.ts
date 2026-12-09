@@ -70,7 +70,8 @@ export type HostMsg =
   | { t: 'outdated'; who: 'you' | 'host' }
   | { t: 'handoff'; s: BaseState; n: string; at: number; b?: number }
   | { t: 'handoff-go'; n: string }
-  | { t: 'handoff-cancel'; n: string };
+  | { t: 'handoff-cancel'; n: string }
+  | { t: 'moving'; name: string };
 
 export interface Handlers {
   onUpdate(patch: { view?: any; status?: string }): void;

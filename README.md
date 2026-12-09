@@ -9,7 +9,9 @@ Small online games to play with friends, each on their own screen. No accounts, 
 | [Crosstalk](https://txm3278.github.io/game-night/crosstalk/) | 4–16, two teams | Give clues your team can decode without letting the other team crack your code. |
 | [Outrank](https://txm3278.github.io/game-night/outrank/) | 2, plus watchers | Beat your opponent's cards with higher ones on a 5×5 board and hold the most ground. |
 
-Players connect directly to each other in the browser (via PeerJS). Whoever creates a room keeps their tab open: their browser runs the game. If they need to go, **Leave** passes the game to another player's browser. Nothing is stored on a server.
+Players connect directly to each other in the browser (via PeerJS). Whoever creates a room keeps their tab open: their browser runs the game, and it asks before closing while others are playing. If they need to go, **Leave** passes the game to another player's browser, and everyone carries on within a second or two. If the host's tab does close, the game is saved in their browser: the others are told so, and rejoin where they left off when the host opens the room again. Nothing is stored on a server.
+
+Direct connections work on most home and phone networks. Some office and school networks block them, and there's no relay server to fall back on yet (PeerJS's free ones have shut down), so on those networks try a phone hotspot.
 
 ## Crosstalk
 
@@ -33,7 +35,7 @@ The host sets these in the waiting room before starting. The host's browser reme
 #### Also in the room
 
 - **Watching:** anyone can watch instead of playing, and people who arrive mid-game start out watching. Watchers never see secret words or team chat. Once a game has started, joining a team shows you its words, so watchers ask and the host lets them in. During a game, the host can also let someone watching see everything both teams see (words, codes, clues and picks, but not team chat). Everyone sees a "sees all" badge next to their name, and they stay watching until that game ends.
-- **Tonight's scoreboard:** wins for each team and each player's record, kept across games in the same room until the host clears it.
+- **Tonight's scoreboard:** wins for each team and each player's record, kept across games in the same room until the host clears it. Someone who leaves and comes back under the same name keeps their row.
 - **Sounds:** short cues for your turn, results and chat. Each player can turn them off.
 - **Clue check:** an encryptor can't send one of their own words or another form of it ("foggy" for fog, "b e e" for bee). A clue that contains a word or part of one ("beehive" for bee, "cycle" for bicycle, but also "train" for rain) gets a warning, and the encryptor decides. It works in any alphabet and ignores accents on Latin, Greek and Cyrillic letters.
 - **Dropped connections:** a teammate can take over writing the clues once the encryptor has been gone 20 seconds, and gets a fresh code and the full time. An encryptor whose teammates have all been gone 20 seconds decodes and locks in for the team.
@@ -74,7 +76,8 @@ Plain HTML, CSS and JavaScript modules. There is no build step: GitHub Pages ser
 | --- | --- |
 | `index.html` | The Game Night home page, listing the games, with a card to get back into a room this browser was in during the last 12 hours (`common/home.js`) |
 | `common/net.js` | Connections, shared by every game: the host's browser runs the game and sends each player their own view. Also hands the game to another player when the host leaves. Each tab has a secret token that only it and the host know; everyone else only ever sees a separate public id, so nobody can connect as someone else |
-| `common/version.js` | The site's build number. Every tab in a room must run the same code, so a page that's out of date reloads itself, or asks the host to reload. Bump it whenever `common/net.js` or a game's `js/rules.js` changes; the pull-request check insists |
+| `common/version.js` | The site's build number. Every tab in a room must run the same code, so a page that's out of date reloads itself, or asks the host to reload. Bump it whenever `common/net.js`, `common/scoreboard.js` or a game's `js/rules.js` changes; the pull-request check insists |
+| `common/scoreboard.js` | Keeps one scoreboard row per person: someone who comes back as a new player takes over the row under their name |
 | `common/setup.js` | Starts a game's page and does what every game does the same way: the landing form, rejoining, the invite, leaving, handing the game over, removing a player, and the sound switch |
 | `common/page.js` | Screen pieces every game shares: toasts, the Rejoin button, two-click confirms, and the waiting room's invite box (copy, share, QR code) |
 | `common/dom.js` | Screen helpers: `esc()` for player text, keeps keyboard focus and typing across redraws, tells screen readers what changed and reads out new chat messages, and cleans up views from the host before they're drawn |
