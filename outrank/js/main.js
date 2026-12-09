@@ -3,7 +3,7 @@
 import * as net from '../../common/net.js';
 import * as rules from './rules.js';
 import {
-  state, render, cleanView, moveText, clockText, pageTitle, confirmOn, setConfirm, hintFor, keyTargets, keysLive, screenPlace, replayStep, resultFor, matchUnderWay,
+  state, render, cleanView, moveText, clockText, pageTitle, confirmOn, setConfirm, hintFor, keyTargets, keysLive, pickLive, screenPlace, replayStep, resultFor, matchUnderWay,
 } from './ui.js';
 import { toast } from '../../common/page.js';
 import { startPage } from '../../common/setup.js';
@@ -16,6 +16,8 @@ import { KEYS } from './keys.js';
 
 /** @type {(s: string) => any} */
 const $ = (s) => document.querySelector(s);
+
+let kept = ''; // the finished game last noted, so each view of the same result doesn't read storage again
 const { clean, SEATS, OTHER } = rules;
 
 const { confirmThen } = startPage({
@@ -46,8 +48,6 @@ const { confirmThen } = startPage({
 });
 
 // ---------------------------------------------------------------- past games
-
-let kept = ''; // the finished game last noted, so each view of the same result doesn't read storage again
 
 /** Notes a finished game this tab saw end in this browser's record of past games (practice games too, marked so). */
 function keepResult(before, v) {
@@ -397,10 +397,10 @@ function playAt(cell) {
   else net.send({ type: 'open', card: L.selected, col: cell % rules.SIZE });
 }
 
-// On your turn, and while you choose an opening card: 1, 2 and 3 pick a card, the arrow keys move
-// between the glowing spaces, Enter plays, D discards (twice, with confirm moves on) and Escape lets go
-// of the card. After a game, and looking back during one, ← and → step through the moves. Nothing here
-// fires while typing in chat or choosing in a dropdown.
+// Whenever you hold cards you can pick from, 1, 2 and 3 pick one and Escape lets go of it. On your turn,
+// and while you choose an opening card, the arrow keys move between the glowing spaces, Enter plays and
+// D discards (twice, with confirm moves on). After a game, and looking back during one, ← and → step
+// through the moves. Nothing here fires while typing in chat or choosing in a dropdown.
 document.addEventListener('keydown', (e) => {
   const V = state.view, L = state.local;
   if (!V || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -423,14 +423,17 @@ document.addEventListener('keydown', (e) => {
     if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && stepReplay(e.key === 'ArrowLeft' ? 'prev' : 'next')) e.preventDefault();
     return;
   }
-  if (!keysLive(V)) return;
+  // a card can be picked to plan with during the other player's turn too, as with a click
   if (e.key === '1' || e.key === '2' || e.key === '3') {
-    const card = V.hand[+e.key - 1];
+    const card = pickLive(V) && V.hand[+e.key - 1];
     if (!card) return;
     e.preventDefault();
     Object.assign(L, { selected: card, pending: null, keyCell: null });
     render();
-  } else if (e.key === 'd' || e.key === 'D') {
+    return;
+  }
+  if (!keysLive(V)) return;
+  if (e.key === 'd' || e.key === 'D') {
     if (V.phase !== 'play' || !L.selected) return;
     e.preventDefault();
     if (secondPress()) net.send({ type: 'discard', card: L.selected }); // with confirm moves on, D twice

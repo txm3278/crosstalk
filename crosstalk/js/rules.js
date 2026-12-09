@@ -219,6 +219,7 @@ export function newGame(room, hostId) {
     settings: defaultSettings(),
     deadline: null, // when the timer runs out (host clock, ms), or null
     paused: null, // ms left on the clock while the host has it paused, or null
+    held: false, // the host paused the clock: it stays paused, into the next steps too, until they start it again
     encSeq: 0, // counts encryptor turns; each player's encAt is when they last had one, across games
     seq: 0, // counter that orders players within a team, and numbers chat messages
     players: {}, // id → { name, team: 'A' | 'B' | null (watching), online, seq }
@@ -231,6 +232,8 @@ export function newGame(room, hostId) {
     tbResult: null,
     stats: newStats(),
     recorded: false, // this game's result is on the scoreboard
+    clueTally: {}, // this game's rounds as encryptor: player id → { name, clued, decoded, intercepted }, added to the scoreboard if the game counts
+    gone: {}, // players removed from a team during this game: id → name, so the clues they wrote still name them
     asks: {}, // mid-game requests to join a team: player id → team, until the host answers
     seers: {}, // people watching whom the host lets see both teams' secrets this game: player id → true
     gameNo: 0, // games started in this room, so each has a number (a past game's record is kept by it, in main.js)
@@ -248,6 +251,7 @@ export function normalizeState(S) {
   S.stats = S.stats || newStats();
   if (S.deadline === undefined) S.deadline = null;
   if (S.paused === undefined) S.paused = null;
+  if (typeof S.held !== 'boolean') S.held = S.paused != null; // saves from before a pause lasted from step to step
   if (typeof S.encSeq !== 'number') S.encSeq = 0;
   for (const k of TEAMS) S.teams[k] = { ...newTeam(), ...S.teams[k] }; // fields added since the save
   if (S.recorded === undefined) S.recorded = S.phase === 'over';
@@ -260,21 +264,36 @@ export function normalizeState(S) {
   if (!S.preds || typeof S.preds !== 'object') S.preds = {};
   if (S.predRound === undefined) S.predRound = null;
   if (!S.predTally || typeof S.predTally !== 'object') S.predTally = {};
+  // saves from before: earlier rounds of a game under way are on the scoreboard already, and later ones go here
+  if (!S.clueTally || typeof S.clueTally !== 'object') S.clueTally = {};
+  if (!S.gone || typeof S.gone !== 'object') S.gone = {};
   for (const list of [S.chat, S.teams.A.chat, S.teams.B.chat]) for (const m of list) if (!m.n) m.n = ++S.seq; // saves from before chat was numbered
   return S;
 }
 
-/** Moves the game's timestamps onto another browser's clock (after a host hand-off). */
+/** Moves the game's timestamps onto another browser's clock (after a host hand-off), or past the time the room was closed (a host reopening a saved room). */
 export function shiftClock(S, ms) {
   if (S.deadline) S.deadline += ms;
   for (const list of [S.chat, S.teams.A.chat, S.teams.B.chat]) for (const m of list) m.ts += ms;
 }
 
-/** Whether an offline player can be dropped to make room: anyone in the lobby, or someone who was watching. */
-export const removable = (S, id) => S.phase === 'lobby' || S.players[id].team === null;
+/**
+ * Whether an offline player can be dropped to make room: anyone in the lobby, or someone who was
+ * watching. Not, during a game, someone the host let see both teams' words: dropped, they could come
+ * back as someone new and ask to join a team. Kept, they're still marked as seeing everything.
+ */
+export const removable = (S, id) => S.phase === 'lobby' || (S.players[id].team === null && (S.phase === 'over' || !has(S.seers, id)));
 
-/** Whether a player has been gone long enough for someone to take their place. */
-const goneAWhile = (p, now) => !p || (!p.online && now - (p.offlineAt ?? 0) >= TAKEOVER_AFTER);
+/**
+ * For a teammate of the team's encryptor, while clues are written: ms until they can take over (0 =
+ * now), or null while the encryptor is connected. The encryptor must have been gone TAKEOVER_AFTER,
+ * so a dropped connection that comes right back (or a host reload) doesn't count.
+ */
+function takeoverWait(S, T, now) {
+  const enc = has(S.players, T.enc) ? S.players[T.enc] : null;
+  if (enc?.online) return null;
+  return enc ? Math.max(0, TAKEOVER_AFTER - (now - (enc.offlineAt ?? 0))) : 0;
+}
 
 /**
  * For an encryptor deciding for their team alone: null while a teammate is
@@ -313,6 +332,7 @@ export function addPlayer(S, id, name) {
   if (S.phase === 'lobby') team = members(S, 'A').length <= members(S, 'B').length ? 'A' : 'B';
   S.players[id] = { name: clean(name, 20) || 'Player', team, online: true, seq: ++S.seq };
   claimStatsRow(S.stats.players, S.players, id); // someone back as a new player keeps their row
+  claimStatsRow(S.predTally, S.players, id); // and someone watching keeps their guesses at the codes
 }
 
 /**
@@ -342,7 +362,7 @@ function setEncryptor(S, T, id) {
 function startGame(S, words, now) {
   const w = dealWords(S, words);
   for (const k of TEAMS) S.teams[k] = { ...newTeam(), chat: S.teams[k].chat };
-  Object.assign(S, { votes: {}, preds: {}, predRound: null, predTally: {} });
+  Object.assign(S, { votes: {}, preds: {}, predRound: null, predTally: {}, clueTally: {}, gone: {} });
   S.gameNo++;
   S.teams.A.words = w.slice(0, 4);
   S.teams.B.words = w.slice(4, 8);
@@ -376,10 +396,10 @@ function startRound(S, now) {
   stepClock(S, now);
 }
 
-/** Why a new game can't start with the teams as they are, or null. */
-function startProblem(S, pool) {
+/** Why a new game can't start with the teams as they are (each player's team by `teamOf`), or null. */
+function startProblem(S, pool, teamOf = (id) => S.players[id].team) {
   for (const t of TEAMS) {
-    if (members(S, t).filter((id) => S.players[id].online).length < 2) return `${TN[t]} needs at least two players.`;
+    if (Object.keys(S.players).filter((id) => teamOf(id) === t && S.players[id].online).length < 2) return `${TN[t]} needs at least two players.`;
   }
   if (pool.length < MIN_WORDS) return `There are fewer than ${MIN_WORDS} words to deal. Add a word pack.`;
   return null;
@@ -398,8 +418,22 @@ function shuffleTeams(S) {
 /** Ends the game in hand and clears the teams (team chat goes with the game, so whoever is on a team next time can't read it). */
 function clearGame(S) {
   for (const t of TEAMS) S.teams[t] = newTeam();
-  Object.assign(S, { round: 0, deadline: null, paused: null, result: null, after: null, winner: null, reason: '', tbResult: null, asks: {}, seers: {},
-    votes: {}, preds: {}, predRound: null, predTally: {} });
+  Object.assign(S, { round: 0, deadline: null, paused: null, held: false, result: null, after: null, winner: null, reason: '', tbResult: null, asks: {}, seers: {},
+    votes: {}, preds: {}, predRound: null, predTally: {}, clueTally: {}, gone: {} });
+}
+
+/**
+ * After a game, everyone's words are out, so someone watching picks a team for the next game without
+ * asking (see team). They join it as the next game starts, or back in the waiting room: joining at
+ * once would put them on the team that just played, in its result and the game's record.
+ */
+function joinPicked(S) {
+  for (const id of Object.keys(S.asks)) {
+    if (!has(S.players, id) || S.players[id].team !== null) continue;
+    S.players[id].team = S.asks[id];
+    S.players[id].seq = ++S.seq;
+  }
+  S.asks = {};
 }
 
 /** Deals the team a code it hasn't had yet this game (any code, once all 24 are used). */
@@ -424,15 +458,25 @@ function newEncryptor(S, T, id, now) {
   if (S.paused != null) S.paused = Math.max(S.paused, full);
 }
 
-/** One team has finished its step: with a timer on, the other team's clock starts (unless it's already running, or paused). */
+/**
+ * One team has finished its step: with a timer on, the other team's clock starts (unless it's already
+ * running, or paused). While the host has the clock paused, it starts paused, with the full time.
+ */
 function startClock(S, now) {
-  if (S.settings.timer > 0 && !S.deadline && S.paused == null) S.deadline = now + S.settings.timer * 1000;
+  if (S.settings.timer <= 0 || S.deadline || S.paused != null) return;
+  if (S.held) S.paused = S.settings.timer * 1000;
+  else S.deadline = now + S.settings.timer * 1000;
 }
 
-/** A new step begins (writing clues, or guessing): the clock starts now for both teams, or waits until one team finishes. */
+/**
+ * A new step begins (writing clues, or guessing): the clock starts now for both teams, or waits until
+ * one team finishes. A pause carries on into it: the host paused for a reason, and the step doesn't
+ * know whether that's over. The clock then waits, with the step's full time, until the host resumes.
+ */
 function stepClock(S, now) {
-  S.paused = null;
-  S.deadline = S.settings.timer > 0 && S.settings.clockFrom === 'start' ? now + S.settings.timer * 1000 : null;
+  const full = S.settings.timer > 0 && S.settings.clockFrom === 'start' ? S.settings.timer * 1000 : null;
+  S.deadline = full && !S.held ? now + full : null;
+  S.paused = full && S.held ? full : null;
 }
 
 /** Leaves the round's results: to the next round, the tiebreak, or the end. */
@@ -498,11 +542,11 @@ function reveal(S) {
       late: !!T.locked.late,
     };
     T.history.push({ r: S.round, ...result[k] });
-    const st = statsFor(S, T.enc);
-    if (st) {
-      st.clued++;
-      if (result[k].decOk) st.decoded++;
-      if (result[k].icpOk) st.intercepted++;
+    const tally = tallyFor(S, T.enc);
+    if (tally) {
+      tally.clued++;
+      if (result[k].decOk) tally.decoded++;
+      if (result[k].icpOk) tally.intercepted++;
     }
   }
   for (const k of TEAMS) {
@@ -696,7 +740,8 @@ export function clueProblem(clue, words) {
   return warn ? { word: warn, blocked: false } : null;
 }
 
-function resolveTiebreak(S) {
+/** Decides the tiebreak once both teams are in. `away`: a team the host settled it without (see tbsettle), which named none. */
+function resolveTiebreak(S, away = null) {
   const r = {};
   for (const k of TEAMS) {
     const guess = S.teams[k].tb.guess;
@@ -715,18 +760,34 @@ function resolveTiebreak(S) {
     S.winner = null;
     S.reason = `Tiebreak: both teams named ${r.A.n} of the other’s words.`;
   }
+  if (away) S.reason += ` Nobody on ${TN[away]} was online to answer.`;
   recordGame(S);
 }
 
 // ---------------------------------------------------------------- scoreboard
+
+/** The name of a player, or of one the host removed during this game (see kick), or ''. */
+const nameOf = (S, id) => (has(S.players, id) ? S.players[id].name : has(S.gone, id) ? S.gone[id] : '');
 
 /** A player's scoreboard entry, created on first use. Keeps the last known name for players who left. */
 function statsFor(S, id) {
   if (!id) return null;
   const all = S.stats.players;
   if (!all[id]) all[id] = { name: '', played: 0, won: 0, clued: 0, decoded: 0, intercepted: 0 };
-  if (S.players[id]) all[id].name = S.players[id].name;
+  if (nameOf(S, id)) all[id].name = nameOf(S, id);
   return all[id];
+}
+
+/**
+ * A player's rounds as encryptor in this game, created on first use. They go on the scoreboard only
+ * when the game counts (recordGame): a game the host ends part way through leaves no trace there.
+ */
+function tallyFor(S, id) {
+  if (!id) return null;
+  if (!has(S.clueTally, id)) S.clueTally[id] = { name: '', clued: 0, decoded: 0, intercepted: 0 };
+  const t = S.clueTally[id];
+  if (nameOf(S, id)) t.name = nameOf(S, id);
+  return t;
 }
 
 /** Adds a finished game to the scoreboard, once. */
@@ -743,6 +804,15 @@ function recordGame(S) {
       if (S.winner === k) st.won++;
     }
   }
+  for (const id of Object.keys(S.clueTally)) {
+    const t = S.clueTally[id];
+    const st = statsFor(S, id);
+    if (!st.name) st.name = t.name;
+    st.clued += t.clued;
+    st.decoded += t.decoded;
+    st.intercepted += t.intercepted;
+  }
+  S.clueTally = {};
 }
 
 /**
@@ -767,15 +837,16 @@ export function findClue(S, key) {
 const ACTIONS = {
   // Pick a team, or { team: null } to watch. Mid-game, joining a team shows
   // you its words, so someone watching asks and the host lets them in (see letin).
+  // After a game everyone's words are out: someone watching picks a team for the next game (joinPicked).
   team(S, a, { id, p, phase, isHost }) {
     const target = a.team ?? null;
     if (target !== null && !TEAMS.includes(target)) return 'Unknown team.';
-    if (target !== null && has(S.seers, id)) return 'You can see both teams’ words, so you can’t join a team until this game ends.';
+    if (target !== null && has(S.seers, id) && phase !== 'over') return 'You can see both teams’ words, so you can’t join a team until this game ends.';
     if (phase !== 'lobby') {
       if (p.team !== null) return 'Teams are set once the game starts.';
       delete S.asks[id];
       if (target === null) return; // took back their request
-      if (!isHost) {
+      if (!isHost || phase === 'over') {
         S.asks[id] = target;
         return;
       }
@@ -789,6 +860,7 @@ const ACTIONS = {
     if (!isHost) return 'Only the host can let players in.';
     const target = String(a.id);
     if (!has(S.asks, target)) return;
+    if (S.phase === 'over') return; // a team picked after a game is joined when the next one starts (joinPicked)
     const team = S.asks[target];
     delete S.asks[target];
     if (a.ok !== true || !has(S.players, target) || S.players[target].team !== null || S.phase === 'lobby') return;
@@ -820,6 +892,7 @@ const ACTIONS = {
     if (target === S.host || !has(S.players, target)) return 'Can’t remove that player.';
     const p = S.players[target];
     if (phase !== 'lobby' && p.team && p.online) return `${p.name} is on a team: you can remove them if they go offline.`;
+    if (phase !== 'lobby' && p.team) S.gone[target] = p.name; // their clues, and the scoreboard, still name them
     delete S.players[target];
     delete S.asks[target];
     delete S.seers[target];
@@ -861,15 +934,18 @@ const ACTIONS = {
     if (!isHost) return 'Only the host can start the next game.';
     if (phase !== 'over') return 'Finish this game first.';
     const pool = words || wordPool(S.settings);
+    // the teams as they'll be, with the people watching who picked one (joinPicked)
+    const teamOf = (id) => S.players[id].team ?? (has(S.asks, id) ? S.asks[id] : null);
     if (a.shuffle === true) {
-      const online = Object.keys(S.players).filter((id) => S.players[id].team !== null && S.players[id].online);
+      const online = Object.keys(S.players).filter((id) => teamOf(id) !== null && S.players[id].online);
       if (online.length < 4) return 'Shuffling needs at least four players online on teams.';
       if (pool.length < MIN_WORDS) return `There are fewer than ${MIN_WORDS} words to deal. Add a word pack.`;
-      shuffleTeams(S);
     } else {
-      const no = startProblem(S, pool);
+      const no = startProblem(S, pool, teamOf);
       if (no) return no;
     }
+    joinPicked(S);
+    if (a.shuffle === true) shuffleTeams(S);
     clearGame(S);
     startGame(S, pool, now);
   },
@@ -893,11 +969,9 @@ const ACTIONS = {
   takeover(S, a, { id, T, phase, now }) {
     if (phase !== 'clue' || !T || T.clues) return 'You can’t take over right now.';
     if (T.enc === id) return;
-    const enc = has(S.players, T.enc) ? S.players[T.enc] : null;
-    if (enc?.online) return 'Your encryptor is still connected.';
-    if (!goneAWhile(enc, now)) {
-      return `${enc.name} only just dropped out. If they’re not back in ${Math.ceil((TAKEOVER_AFTER - (now - (enc.offlineAt ?? 0))) / 1000)} seconds, you can take over.`;
-    }
+    const wait = takeoverWait(S, T, now);
+    if (wait === null) return 'Your encryptor is still connected.';
+    if (wait > 0) return `${S.players[T.enc].name} only just dropped out. If they’re not back in ${Math.ceil(wait / 1000)} seconds, you can take over.`;
     newEncryptor(S, T, id, now);
   },
 
@@ -932,18 +1006,22 @@ const ACTIONS = {
   },
 
   // The host's clock controls: { pause: true } stops it, { pause: false } starts it again, { add: true } adds ADD_TIME seconds.
+  // A pause lasts into the next steps until the host starts the clock again (see stepClock).
   clock(S, a, { isHost, phase, now }) {
     if (!isHost) return 'Only the host can change the clock.';
-    if ((phase !== 'clue' && phase !== 'guess') || (!S.deadline && S.paused == null)) return 'The clock isn’t running.';
+    if ((phase !== 'clue' && phase !== 'guess') || (!S.deadline && S.paused == null && !S.held)) return 'The clock isn’t running.';
     if (a.pause === true && S.deadline) {
       S.paused = Math.max(0, S.deadline - now);
       S.deadline = null;
-    } else if (a.pause === false && S.paused != null) {
-      S.deadline = now + S.paused;
+      S.held = true;
+    } else if (a.pause === false && (S.held || S.paused != null)) {
+      // a step whose clock hasn't started yet (it waits for one team to finish) just goes back to that
+      if (S.paused != null) S.deadline = now + S.paused;
       S.paused = null;
+      S.held = false;
     } else if (a.add === true) {
       if (S.deadline) S.deadline = Math.max(S.deadline, now) + ADD_TIME * 1000;
-      else S.paused += ADD_TIME * 1000;
+      else if (S.paused != null) S.paused += ADD_TIME * 1000;
     }
   },
 
@@ -1037,6 +1115,22 @@ const ACTIONS = {
     T.tb = null;
   },
 
+  // The tiebreak has no clock, so a team that has all gone would hold it up for ever. Once one team has
+  // locked in, and everyone on the other has been gone a while (as before taking over from an
+  // encryptor), the host settles it: the team that's gone names none of the words.
+  tbsettle(S, a, { isHost, phase, now }) {
+    if (!isHost) return 'Only the host can do that.';
+    if (phase !== 'tiebreak') return 'It’s not tiebreak time.';
+    const waiting = TEAMS.filter((t) => !S.teams[t].tb);
+    if (waiting.length !== 1) return 'Wait until one team has locked in its guesses.';
+    const t = waiting[0];
+    const wait = soloWait(S, t, null, now);
+    if (wait === null) return `Someone on ${TN[t]} is still online, so they can lock in.`;
+    if (wait > 0) return `${TN[t]} only just dropped out. If they’re not back in ${Math.ceil(wait / 1000)} seconds, you can settle it.`;
+    S.teams[t].tb = { guess: ['', '', '', ''], by: null };
+    resolveTiebreak(S, t);
+  },
+
   // A team's shared guess at one of the other team's words: { i: 0-3, text }.
   notes(S, a, { T, phase }) {
     if (!T) return 'Join a team to take notes.';
@@ -1094,8 +1188,9 @@ const ACTIONS = {
   },
 
   // Back to the waiting room, from the end of a game or in the middle of one (which then doesn't count on the scoreboard).
-  reset(S, a, { isHost }) {
+  reset(S, a, { isHost, phase }) {
     if (!isHost) return 'Only the host can do that.';
+    if (phase === 'over') joinPicked(S);
     clearGame(S);
     S.phase = 'lobby';
   },
@@ -1172,6 +1267,10 @@ export function viewFor(S, id, now = Date.now()) {
       notes: mine || sees ? T.notes : null,
       // for the encryptor: ms until they may decode and lock in alone (0 = now), or null while a teammate is around
       soloIn: mine && ph === 'guess' && T.enc === id ? soloWait(S, k, id, now) : null,
+      // for a teammate of an encryptor who dropped out: ms until they can take over (0 = now), or null while the encryptor is there
+      takeoverIn: mine && ph === 'clue' && T.enc !== id && !T.clues ? takeoverWait(S, T, now) : null,
+      // in the tiebreak: ms until everyone on the team has been gone long enough for the host to settle it without them (0 = now), or null while someone is online
+      awayIn: ph === 'tiebreak' ? soloWait(S, k, null, now) : null,
       ready: ph === 'reveal' && !!T.ready,
       readyBy: ph === 'reveal' ? T.ready : null,
       nudges: ph === 'clue' ? T.nudges : 0,
@@ -1201,7 +1300,10 @@ export function viewFor(S, id, now = Date.now()) {
     },
     deadlineIn: S.deadline ? Math.max(0, S.deadline - now) : null, // ms left on the clock
     pausedLeft: live && S.paused != null ? S.paused : null, // ms left on a clock the host has paused
+    held: live && S.held, // the host paused the clock, even if it hasn't started in this step yet
     players,
+    // players the host removed from a team during this game, so the clues they wrote still name them
+    gone: Object.keys(S.gone).filter((pid) => !has(S.players, pid)).map((pid) => ({ id: pid, name: S.gone[pid] })),
     spectators: members(S, null),
     seers: Object.keys(S.seers).filter((pid) => has(S.players, pid)),
     teams,

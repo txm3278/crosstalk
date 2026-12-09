@@ -137,6 +137,22 @@ button.cell{cursor:pointer}
 @keyframes yourturn{0%{transform:scale(.8);opacity:.3}100%{transform:none;opacity:1}}
 @keyframes flashline{0%,35%{background:color-mix(in srgb,var(--sun) 45%,transparent)}100%{background:transparent}}
 
+/* Wider than a phone, the header keeps to one row where it can (long names, like the practice bots', used to
+   push the room code and Leave onto a row of their own). The scores take the room left beside the brand and
+   the buttons. As it gets tight the word "cards" goes, then the cards left, and a long name ends in "…" (the
+   color's name stays whole). Only when the scores would get less than about 420px does the row wrap. */
+@media (min-width:601px){
+  .bar .scores{flex:1 1 0;min-width:min(100%,420px);flex-wrap:nowrap;container-type:inline-size}
+  .bar .score{flex:0 1 auto;min-width:0}
+  .bar .score>:not(.sname){flex:none;white-space:nowrap}
+  .bar .score .sname{flex:0 1 auto;min-width:3.4em;display:flex;align-items:baseline;gap:.3em;white-space:nowrap}
+  .bar .score .sname b{flex:none}
+  .bar .score .sname small{min-width:0;overflow:hidden;text-overflow:ellipsis}
+  .bar .meta{flex:none}
+  @container (max-width:700px){.score .wide{display:none}}
+  @container (max-width:520px){.score .togo{display:none}}
+}
+
 @media (max-width:600px){
   .seats{grid-template-columns:minmax(0,1fr)}
   .bar{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 10px;padding:10px 14px}
@@ -188,8 +204,10 @@ button.cell{cursor:pointer}
 /* a hint in a practice game: a star on the card and on its space */
 .hintline{margin:8px 0 0;font-weight:600}
 .hcard.hinted{position:relative}
-.cell.hinted::before,.hcard.hinted::after{content:"★";position:absolute;z-index:3;top:-6px;right:-4px;font-size:20px;line-height:1;color:var(--sun);text-shadow:0 1px 3px rgba(0,0,0,.6);pointer-events:none}
-.cell.hinted::before{top:1px;right:3px;font-size:17px}
+.cell .star,.hcard.hinted::after{position:absolute;z-index:3;top:-6px;right:-4px;font-size:20px;line-height:1;color:var(--sun);text-shadow:0 1px 3px rgba(0,0,0,.6);pointer-events:none}
+.hcard.hinted::after{content:"★"}
+/* on a space the star is an element, not ::before, which draws a cut-off space's hatching */
+.cell .star{top:1px;right:3px;font-size:17px}
 /* move ratings after a game: a mark and a color for each grade, as chess analysis shows them */
 .grade{display:inline-flex;align-items:baseline;gap:3px;padding:1px 8px;border-radius:99px;font-size:13px;font-weight:700;line-height:1.5;white-space:nowrap;
   background:var(--g);color:var(--gink,#fff);vertical-align:1px}
@@ -222,6 +240,11 @@ button.cell{cursor:pointer}
 .nudgebar{margin-top:10px}
 /* confirm moves: Discard pressed once, waiting for the second press */
 .handbar .btn.pending{outline:3px dashed var(--sun);outline-offset:2px}
+/* Place and Discard keep the width of their longest wording (a hidden copy of it sits under the words), so
+   picking a card doesn't widen them and push Hint onto a row of its own */
+.btn.steady{display:inline-grid;justify-items:center}
+.btn.steady>span{grid-area:1/1}
+.btn.steady .sizer{visibility:hidden}
 /* the host changed the match length part way through a match */
 .setrows .ask{flex-basis:100%;padding:10px 14px;border-radius:14px;background:color-mix(in srgb,var(--sun) 30%,transparent)}
 .setrows .ask p{margin:0}

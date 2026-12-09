@@ -1,7 +1,8 @@
 // A small stand-in for the page, richer than dom-stub.js, for testing the pieces that build their
-// own elements (common/overlays.js, the home page's cards): elements with children, text,
-// attributes and classes, events that bubble up to the document, focus, simple selectors (a tag,
-// #id, .class and [attr] or [attr=value], together), and a <dialog> that opens and closes.
+// own elements (common/overlays.js, the home page's cards, a game's first page in setup.js):
+// elements with children, text, attributes, classes and form values, events that bubble up to the
+// document (onclick and the like too), focus, simple selectors (a tag, #id, .class and [attr] or
+// [attr=value], together, inside one another, or a list of them), and a <dialog> that opens and closes.
 // installDom() puts a fresh one in place as globalThis.document and returns it.
 
 class Text {
@@ -21,6 +22,8 @@ class Element {
     this.attrs = new Map();
     this.listeners = {};
     this.style = {};
+    this.value = ''; // for an input
+    this.disabled = false;
     this.open = false; // for a dialog
     this.classList = {
       add: (...cs) => this.setClass([...new Set([...this.classes(), ...cs])]),
@@ -61,6 +64,14 @@ class Element {
   }
   get hidden() {
     return this.attrs.has('hidden');
+  }
+  /** The data-* attributes, by their names in camelCase, as the browser gives them. */
+  get dataset() {
+    const attr = (k) => 'data-' + String(k).replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
+    return new Proxy({}, {
+      get: (_, k) => (typeof k === 'string' && this.attrs.has(attr(k)) ? this.attrs.get(attr(k)) : undefined),
+      has: (_, k) => this.attrs.has(attr(k)),
+    });
   }
   set hidden(v) {
     if (v) this.attrs.set('hidden', '');
@@ -103,6 +114,12 @@ class Element {
   prepend(...ns) {
     this.nodes.unshift(...ns.map((n) => this.adopt(n)));
   }
+  after(...ns) {
+    const parent = this.parentNode;
+    if (!parent) return;
+    const adopted = ns.map((n) => parent.adopt(n));
+    parent.nodes.splice(parent.nodes.indexOf(this) + 1, 0, ...adopted);
+  }
   remove() {
     if (!this.parentNode) return;
     this.parentNode.nodes.splice(this.parentNode.nodes.indexOf(this), 1);
@@ -120,7 +137,10 @@ class Element {
   /** Sends an event here, then up through each parent and on to the document, unless one stops it. */
   dispatchEvent(e) {
     e.target ??= this;
-    for (let el = this; el && !e.stopped; el = el.parentNode) for (const f of el.listeners[e.type] || []) f(e);
+    for (let el = this; el && !e.stopped; el = el.parentNode) {
+      if (typeof el['on' + e.type] === 'function') el['on' + e.type](e);
+      for (const f of el.listeners[e.type] || []) f(e);
+    }
     if (!e.stopped && this.isConnected) for (const f of this.ownerDocument.listeners[e.type] || []) f(e);
     return !e.defaultPrevented;
   }
@@ -130,6 +150,9 @@ class Element {
   focus() {
     this.ownerDocument.activeElement = this;
   }
+  blur() {
+    if (this.ownerDocument.activeElement === this) this.ownerDocument.activeElement = this.ownerDocument.body;
+  }
   showModal() {
     this.open = true;
   }
@@ -138,7 +161,21 @@ class Element {
     this.open = false;
     this.dispatchEvent(event('close'));
   }
+  /** A list of selectors, each of simple ones inside one another ('#game select'). */
   matches(sel) {
+    return sel.split(',').some((one) => {
+      const parts = one.trim().split(/\s+/);
+      if (!this.matchesOne(parts.at(-1))) return false;
+      let el = this.parentNode;
+      for (let i = parts.length - 2; i >= 0; i--) {
+        while (el instanceof Element && !el.matchesOne(parts[i])) el = el.parentNode;
+        if (!(el instanceof Element)) return false;
+        el = el.parentNode;
+      }
+      return true;
+    });
+  }
+  matchesOne(sel) {
     const m = /^([a-z]*)((?:[#.][\w-]+|\[[\w-]+(?:="?[^\]"]*"?)?\])*)$/i.exec(sel.trim());
     if (!m) throw new Error(`the fake page can't match ${sel}`);
     if (m[1] && m[1].toUpperCase() !== this.tagName) return false;

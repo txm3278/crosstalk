@@ -20,7 +20,7 @@ const STEPS = 500;
 function junk(rng) {
   const values = [null, 0, -1, 5, 99, 'x', 'A', '__proto__', [], [1, 2, 3], {}, true, 1e9];
   const types = ['clues', 'pick', 'lock', 'unlock', 'next', 'tb', 'notes', 'team', 'letin', 'kick', 'pass', 'takeover', 'start', 'reset', 'settings', 'rounds', 'shuffle', 'chat', 'handoff',
-    'again', 'clock', 'nudge', 'encryptor', 'seer', 'tbunlock', 'predict', 'vote', 'nope'];
+    'again', 'clock', 'nudge', 'encryptor', 'seer', 'tbunlock', 'tbsettle', 'predict', 'vote', 'nope'];
   const v = () => pick(rng, values);
   return { type: pick(rng, types), clues: v(), k: v(), i: v(), v: v(), words: v(), text: v(), team: v(), id: v(), ok: v(), n: v(), timer: v(), ch: v(),
     ready: v(), force: v(), shuffle: v(), pause: v(), add: v(), clockFrom: v(), stakes: v(), clue: v() };
@@ -118,7 +118,8 @@ function play(rng, check) {
       else run(pick(rng, ids.filter((id) => S.players[id].team !== null)), { type: 'next', ready: r2 < 0.9 });
     } else if (S.phase === 'tiebreak') {
       const k = pick(rng, TEAMS.filter((t) => !S.teams[t].tb));
-      if (k && rng() < 0.15) run(pick(rng, members(S, OPP[k])), { type: 'tbunlock' });
+      if (k && rng() < 0.05) run(S.host, { type: 'tbsettle' }); // settles it if the team still to answer has all gone
+      else if (k && rng() < 0.15) run(pick(rng, members(S, OPP[k])), { type: 'tbunlock' });
       else if (k) run(pick(rng, members(S, k)), { type: 'tb', words: [say('tb'), say('tb'), '', say('tb')] });
     } else if (S.phase === 'over') {
       const r2 = rng();

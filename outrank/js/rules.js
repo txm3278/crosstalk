@@ -39,7 +39,9 @@ export const NUDGE_EVERY = 20000;
 // How each move is rated after the game, best first. A move's loss is how far its value falls short of
 // the best move open to the player then, valued as the Hard bot values moves (3 is about one space).
 export const GRADES = ['best', 'excellent', 'good', 'inaccuracy', 'mistake', 'blunder'];
-const GRADE_LOSS = [0.1, 0.9, 2.4, 4.5, 8]; // the most a move may lose and still earn each grade before the last
+// The most a move may lose and still earn each grade before the last. Missing a free capture (about 4.8),
+// or throwing away a high card for nothing, is a Blunder; the Medium bot's worst moves lose about 2, a Good.
+const GRADE_LOSS = [0.1, 0.9, 2, 3.5, 4.5];
 // Throwing away a higher card than needed: the value lost per rank above the lowest card in hand. The bot
 // itself always discards its lowest card; this says how much a higher one would have cost.
 const DISCARD_WEIGHT = 0.3;
@@ -179,7 +181,9 @@ export function newGame(room, hostId) {
     discards: { R: 0, B: 0 },
     opening: null, // { round, picks: { R, B } } while choosing opening cards; a pick is { card, col }
     turn: null, // whose turn it is during play
-    last: null, // the latest move, for highlighting: { seat, kind: 'open' | 'play' | 'discard', card, cell?, took? }
+    // the latest move, for highlighting: { n, seat, kind: 'open' | 'play' | 'discard', card, cell?, took? }. n, its number,
+    // tells two face-down discards in a row apart (games saved before it was kept have none)
+    last: null,
     log: [], // the game's latest moves, oldest first: like `last`, each numbered n
     history: [], // every move of the game, as in the log, for stepping through it afterwards
     gameId: '', // a new one each deal, so a browser keeping results can tell one game from the next
@@ -246,7 +250,7 @@ export function normalizeState(S) {
   return S;
 }
 
-/** Moves the game's timestamps onto another browser's clock (after a host hand-off). */
+/** Moves the game's timestamps onto another browser's clock (after a host hand-off), or past the time the room was closed (a host reopening a saved room). */
 export function shiftClock(S, ms) {
   for (const m of S.chat) m.ts += ms;
   for (const k of ['turnEnds', 'botAt', 'deadline', 'waitFrom']) if (S[k]) S[k] += ms;
@@ -365,21 +369,28 @@ export function addPlayer(S, id, name) {
   S.players[id] = { name: clean(name, 20) || 'Player', seat, online: true, seq: ++S.seq };
   claimStatsRow(S.stats.players, S.players, id); // someone back as a new player keeps their row
   claimMatchPlace(S, id); // and their place in a match
+  if (S.phase === 'lobby') matchColors(S); // in the colors the match's next game gives them
 }
 
 const nameKey = (name) => String(name || '').trim().toLowerCase();
+const gameOn = (S) => S.phase === 'opening' || S.phase === 'play';
 
 /**
  * Someone back as a new player (after leaving between games of a match, say)
  * takes over their old place in the match, wins and all, the way the
  * scoreboard keeps their row: a match player with the same name, case aside,
- * who isn't online any more becomes this player.
+ * who isn't online any more becomes this player. Not while that player still
+ * sits in a game under way, though: they may come back and finish it (this
+ * might be someone else of the same name, or the same person on another
+ * device, who can take over the seat once it's free, and the place with it).
+ * The game just finished, and the ratings of its moves, follow them too.
  */
 function claimMatchPlace(S, id) {
   const m = S.match;
   if (!m || m.ids.includes(id)) return;
   const key = nameKey(S.players[id].name);
-  const old = m.ids.find((k) => nameKey(m.names[k]) === key && !(has(S.players, k) && S.players[k].online));
+  const here = (k) => has(S.players, k) && (S.players[k].online || (!!S.players[k].seat && gameOn(S)));
+  const old = m.ids.find((k) => k !== BOT_ID && k !== BOT2_ID && nameKey(m.names[k]) === key && !here(k));
   if (!old) return;
   const swap = (x) => (x === old ? id : x);
   m.ids = m.ids.map(swap);
@@ -389,6 +400,24 @@ function claimMatchPlace(S, id) {
   delete m.names[old];
   if (m.last) m.last = { R: swap(m.last.R), B: swap(m.last.B) };
   if (m.champ === old) m.champ = id;
+  // the result screen's colors, so they see "You lost" and their own discards, and their own better moves
+  if (S.final) Object.assign(S.final, { R: swap(S.final.R), B: swap(S.final.B) });
+  for (const h of S.history) if (h.rate?.by === old) h.rate.by = id;
+}
+
+/**
+ * Between games of a match, its two players sit in the colors its next game
+ * gives them, each the other color from its latest game, once both are
+ * sitting down (so the waiting room shows the colors Start will use). `won`:
+ * a match just won counts too, so the next match carries on the swapping.
+ */
+function matchColors(S, won = false) {
+  const m = S.match, last = m?.last;
+  if (!last || (m.champ && !won) || last.R === last.B) return;
+  const ids = SEATS.map((s) => seated(S, s));
+  if (!ids.includes(last.R) || !ids.includes(last.B)) return;
+  S.players[last.R].seat = 'B';
+  S.players[last.B].seat = 'R';
 }
 
 const cardsLeft = (S, seat) => S.hands[seat].length + S.decks[seat].length;
@@ -472,8 +501,8 @@ const matchUnderWay = (S) => !!S.match && !S.match.champ && S.match.games > 0;
  * Before a deal: a match goes on, starts, or is dropped. It goes on while the
  * two people who began it are the two sitting down, and isn't won yet; each
  * game they swap colors, whatever the seats were. Anyone else at the table, a
- * won match, or a change to its length starts a new one. With single games
- * there's none.
+ * won match, or a change to its length starts a new one (after a won match,
+ * with the colors still swapping). With single games there's none.
  */
 function matchBeforeDeal(S) {
   const of = S.settings.bestOf;
@@ -481,16 +510,15 @@ function matchBeforeDeal(S) {
     S.match = null;
     return;
   }
-  const ids = SEATS.map((s) => seated(S, s));
   const m = S.match;
-  if (m && !m.champ && m.of === of && ids.every((id) => m.ids.includes(id))) {
-    const last = m.last;
-    if (last && ids.includes(last.R) && ids.includes(last.B)) {
-      S.players[last.R].seat = 'B';
-      S.players[last.B].seat = 'R';
-    }
+  if (m && !m.champ && m.of === of && SEATS.every((s) => m.ids.includes(seated(S, s)))) {
+    matchColors(S);
     return;
   }
+  // straight on from the game that won a match, its two players start the next one in swapped colors too (from
+  // the waiting room they already sit that way, unless the host swapped them back)
+  if (m?.champ && S.phase === 'over') matchColors(S, true);
+  const ids = SEATS.map((s) => seated(S, s));
   S.match = { of, ids, names: {}, wins: {}, draws: 0, games: 0, champ: null, last: null };
   for (const id of ids) {
     S.match.names[id] = S.players[id].name;
@@ -544,8 +572,8 @@ function logMove(S, move, rate = null) {
   // the bot's moves say so, even after someone takes its seat (the list otherwise names whoever plays the seat now)
   if (move.seat && botIn(S, move.seat)) move = { ...move, bot: true };
   if (move.seat) drawAfterMove(S, move.seat);
-  S.last = move;
   const entry = { n: ++S.moves, ...move };
+  S.last = { ...entry };
   S.log.push(entry);
   if (S.log.length > LOG_MAX) S.log.splice(0, S.log.length - LOG_MAX);
   S.history.push(rate ? { ...entry, rate } : entry);
@@ -569,6 +597,7 @@ function resolveOpening(S) {
   for (const s of SEATS) S.board[cellAt(HOME[s], picks[s].col)] = { card: picks[s].card, seat: s, depth: 1, under: [] };
   // cells: where each went (Red's, then Black's), so the game can be replayed afterwards
   logMove(S, { seat: null, kind: 'open', cards: { R: picks.R.card, B: picks.B.card }, cells: SEATS.map((s) => cellAt(HOME[s], picks[s].col)) });
+  if (S.drawOffer?.declined) S.drawOffer = null; // turned down during the opening: it shows until the cards are turned up
   const r = rankOf(picks.R.card), b = rankOf(picks.B.card);
   if (r === b && SEATS.every((s) => cardsLeft(S, s) && openingCols(S.board, s, round + 1).length)) {
     S.opening = { round: round + 1, picks: { R: null, B: null } };
@@ -612,7 +641,7 @@ function finish(S, early = null) {
   const ids = { R: seated(S, 'R'), B: seated(S, 'B') };
   S.final = { ...ids, names: { R: ids.R ? S.players[ids.R].name : '', B: ids.B ? S.players[ids.B].name : '' } };
   const n = score(S.board, S.settings.rules);
-  const { winner, reason } = early || (n.R !== n.B ? bySpaces(n, S.settings.rules) : S.settings.tiebreak ? tiebreak(S, n.R) : { winner: 'draw', reason: `Both players hold ${n.R} spaces.` });
+  const { winner, reason } = early || (n.R !== n.B ? bySpaces(n, S.settings.rules) : S.settings.tiebreak ? tiebreak(S, n.R) : { winner: 'draw', reason: `${levelOn(n.R, S.settings.rules)}.` });
   S.winner = winner;
   S.reason = reason;
   S.how = early ? early.how : null;
@@ -626,24 +655,34 @@ const AGREED = { winner: 'draw', reason: 'Both players agreed to a draw.', how: 
 function bySpaces(n, rules) {
   const w = n.R > n.B ? 'R' : 'B';
   const which = rules === 'cutoff' ? ' linked to home' : '';
-  return { winner: w, reason: `${SEAT_NAMES[w]} holds ${n[w]} spaces${which} to ${SEAT_NAMES[OTHER[w]]}’s ${n[OTHER[w]]}.` };
+  return { winner: w, reason: `${SEAT_NAMES[w]} holds ${spacesText(n[w])}${which} to ${SEAT_NAMES[OTHER[w]]}’s ${n[OTHER[w]]}.` };
 }
 
 const cards = (k) => `${k} card${k === 1 ? '' : 's'}`;
+const spacesText = (k) => `${k} space${k === 1 ? '' : 's'}`;
 
-/** A game level on spaces: more spaces still linked to home wins, then fewer discards; otherwise a draw. */
+/** A game level on the spaces that count, in words: "Both players hold 3 spaces", or under 'cutoff' "Both players have 3 spaces linked to home". */
+const levelOn = (k, rules) => (rules === 'cutoff' ? `Both players have ${spacesText(k)} linked to home` : `Both players hold ${spacesText(k)}`);
+
+/**
+ * A game level on spaces: more spaces still linked to home wins, then fewer
+ * discards; otherwise a draw. Under 'cutoff' the spaces that count are the
+ * linked ones already, so it comes down to the discards.
+ */
 function tiebreak(S, held) {
   const l = { R: linked(S.board, 'R').size, B: linked(S.board, 'B').size };
   const d = S.discards;
+  const level = levelOn(held, S.settings.rules);
   if (l.R !== l.B) {
     const w = l.R > l.B ? 'R' : 'B', o = OTHER[w];
-    return { winner: w, reason: `Both players hold ${held} spaces. Tiebreak: ${SEAT_NAMES[w]} has ${l[w]} still linked to home, ${SEAT_NAMES[o]} ${l[o]}.` };
+    return { winner: w, reason: `${level}. Tiebreak: ${SEAT_NAMES[w]} has ${l[w]} still linked to home, ${SEAT_NAMES[o]} ${l[o]}.` };
   }
+  const linkedToo = S.settings.rules === 'cutoff' ? '' : `, ${l.R} of them linked to home`;
   if (d.R !== d.B) {
     const w = d.R < d.B ? 'R' : 'B', o = OTHER[w];
-    return { winner: w, reason: `Both players hold ${held} spaces, ${l.R} of them linked to home. Tiebreak: ${SEAT_NAMES[w]} discarded ${cards(d[w])}, ${SEAT_NAMES[o]} ${cards(d[o])}.` };
+    return { winner: w, reason: `${level}${linkedToo}. Tiebreak: ${SEAT_NAMES[w]} discarded ${cards(d[w])}, ${SEAT_NAMES[o]} ${cards(d[o])}.` };
   }
-  return { winner: 'draw', reason: `Both players hold ${held} spaces, ${l.R} of them linked to home, and each discarded ${cards(d.R)}.` };
+  return { winner: 'draw', reason: `${level}${linkedToo}, and each discarded ${cards(d.R)}.` };
 }
 
 function recordGame(S) {
@@ -662,6 +701,22 @@ function recordGame(S) {
     st.spaces += n[s];
     if (S.winner === s) st.won++;
   }
+}
+
+/**
+ * Someone watching sits in a seat mid-game, in place of a player who left (or
+ * the bot). A draw offer was between the two who were playing, so it goes. If
+ * the seat is on the clock, they get a turn of their own: the full time, and
+ * the wait before anyone can nudge them, not what was left of the last
+ * player's. Someone back as a new player, sitting in for their old self,
+ * takes their old place in a match too (see claimMatchPlace).
+ */
+function takeOver(S, id, seat) {
+  S.players[id].seat = seat;
+  S.drawOffer = null;
+  const onClock = S.phase === 'play' ? S.turn === seat : !!S.opening && !S.opening.picks[seat];
+  if (onClock) S.clockKey = ''; // schedule() starts the turn over
+  claimMatchPlace(S, id);
 }
 
 // ---------------------------------------------------------------- actions
@@ -683,6 +738,8 @@ const ACTIONS = {
       else if (h && holder !== id) h.seat = null;
       p.seat = target;
       S.rematch = noRematch(); // a rematch is between the players sitting down
+      claimMatchPlace(S, id); // someone back as a new player, sitting in for their old self in a match
+      if (phase === 'lobby') matchColors(S);
       return;
     }
     if (p.seat) return 'You’re in the middle of a game.';
@@ -690,9 +747,7 @@ const ACTIONS = {
     if (h?.bot) {
       // someone watching takes over from the bot, mid-game, with its hand
       delete S.players[holder];
-      p.seat = target;
-      S.drawOffer = null; // an offer was between the two who were playing
-      return;
+      return takeOver(S, id, target);
     }
     if (h && h.online) return `${h.name} is still playing ${SEAT_NAMES[target]}.`;
     const gone = h ? now - (h.offlineAt ?? 0) : Infinity;
@@ -700,8 +755,7 @@ const ACTIONS = {
       return `${h.name} only just dropped out. If they’re not back in ${Math.ceil((TAKEOVER_AFTER - gone) / 1000)} seconds, you can take over.`;
     }
     if (h) h.seat = null;
-    p.seat = target;
-    S.drawOffer = null;
+    takeOver(S, id, target);
   },
 
   swap(S, a, { isHost, phase }) {
@@ -895,7 +949,9 @@ const ACTIONS = {
 
   reset(S, a, { isHost }) {
     if (!isHost) return 'Only the host can do that.';
-    // a match carries on: the game ended here is played again, in the same colors
+    // a match carries on: a game ended here part way is played again, in the same colors. Its players sit in
+    // the colors the next game gives them, so the waiting room shows them (after a won match too: the next
+    // match carries on the swapping)
     Object.assign(S, { phase: 'lobby', board: Array(SIZE * SIZE).fill(null), opening: null, turn: null, last: null, log: [], history: [], moves: 0, winner: null, final: null, reason: '', underdog: false, rematch: noRematch(),
       how: null, drawOffer: null });
     for (const s of SEATS) {
@@ -903,6 +959,7 @@ const ACTIONS = {
       S.hands[s] = [];
       S.discards[s] = 0;
     }
+    matchColors(S, true);
   },
 
   clearStats(S, a, { isHost, phase }) {
@@ -987,8 +1044,10 @@ export function viewFor(S, id, now = Date.now()) {
     last: seen(S.last),
     log: S.log.map(seen),
     // the whole game so far, for stepping back through it, with discards still face down as in the log. Each
-    // move's rating only once the game is over, since it hints at what else was in a hand (see ratedFor)
-    history: over ? S.history.map((m) => seen(ratedFor(S, m, id))) : midGame ? S.history.map((m) => seen(unrated(m))) : null,
+    // move's grade only once the game is over, since it hints at what else was in a hand (see ratedFor)
+    history: over ? S.history.map((m) => seen(ratedFor(S, m, id, knows))) : midGame ? S.history.map((m) => seen(unrated(m))) : null,
+    // after a game, how each color's moves rated, all of them, worked out here (see tallyOf)
+    tally: over ? tallyOf(S) : null,
     gameId: S.gameId,
     practice: S.practice,
     match: matchView(S),
@@ -1025,17 +1084,50 @@ function unrated(m) {
 }
 
 /**
- * A history entry after the game, as one player sees it: everyone sees its
- * grade and loss, but only the player who made the move, and still played
- * that color at the end, sees what would have been better (it can name cards
- * they discarded later, which stay face down to everyone else). Nobody sees
- * the bot's.
+ * A history entry after the game, as one player sees it (`knows`: the color
+ * they played, whose discards they may see): its grade, but not for a discard
+ * that stays face down to them, since how well it rated says which card it
+ * was (a Best one was the lowest in hand). Only the player who made the move,
+ * and still played that color at the end, sees what would have been better
+ * (it can name cards they discarded later). Nobody sees the bot's. How far
+ * each move fell short isn't sent at all: the host works out the tally from
+ * it (see tallyOf).
  */
-function ratedFor(S, m, id) {
+function ratedFor(S, m, id, knows) {
   if (!m.rate) return m;
-  const out = { ...unrated(m), grade: m.rate.g, loss: m.rate.loss };
+  const out = unrated(m);
+  if (m.kind === 'discard' && m.seat !== knows) return out;
+  out.grade = m.rate.g;
   if (m.rate.better && m.rate.by === id && S.final?.[m.seat] === id) out.better = m.rate.better;
   return out;
+}
+
+/**
+ * After a game, how each color's moves rated, counted here so it's whole even
+ * where a grade can't be shown (the other player's discards). For each seat:
+ * the accuracy (see accuracyOf), how many moves earned each grade (in GRADES
+ * order), counting only the moves of whoever played that color at the end;
+ * and how many moves in that seat someone else made (the bot, say, before
+ * someone took over its seat), and whether those were all the bot's. Null
+ * with no rated moves.
+ */
+function tallyOf(S) {
+  const out = {};
+  let any = false;
+  for (const s of SEATS) {
+    const who = S.final?.[s] ?? null; // with nobody in the seat at the end, every move made in it counts
+    const moves = S.history.filter((m) => m.seat === s && m.rate);
+    const own = moves.filter((m) => !who || !m.rate.by || m.rate.by === who);
+    const others = moves.filter((m) => !own.includes(m));
+    out[s] = {
+      acc: accuracyOf(own.map((m) => m.rate.loss)),
+      grades: GRADES.map((g) => own.filter((m) => m.rate.g === g).length),
+      others: others.length,
+      bot: others.length > 0 && others.every((m) => m.bot),
+    };
+    if (moves.length) any = true;
+  }
+  return any ? out : null;
 }
 
 /** The match for the screen: its length, the wins each player needs and has, and who won it. */
@@ -1230,8 +1322,8 @@ export function gradeOf(loss) {
 /**
  * How close a player's moves came to the best ones, as a percentage: each
  * move scores 100 if it was one of the best, less the further it fell short
- * (about 76 for a Good move, 56 for an Inaccuracy, 37 for a Mistake and under
- * 20 for a Blunder), and this is their average. Null with no rated moves.
+ * (a Good move at least 72, an Inaccuracy at least 56, a Mistake at least 47,
+ * and a Blunder less), and this is their average. Null with no rated moves.
  * @param {number[]} losses
  */
 export function accuracyOf(losses) {
@@ -1283,10 +1375,11 @@ export function whyMove(V, card, cell) {
   const before = linked(board, seat);
   const back = [...linked(after, seat)].filter((c) => c !== cell && !before.has(c)).length;
   if (back) parts.push(`links ${countWord(back)} of yours back to home`);
-  // safe: no card they may still hold beats it, or they can't reach the space
+  // safe: no card they may still hold beats it, or they can't reach the space on their next turn (they may later)
   const threats = threatRanks(V, other, true);
-  const safe = !threats.some((x) => beats(x, rankOf(card), rules)) || !legalCells(after, other, 15, rules).includes(cell);
-  return andList(parts) + (safe ? ', and they can’t take it back' : '');
+  const unbeaten = !threats.some((x) => beats(x, rankOf(card), rules));
+  const safe = unbeaten ? ', and they can’t take it back' : !legalCells(after, other, 15, rules).includes(cell) ? ', and they can’t reach it yet' : '';
+  return andList(parts) + safe;
 }
 
 /** Why a discard is the move: nothing is worth playing, and why not. */

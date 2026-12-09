@@ -18,11 +18,14 @@ export interface View {
   counts: Record<Seat, { held: number; deck: number; discards: number }>;
   opening: { round: number; cols: number[]; down: Record<Seat, number | null>; mine: Card | null } | null;
   turn: Seat | null;
-  last: Move | null;
+  last: (Move & { n?: number }) | null; // n: its number in the game (missing in games saved before it was kept)
   log: (Move & { n: number })[]; // the game's latest moves, oldest first
   // every move of the game so far, for stepping back through it (null between games). Once the game is over,
   // each move a player chose carries its rating
   history: (Move & { n: number } & Rating)[] | null;
+  // after a game, how each color's moves rated, counted by the host: accuracy (null with no rated moves), how many
+  // moves earned each grade (in GRADES order), and moves someone else made in that seat, not counted (bot: all the bot's)
+  tally: Record<Seat, { acc: number | null; grades: number[]; others: number; bot: boolean } | null> | null;
   gameId: string; // a new one each deal
   practice: boolean; // a game against a practice bot, which doesn't count on the scoreboard
   match: MatchView | null;
@@ -59,7 +62,7 @@ export type Move =
   | { seat: Seat; kind: 'play'; card: Card; cell: number; took: Card | null; bot?: boolean } // bot: the practice bot made it
   | { seat: Seat; kind: 'discard'; card: Card | null; late?: boolean; bot?: boolean }; // late: the turn clock ran out
 export type Grade = 'best' | 'excellent' | 'good' | 'inaccuracy' | 'mistake' | 'blunder';
-// How a move rated, after the game: its grade, how far it fell short of the best move (3 is about a space),
-// and, for the player who made it only, the best move then (cell null: a discard) and why
-export interface Rating { grade?: Grade; loss?: number; better?: { card: Card; cell: number | null; why: string } }
+// How a move rated, after the game: its grade (not for the other player's discards, which stay face down), and,
+// for the player who made it only, the best move then (cell null: a discard) and why
+export interface Rating { grade?: Grade; better?: { card: Card; cell: number | null; why: string } }
 export interface PageState { view: View | null; status: string; viewAt: number; turnAt: number | null; local: Record<string, any> }

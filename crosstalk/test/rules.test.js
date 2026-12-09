@@ -314,6 +314,20 @@ describe('players coming and going', () => {
     assert.equal(S.teams.B.enc, mate);
   });
 
+  test('the teammates of an encryptor who dropped out are told how long until they can take over', () => {
+    const S = started();
+    const enc = S.teams.B.enc, mate = guesser(S, 'B'), t = 1_000_000;
+    assert.equal(viewFor(S, mate, t).teams.B.takeoverIn, null, 'while the encryptor is there');
+    S.players[enc].online = false;
+    S.players[enc].offlineAt = t - 6000;
+    assert.equal(viewFor(S, mate, t).teams.B.takeoverIn, TAKEOVER_AFTER - 6000);
+    assert.equal(viewFor(S, mate, t + TAKEOVER_AFTER).teams.B.takeoverIn, 0);
+    assert.equal(viewFor(S, 'h', t).teams.B.takeoverIn, null, 'the other team isn’t told');
+    assert.equal(viewFor(S, enc, t).teams.B.takeoverIn, null);
+    ok(S, enc, { type: 'clues', clues: ['zqa', 'zqb', 'zqc'] });
+    assert.equal(viewFor(S, mate, t).teams.B.takeoverIn, null, 'nothing to take over once the clues are in');
+  });
+
   test('only players move the game on after a reveal', () => {
     const S = started();
     addPlayer(S, 'w', 'Watcher');
@@ -588,14 +602,58 @@ describe('game night scoreboard', () => {
     playRound(S, { intercept: { A: true, B: false } });
   }
 
-  test('records each encryptor’s rounds', () => {
+  test('records each encryptor’s rounds, once the game counts', () => {
     const S = started();
     const encA = S.teams.A.enc, encB = S.teams.B.enc;
     playRound(S, { decode: { A: true, B: false } });
-    assert.deepEqual(
-      [S.stats.players[encA].clued, S.stats.players[encA].decoded, S.stats.players[encB].decoded],
-      [1, 1, 0],
-    );
+    assert.equal(S.stats.players[encA]?.clued ?? 0, 0, 'not while the game might still be ended part way through');
+    moveOn(S);
+    playRound(S, { intercept: { A: true, B: false } });
+    moveOn(S);
+    playRound(S, { intercept: { A: true, B: false } });
+    assert.equal(S.winner, 'A');
+    const st = (id) => S.stats.players[id];
+    assert.deepEqual([st(encA).clued, st(encA).decoded, st(encB).clued, st(encB).decoded], [2, 2, 2, 1]);
+    const intercepted = ['p2', 'p4'].reduce((n, id) => n + st(id).intercepted, 0);
+    assert.equal(intercepted, 2, 'Coral intercepted Cobalt’s encryptors twice');
+    moveOn(S);
+    ok(S, 'h', { type: 'again' });
+    assert.equal(st(encA).clued, 2, 'counted once');
+  });
+
+  test('an encryptor the host removes keeps their name on the scoreboard and on their clues', () => {
+    const S = started();
+    for (const k of ['A', 'B']) ok(S, S.teams[k].enc, { type: 'clues', clues: ['zqa', 'zqb', 'zqc'] });
+    const enc = S.teams.B.enc, name = S.players[enc].name;
+    S.players[enc].online = false;
+    S.players[enc].offlineAt = 0;
+    ok(S, 'h', { type: 'kick', id: enc });
+    assert.deepEqual(viewFor(S, 'h').gone, [{ id: enc, name }]);
+    // Cobalt, now one player, guesses without them; Coral intercepts from round 2 and wins
+    const left = members(S, 'B')[0];
+    const guessAll = () => {
+      for (const k of ['A', 'B']) {
+        const T = S.teams[k], who = k === 'A' ? guesser(S, 'A') : left;
+        T.code.forEach((v, i) => ok(S, who, { type: 'pick', k: 'decode', i, v }));
+        if (S.round >= 2) (k === 'A' ? S.teams.B.code : wrong(S.teams.A.code)).forEach((v, i) => ok(S, who, { type: 'pick', k: 'intercept', i, v }));
+        ok(S, who, { type: 'lock' });
+      }
+      ok(S, 'h', { type: 'next' });
+      if (S.phase === 'reveal') ok(S, left, { type: 'next' });
+    };
+    guessAll();
+    while (S.phase === 'clue') {
+      for (const k of ['A', 'B']) ok(S, S.teams[k].enc, { type: 'clues', clues: ['zqa', 'zqb', 'zqc'] });
+      guessAll();
+    }
+    assert.equal(S.phase, 'over');
+    assert.equal(S.winner, 'A');
+    assert.equal(S.stats.players[enc].name, name);
+    assert.equal(S.stats.players[enc].clued, 1);
+    assert.deepEqual(viewFor(S, left).gone, [{ id: enc, name }], 'still named after the game');
+    ok(S, 'h', { type: 'reset' });
+    assert.deepEqual(viewFor(S, 'h').gone, [], 'the next game starts without them');
+    assert.equal(S.stats.players[enc].name, name);
   });
 
   test('records a win once per game and survives a new game', () => {
@@ -915,14 +973,65 @@ describe('the host’s clock controls', () => {
     assert.equal(S.deadline, 70000 + 20000 + 2 * ADD_TIME * 1000);
   });
 
-  test('a paused clock ends with its step, and doesn’t come back in the next one', () => {
+  test('a paused clock stays paused into the next step, with that step’s full time, until the host resumes', () => {
     const S = timed();
     at(S, S.teams.A.enc, clues, 1000);
     at(S, 'h', { type: 'clock', pause: true }, 2000);
     at(S, S.teams.B.enc, clues, 3000);
     assert.equal(S.phase, 'guess');
-    assert.equal(viewFor(S, 'h', 3000).pausedLeft, null);
     assert.equal(S.deadline, null);
+    assert.equal(viewFor(S, 'p2', 3000).pausedLeft, null, 'the guessing clock waits for one team to lock in');
+    assert.equal(viewFor(S, 'p2', 3000).held, true, 'but everyone sees the host paused it');
+    const g = guesser(S, 'A');
+    S.teams.A.code.forEach((v, i) => at(S, g, { type: 'pick', k: 'decode', i, v }, 4000));
+    at(S, g, { type: 'lock' }, 5000);
+    assert.equal(S.deadline, null, 'still paused');
+    assert.equal(viewFor(S, 'p2', 5000).pausedLeft, 30000, 'with the full time');
+    assert.equal(expire(S, 99000), false);
+    at(S, 'h', { type: 'clock', pause: false }, 9000);
+    assert.equal(S.deadline, 39000);
+    assert.equal(viewFor(S, 'p2', 9000).held, false);
+    assert.equal(viewFor(S, 'p2', 9000).pausedLeft, null);
+  });
+
+  test('timed from the start of each step, the next step starts paused with its full time', () => {
+    const S = timed({ clockFrom: 'start' });
+    at(S, 'h', { type: 'clock', pause: true }, 10000);
+    assert.equal(S.paused, 20000);
+    for (const k of ['A', 'B']) at(S, S.teams[k].enc, clues, 11000);
+    assert.equal(S.phase, 'guess');
+    assert.equal(S.deadline, null);
+    assert.equal(viewFor(S, 'p2', 11000).pausedLeft, 30000);
+    at(S, 'h', { type: 'clock', add: true }, 11500);
+    at(S, 'h', { type: 'clock', pause: false }, 12000);
+    assert.equal(S.deadline, 12000 + 30000 + ADD_TIME * 1000);
+  });
+
+  test('a pause with no clock running yet just lifts when the host resumes; a new game starts without one', () => {
+    const S = timed();
+    at(S, S.teams.A.enc, clues, 1000);
+    at(S, 'h', { type: 'clock', pause: true }, 2000);
+    at(S, S.teams.B.enc, clues, 3000);
+    no(S, 'p2', { type: 'clock', pause: false }, 3500);
+    at(S, 'h', { type: 'clock', add: true }, 3500); // nothing to add to
+    at(S, 'h', { type: 'clock', pause: false }, 3500);
+    assert.equal(S.deadline, null, 'the clock still waits for a team to lock in');
+    assert.equal(S.held, false);
+    const g = guesser(S, 'A');
+    S.teams.A.code.forEach((v, i) => at(S, g, { type: 'pick', k: 'decode', i, v }, 4000));
+    at(S, g, { type: 'lock' }, 5000);
+    assert.equal(S.deadline, 35000);
+    at(S, 'h', { type: 'clock', pause: true }, 6000);
+    at(S, 'h', { type: 'reset' }, 7000);
+    assert.equal(S.held, false);
+    const old = timed();
+    at(old, old.teams.A.enc, clues, 1000);
+    at(old, 'h', { type: 'clock', pause: true }, 2000);
+    delete old.held; // saved before a pause lasted from step to step
+    normalizeState(old);
+    assert.equal(old.held, true);
+    at(old, 'h', { type: 'clock', pause: false }, 3000);
+    assert.equal(old.deadline, 32000);
   });
 
   test('a new encryptor gets the full time, even while the clock is paused', () => {
@@ -1001,12 +1110,74 @@ describe('between games', () => {
     assert.deepEqual(members(S, 'B'), ['p2', 'p4'], 'nothing changed');
   });
 
+  test('after a game, someone watching picks a team for the next one without asking, and joins it when that starts', () => {
+    const S = lobby();
+    addPlayer(S, 'w', 'Wren');
+    addPlayer(S, 'x', 'Xi');
+    ok(S, 'w', { type: 'team', team: null });
+    ok(S, 'x', { type: 'team', team: null });
+    ok(S, 'h', { type: 'start' });
+    ok(S, 'h', { type: 'seer', id: 'x' });
+    toTheEnd(S);
+    ok(S, 'w', { type: 'team', team: 'B' });
+    ok(S, 'x', { type: 'team', team: 'A' }); // seeing everything doesn't matter now: everyone's words are out
+    assert.equal(S.players.w.team, null, 'not on the team that just played');
+    assert.equal(viewFor(S, 'w').myAsk, 'B');
+    assert.deepEqual(viewFor(S, 'h').asks, [{ id: 'w', team: 'B' }, { id: 'x', team: 'A' }]);
+    ok(S, 'h', { type: 'letin', id: 'w', ok: true });
+    assert.equal(S.players.w.team, null, 'the host doesn’t need to let them in');
+    refused(S, 'p2', { type: 'team', team: 'A' }); // players stay put until the next game
+    ok(S, 'x', { type: 'team', team: null }); // changed their mind
+    ok(S, 'h', { type: 'again' });
+    assert.deepEqual(members(S, 'B'), ['p2', 'p4', 'w']);
+    assert.equal(S.players.x.team, null);
+    assert.deepEqual(S.asks, {});
+  });
+
+  test('a team picked after a game also counts towards starting the next, and holds in the waiting room', () => {
+    const S = started();
+    addPlayer(S, 'w', 'Wren');
+    toTheEnd(S);
+    S.players.p4.online = false;
+    refused(S, 'h', { type: 'again' }); // Cobalt has one player online
+    ok(S, 'w', { type: 'team', team: 'B' });
+    ok(S, 'h', { type: 'again' });
+    assert.equal(S.players.w.team, 'B');
+    const T = started();
+    addPlayer(T, 'w', 'Wren');
+    toTheEnd(T);
+    ok(T, 'w', { type: 'team', team: 'A' });
+    ok(T, 'h', { type: 'reset' });
+    assert.equal(T.players.w.team, 'A');
+  });
+
   test('the host can end a game part way through, and it doesn’t count', () => {
     const S = started();
+    const enc = S.teams.A.enc;
     playRound(S, { intercept: { A: true, B: false } });
     ok(S, 'h', { type: 'reset' });
     assert.equal(S.phase, 'lobby');
     assert.equal(S.stats.games, 0);
+    const row = S.stats.players[enc];
+    assert.ok(!row || (row.clued === 0 && row.decoded === 0), 'nor do its rounds as encryptor');
+    ok(S, 'h', { type: 'start' });
+    assert.deepEqual(S.clueTally, {}, 'the next game starts its own count');
+  });
+
+  test('an older save part way through a game keeps the rounds it already counted, and counts the rest once', () => {
+    const S = started();
+    const enc = S.teams.A.enc;
+    playRound(S);
+    delete S.clueTally; // saved before rounds waited for the end of the game:
+    S.stats.players[enc] = { name: 'Host', played: 0, won: 0, clued: 1, decoded: 1, intercepted: 0 }; // round 1 was counted then
+    normalizeState(S);
+    moveOn(S);
+    playRound(S, { intercept: { A: true, B: false } });
+    moveOn(S);
+    playRound(S, { intercept: { A: true, B: false } });
+    assert.equal(S.phase, 'reveal');
+    assert.equal(S.winner, 'A');
+    assert.equal(S.stats.players[enc].clued, 2, 'round 1 before the save, and round 3 after it');
   });
 
   test('games saved before these settings load with the pause on and the clock as it was', () => {
@@ -1063,6 +1234,37 @@ describe('a fairer tiebreak', () => {
     assert.equal(S.phase, 'over');
     assert.equal(S.winner, 'A');
     refused(S, 'h', { type: 'tbunlock' });
+  });
+
+  test('once a team is in and the other has all gone a while, the host can settle it without them', () => {
+    const S = atTiebreak();
+    const t = 1_000_000;
+    const at = (id, a, now = t) => act(S, id, a, { now });
+    assert.equal(typeof at('h', { type: 'tbsettle' }), 'string', 'nobody is in yet');
+    assert.equal(at('p3', { type: 'tb', words: [S.teams.B.words[0], '', '', ''] }), null);
+    assert.match(at('h', { type: 'tbsettle' }), /still online/);
+    assert.equal(viewFor(S, 'h', t).teams.B.awayIn, null);
+    for (const id of ['p2', 'p4']) Object.assign(S.players[id], { online: false, offlineAt: t - 5000 });
+    assert.equal(viewFor(S, 'h', t).teams.B.awayIn, TAKEOVER_AFTER - 5000, 'how long until the host can');
+    assert.equal(viewFor(S, 'h', t).teams.A.awayIn, null);
+    assert.match(at('h', { type: 'tbsettle' }), /seconds/);
+    assert.equal(typeof at('p3', { type: 'tbsettle' }, t + TAKEOVER_AFTER), 'string', 'only the host');
+    assert.equal(viewFor(S, 'h', t + TAKEOVER_AFTER).teams.B.awayIn, 0);
+    assert.equal(at('h', { type: 'tbsettle' }, t + TAKEOVER_AFTER), null);
+    assert.equal(S.phase, 'over');
+    assert.equal(S.winner, 'A');
+    assert.deepEqual(S.tbResult.B.n, 0, 'Cobalt named none');
+    assert.match(S.reason, /Nobody on Cobalt was online to answer\./);
+    assert.equal(S.stats.games, 1, 'the game counts');
+  });
+
+  test('settling a tiebreak where the team that’s in named nothing either is a draw', () => {
+    const S = atTiebreak();
+    ok(S, 'h', { type: 'tb', words: ['nothing like it', '', '', ''] });
+    for (const id of ['p2', 'p4']) Object.assign(S.players[id], { online: false, offlineAt: 0 }); // left on purpose
+    ok(S, 'h', { type: 'tbsettle' });
+    assert.equal(S.winner, null);
+    assert.equal(S.stats.draws, 1);
   });
 
   test('a guess with one letter missing or two swapped counts, in a word of five letters or more', () => {
@@ -1159,6 +1361,16 @@ describe('seeing everything', () => {
     addPlayer(S, 'x', 'Xi'); // someone else watching sees nothing new
     assert.equal(viewFor(S, 'x').teams.A.words, null);
     assert.equal(viewFor(S, 'x').teams.A.code, null);
+  });
+
+  test('someone who sees everything stays in the room when they leave, so they can’t come back as someone new to ask to join', () => {
+    const S = watched();
+    addPlayer(S, 'x', 'Xi');
+    assert.ok(removable(S, 'x'), 'someone else watching can be dropped');
+    ok(S, 'h', { type: 'seer', id: 'w' });
+    assert.ok(!removable(S, 'w'));
+    Object.assign(S, { phase: 'over' });
+    assert.ok(removable(S, 'w'), 'after the game everyone’s words are out anyway');
   });
 
   test('it lasts until the game ends, and goes with a removed player', () => {
@@ -1412,6 +1624,18 @@ describe('watchers guessing the codes', () => {
     assert.equal(viewFor(S, 'p2').predTally.length, 2, 'the tally lasts the game');
     ok(S, 'h', { type: 'reset' });
     assert.deepEqual(S.predTally, {});
+  });
+
+  test('someone watching who leaves and comes back keeps their tally, by name', () => {
+    const S = watching();
+    guess(S, 'w', 'A', S.teams.A.code);
+    for (const k of ['A', 'B']) {
+      S.teams[k].code.forEach((v, i) => ok(S, guesser(S, k), { type: 'pick', k: 'decode', i, v }));
+      ok(S, guesser(S, k), { type: 'lock' });
+    }
+    delete S.players.w; // someone watching who leaves is dropped from the room
+    addPlayer(S, 'w2', 'wren'); // and comes back as someone new
+    assert.deepEqual(viewFor(S, 'p2').predTally, [{ id: 'w2', name: 'Wren', right: 1, tried: 1 }], 'one line for them, not two');
   });
 
   test('someone let onto a team before the results doesn’t count', () => {

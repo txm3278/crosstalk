@@ -164,6 +164,19 @@ describe('past games', () => {
     return { box, parts, made };
   }
 
+  test('filled in again (Back to the home page), the card of past games has each game once', () => {
+    const doc = installDom();
+    const box = make('section', { id: 'past', hidden: true },
+      make('ul', { class: 'tallies' }), make('ul', { class: 'latest' }), make('button', { 'data-act': 'export' }));
+    doc.body.append(box);
+    showResults(box, [result(1, { at: Date.now() })]);
+    showResults(box, [result(2, { at: Date.now() }), result(1, { at: Date.now() - 1 })]);
+    assert.equal(box.querySelector('.latest').children.length, 2);
+    assert.equal(box.querySelector('.tallies').children.length, 1);
+    assert.match(box.querySelector('.tallies').textContent, /2 played/);
+    delete globalThis.document;
+  });
+
   test('the home page’s card shows the tallies and the latest games as text, or stays hidden', () => {
     const empty = fakePastCard();
     showResults(empty.box, []);
@@ -265,6 +278,25 @@ describe('tonight', () => {
     const empty = nightCard();
     showTonight(empty, [game(1, { at: now - 2 * NIGHT_OVER })], now);
     assert.equal(empty.hidden, true);
+    delete globalThis.document;
+  });
+
+  test('filled in again (Back to the home page), the card shows the night as it is now, and copies it once', async () => {
+    const box = nightCard();
+    const copied = [];
+    const nav = { clipboard: { writeText: async (t) => copied.push(t) } };
+    showTonight(box, [game(1, { at: now - HOUR, winners: ['Ana'] })], now, nav);
+    box.querySelector('[data-act=copy-night]').click();
+    await Promise.resolve();
+    showTonight(box, [game(2, { at: now, winners: ['Bo'] }), game(1, { at: now - HOUR, winners: ['Ana'] })], now, nav);
+    assert.deepEqual(box.querySelector('.lines').children.map((li) => li.textContent), ['Crosstalk: 2 games. Wins: Ana 1, Bo 1']);
+    assert.equal(box.querySelector('[role=status]').textContent, '', 'the last copy’s message goes');
+    box.querySelector('[data-act=copy-night]').click();
+    await Promise.resolve();
+    assert.equal(copied.length, 2, 'once a click');
+    assert.match(copied[1], /2 games/);
+    showTonight(box, [], now, nav);
+    assert.equal(box.hidden, true, 'and with none now, it goes');
     delete globalThis.document;
   });
 });

@@ -56,6 +56,10 @@ export function showHeadsUp({ text, then, until, button, onButton }) {
   countDown();
   clearInterval(bar.timer);
   bar.timer = setInterval(countDown, 250);
+  // reactions floating up rise from above it, not behind it (base.css), however tall its text made it
+  document.body.classList.add('huup');
+  const tall = bar.el.offsetHeight;
+  if (tall) document.body.style.setProperty?.('--hu-h', `${tall}px`);
 }
 
 function countDown() {
@@ -68,6 +72,7 @@ export function hideHeadsUp() {
   clearInterval(bar.timer);
   bar.el.remove();
   bar = null;
+  document.body.classList.remove('huup');
 }
 
 /** Whether the heads-up bar is up (for tests). */
@@ -127,11 +132,9 @@ export function openMarkPicker({ current, onPick, returnTo = '#mymark' }) {
 export function closeMarkPicker() {
   const d = picker?.dlg;
   if (!d || !d.open) return;
-  if (typeof d.close === 'function') d.close(); // says 'close', which puts focus back
-  else {
-    d.removeAttribute('open');
-    refocus();
-  }
+  if (typeof d.close === 'function') d.close(); // says 'close', which puts focus back too (a click outside, say)
+  else d.removeAttribute('open');
+  refocus(); // not left to that alone: a browser may say 'close' late, or after focus has gone elsewhere
 }
 
 /** Whether the symbol picker is open (for tests). */

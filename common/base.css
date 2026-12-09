@@ -101,8 +101,8 @@ select{width:auto}
 /* waiting on someone: four bars pulsing like a signal, at the start of the line. They're sized in em, so
    they stand about as tall as the letters beside them, at any text size, and sit in the line like a word.
    --sigt (see signal() in page.js) keeps the pulse in step across rebuilds, so it doesn't start over
-   whenever anything changes */
-.sig{display:inline-flex;align-items:flex-end;gap:.16em;height:.95em;margin-right:.5em;vertical-align:-.08em}
+   whenever anything changes. In a flex row whose text wraps they keep their size (flex:none) */
+.sig{display:inline-flex;flex:none;align-items:flex-end;gap:.16em;height:.95em;margin-right:.5em;vertical-align:-.08em}
 .sig i{width:.24em;border-radius:.12em;background:var(--t,var(--ink));animation:sig 1.2s ease-in-out infinite;animation-delay:var(--sigt,0s)}
 .sig i:nth-child(1){height:30%}.sig i:nth-child(2){height:55%;animation-delay:calc(var(--sigt,0s) + .15s)}.sig i:nth-child(3){height:80%;animation-delay:calc(var(--sigt,0s) + .3s)}.sig i:nth-child(4){height:100%;animation-delay:calc(var(--sigt,0s) + .45s)}
 @keyframes sig{0%,100%{opacity:.25}50%{opacity:1}}
@@ -148,8 +148,10 @@ select{width:auto}
 /* quick reactions above the message box (reactionsBar in chat.js) */
 .reacts{display:flex;flex-wrap:wrap;gap:6px;padding:8px 10px 0;border-top:1px solid var(--line)}
 .reacts+.chatin{border-top:0}
-.react{min-width:44px;min-height:40px;border-radius:10px;border:1px solid var(--line);background:transparent;font-size:20px;line-height:1;cursor:pointer}
+.react{min-width:44px;min-height:40px;border-radius:10px;border:1px solid var(--line);background:transparent;font-size:20px;line-height:1;cursor:pointer;transition:opacity .2s}
 .react:hover{background:color-mix(in srgb,var(--ink) 8%,transparent)}
+/* sent as many as the host passes on at once: dimmed until the next can go (setup.js adds .reactrest) */
+.reactrest .react{opacity:.4;cursor:wait}
 
 /* tonight's scoreboard */
 .tally{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 10px}
@@ -160,8 +162,11 @@ select{width:auto}
 .tonight .actions{margin-top:10px}
 .prefs{display:flex;justify-content:flex-end}
 
-/* at the top in every game, where a phone's keyboard can't cover it; a tap closes it (toast() in page.js) */
-#toast{cursor:pointer;position:fixed;left:50%;top:max(16px,env(safe-area-inset-top));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:12px 18px;border-radius:12px;font-weight:600;max-width:min(92vw,480px);z-index:20;box-shadow:0 10px 30px rgba(0,0,0,.3)}
+/* at the top in every game, where a phone's keyboard can't cover it; a tap or Escape closes it, as the ×
+   in its corner says (toast() in page.js) */
+#toast{cursor:pointer;position:fixed;left:50%;top:max(16px,env(safe-area-inset-top));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:12px 12px 12px 18px;border-radius:12px;font-weight:600;max-width:min(92vw,480px);z-index:20;box-shadow:0 10px 30px rgba(0,0,0,.3);display:flex;align-items:flex-start;gap:10px}
+#toast .tx{flex:none;margin:-4px 0 -4px auto;padding:0 6px;border:0;border-radius:8px;background:none;color:inherit;font:400 24px/1.2 var(--body);opacity:.7;cursor:pointer}
+#toast:hover .tx{opacity:1;background:color-mix(in srgb,var(--bg) 14%,transparent)}
 @media (prefers-reduced-motion:no-preference){
   #toast:not([hidden]){animation:toastin .22s ease-out}
   #toast.out{animation:toastout .2s ease-in both}
@@ -186,8 +191,12 @@ footer{max-width:1220px;margin:0 auto;padding:0 max(5vw,16px) 32px;font-size:14p
 @keyframes huin{from{opacity:0;transform:translate(-50%,14px)}}
 @keyframes hutime{from{transform:scaleX(1)}to{transform:scaleX(0)}}
 /* reactions floating up over the page, with who sent them; several at once stack in a column, the
-   newest at the bottom. Taps go through to the page. With reduced motion they show still, briefly. */
+   newest at the bottom. Taps go through to the page. With reduced motion they show still, briefly.
+   On a wide screen they rise on the left, clear of the chat in the side column; while the heads-up bar
+   is up (overlays.js adds .huup, and its height) they rise from above it */
 .floats{position:fixed;right:max(16px,env(safe-area-inset-right));bottom:max(110px,calc(env(safe-area-inset-bottom) + 110px));z-index:15;display:flex;flex-direction:column;align-items:flex-end;gap:8px;pointer-events:none}
+.huup .floats{bottom:calc(max(16px,env(safe-area-inset-bottom)) + var(--hu-h,150px) + 14px)}
+@media (min-width:901px){.floats{right:auto;left:max(24px,env(safe-area-inset-left));align-items:flex-start}}
 .float{display:flex;align-items:center;gap:8px;padding:6px 14px 6px 8px;border-radius:99px;background:var(--panel);border:1px solid var(--line);box-shadow:0 10px 26px -8px rgba(20,10,40,.45);max-width:min(70vw,280px)}
 .float .fe{font-size:30px;line-height:1}
 .float .fw{font-weight:700;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

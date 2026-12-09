@@ -15,6 +15,7 @@ export interface BaseState {
   players: Record<string, BasePlayer>;
   secrets?: Record<string, string>; // secret token → public id; added by net.js, never put in a view
   deadline?: number | null; // only for games with a clock (see expire)
+  phase?: string; // 'lobby' and 'over' are between games: the only times the room can move to another game
 }
 
 /** Every action has a type; 'handoff' and 'kick' are the two net.js knows about. */
@@ -48,11 +49,13 @@ export interface Me {
 }
 
 export interface Keys {
+  prefix: string; // the game's own, e.g. 'ct-'
   me: string;
   last: string;
   name: string;
   hostPrefix: string;
   host(room: string): string;
+  hostOpen(room: string): string; // when the host's page last had the room open
 }
 
 export type PlayerMsg =
@@ -81,12 +84,13 @@ export type HostMsg =
   | { t: 'go'; game: string; room: string; name: string }
   | { t: 'react'; e: string; from: string; name: string; mark: string };
 
-/** The heads-up before the host takes everyone to another game (net.js's 'go-soon'). */
+/** The heads-up before the host takes everyone to another game (net.js's 'go-soon'), and who this tab is. */
 export interface GoSoon {
   game: string; // the other game's folder, e.g. 'outrank/'
   room: string;
   host: string; // the host's name
   wait: number; // ms until the room goes
+  name: string; // this player's name
 }
 
 /** A reaction someone in the room sent (net.js's 'react'): one of REACTIONS in chat.js. */

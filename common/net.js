@@ -9,11 +9,14 @@
 //   viewFor(S, id), normalizeState(S), MAX_PLAYERS, STATE_VERSION,
 //   and optionally:
 //     expire(S, now) → changed      for games with a clock in S.deadline
-//     shiftClock(S, ms)             moves the game's timestamps onto another browser's clock
+//     shiftClock(S, ms)             moves the game's timestamps on by ms: onto another browser's
+//                                   clock, or past the time the room was closed
 //     removable(S, id) → boolean    whether an offline player can be dropped to make room
 // A player record with bot: true is played by the game itself (Outrank's practice bot):
 // it has no connection, and stays online.
 // act() must accept { type: 'handoff', id } from the host (see handOff below).
+// A game with phases calls its waiting room 'lobby' and its result 'over': the
+// room moves to another game only from those (see Moving on).
 //
 // Who's who: each browser tab has a secret token (me.cid) that only it and the
 // host know, and the host gives each player a separate public id. Views and
@@ -33,27 +36,36 @@
 // it on their player record only if it's one the site offers, so a game can
 // put it on the page as it is. A player who picks another symbol during the
 // game sends 'mark' with it (setMyMark), checked the same way; the host puts
-// it on their record and sends everyone new views.
+// it on their record and sends everyone new views, for at most MARK_MAX
+// changes from each player in MARK_WINDOW ms. A change past that is still on
+// the record, and goes out with the next views, MARK_WINDOW ms later at most.
 //
 // Reactions: a tapped reaction ('react', e being one of REACTIONS in chat.js)
 // goes to the host, who passes it on to everyone in the room, the sender too,
 // with the sender's public id, name and symbol. It never goes into the game's
 // state, so it reaches everyone whatever the game's chat channels are (both
 // teams and the watchers, in Crosstalk), and nothing of it is saved. The host
-// passes on at most REACT_MAX from each player in REACT_WINDOW ms.
+// passes on at most REACT_MAX from each player in REACT_WINDOW ms, and each
+// page holds back its own past that (react() says how long until the next).
 //
-// Moving on: between games, the host can take everyone to a room in another
-// game (moveRoom). First each player gets a heads-up, 'go-soon', with the other
-// game's folder, the room's code, the host's name and how many ms until the
-// room goes; the page shows it, with a way to stay behind. Someone who arrives
-// during those seconds gets it too, with the time that's left. The host can
-// call it off ('go-off'; a hand-off calls it off too). When the time is up,
-// the host's page says 'go' (moveRoomNow) and every player who didn't choose
-// to stay opens that game, where the host creates (or reopens) the room under
-// that code and everyone else joins it, waiting for the host as they would
-// after a hand-off. A 'go' without a heads-up moves at once. A tab that misses
-// the message (one reloading just then) stays behind, and can join with the
-// code from someone else's screen.
+// Moving on: between games (the game's phase is 'lobby' or 'over'), the host
+// can take everyone to a room in another game (moveRoom). First each player
+// gets a heads-up, 'go-soon', with the other game's folder, the room's code,
+// the host's name and how many ms until the room goes; the page shows it, with
+// a way to stay behind. Someone who arrives during those seconds gets it too,
+// with the time that's left. The host can call it off ('go-off'); a hand-off
+// calls it off too, and so does a game starting (a rematch, say), since the
+// room only moves between games. When the time is up, the host's page says
+// 'go' (moveRoomNow) and every player who didn't choose to stay opens that
+// game, where the host creates (or reopens) the room under that code and
+// everyone else joins it, waiting for the host as they would after a hand-off.
+// A host page held up more than GO_LATE ms past the time (a phone asleep)
+// calls the move off instead: the players' heads-up has gone by then. A 'go'
+// without a heads-up moves at once. A tab that misses the message (one
+// reloading just then) stays behind, and can join with the code from someone
+// else's screen. A tab arriving at a room that still isn't open once
+// MOVE_WINDOW is up (one following the others long after they went, say)
+// gives up: the room isn't open any more.
 //
 // Waking up: a phone puts a hidden page to sleep, and its connections can die
 // without a word. When the page is back in view, or the network comes back,
@@ -82,19 +94,26 @@
 // hand the game to, so it isn't lost. A player whose host stays missing is
 // told the host's page seems closed, and that the game is saved there.
 //
+// Closing and reopening: the host's page notes in localStorage when it last
+// had its room open (keys.hostOpen: at every save, every heartbeat, and as the
+// page goes). Reopening the saved room (a reload, Rejoin, or the room coming
+// back to this game), the host moves the game's clocks on by the time it was
+// closed (shiftClock, as a hand-off does), so a turn's clock stands still
+// while nobody can play.
+//
 // The page hears about changes through the handlers passed to init():
 //   onUpdate({ view?, status? })  new view and/or connection banner text
 //   onError(msg)                  a refused action or a passing problem (toast)
 //   onFail(msg)                   couldn't join at all; back on the landing page
 //   onRoom(code)                  the room code to show in the address bar
 //   onLeft()                      left the room (or was removed)
-//   onGoSoon({ game, room, host, wait })    the host is about to take everyone to another game (see Moving on)
+//   onGoSoon({ game, room, host, wait, name })  the host is about to take everyone to another game (see Moving on)
 //   onGoOff()                     … and has called it off
 //   onGo({ game, room, host, name, mark })  the host is taking everyone to another game now
 //   onReact({ e, from, name, mark })        someone in the room sent a reaction
 /* global Peer */
 /** @import { GameModule, Keys, Me, Handlers, PlayerMsg, HostMsg } from './types.d.ts' */
-import { session, local, load, save, remove, removeAllStartingWith } from './storage.js';
+import { session, local, load, save, remove, removeAllStartingWith, notePlace, forgetPlace } from './storage.js';
 import { BUILD } from './version.js';
 import { cleanMark } from './profile.js';
 import { isReaction } from './chat.js';
@@ -132,13 +151,25 @@ const MOVE_WINDOW = 20000; // how long after hearing the host is moving a player
 const MOVING_TIMEOUT = 4000;
 const ARRIVE_HEAD_START = 1200; // ms a player arriving from a moved room waits, so the host's page can open it first
 const HEADS_UP_MAX = 15000; // the longest heads-up a player believes, whatever the host says
+// A host page whose heads-up ran this long past its time (a phone asleep, say) calls the move off instead
+// of saying go: the players' pages stop showing a heads-up a few seconds after its time (setup.js), and a
+// go after that would take them without warning, and without their choice to stay.
+export const GO_LATE = 3000;
+// The room only moves between games: from the waiting room, or a game's result. Both games call those
+// phases this; a game without phases can move at any time.
+const BETWEEN_GAMES = ['lobby', 'over'];
+const betweenGames = (s) => typeof s?.phase !== 'string' || BETWEEN_GAMES.includes(s.phase);
 // A page coming back into view pings the host and waits this long for the answer. A link that's
 // alive answers in well under a second; a phone's network can take a moment to come back, and a
 // wrong guess only costs a quick reconnect.
 const WAKE_PING_TIMEOUT = 4000;
 const TRY_GRACE = 3000; // a try to reach the host started this recently is left to finish
-const REACT_WINDOW = 4000; // the host passes on at most REACT_MAX reactions from each player in this many ms
-const REACT_MAX = 4;
+export const REACT_WINDOW = 4000; // the host passes on at most REACT_MAX reactions from each player in this many ms
+export const REACT_MAX = 4;
+// The host sends new views for at most MARK_MAX symbol changes from each player in MARK_WINDOW ms; a change
+// past that still counts, and goes out with the next views (at the latest when MARK_WINDOW is up).
+const MARK_WINDOW = 10000;
+const MARK_MAX = 4;
 const HOST_GONE_AFTER = 20000; // a host missing this long has probably closed their page
 const LEAVE_WAIT = 15000; // a host leaving with nobody connected waits this long for someone to hand the game to
 const BACK_SOON = 60000; // a player who dropped this recently is likely to reconnect
@@ -190,6 +221,11 @@ let wakeTimer = null; // player: waiting for the answer to the ping sent on comi
 let reopenHost = null; // host: opens a fresh peer for the room, when PeerJS gave up on the last one
 let moveSoon = null; // host: { game, room, name, until } while the room is about to move to another game
 const reactTimes = new Map(); // host: player id → when the host last passed on their reactions
+const markTimes = new Map(); // host: player id → when the host last sent views for their symbol changes
+let markTimer = null; // host: sends the views held back by the limit on symbol changes
+const myReacts = []; // when this page last sent reactions, so it holds back the ones the host would drop
+let arriving = false; // player: joining a room that moved here, and not in it yet (no view from it so far)
+const ROOM_GONE = 'That room isn’t open any more.';
 
 const rnd = (n) => Math.floor(Math.random() * n);
 const clean = (s, max) => (typeof s === 'string' ? s : '').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -231,6 +267,8 @@ export function init({ game, idPrefix, keys, ...handlers }) {
   Object.assign(ui, handlers);
   const t = setInterval(heartbeat, HEARTBEAT_EVERY);
   t?.unref?.(); // lets the Node tests exit
+  // a host's page going (closed or reloaded): the time it went is when the game's clocks stop (see host)
+  globalThis.addEventListener?.('pagehide', () => me?.host && S && claimed && !handoff && noteOpen());
 }
 
 export const hasPeerLibrary = () => typeof Peer !== 'undefined';
@@ -249,10 +287,14 @@ function rememberMe() {
   noteRoom();
   save(local, KEYS.name, me.name);
 }
-/** Notes the room this browser is in, and when, so Rejoin buttons can offer it (see recentRoom in storage.js). */
+/**
+ * Notes the room this browser is in, and when, so Rejoin buttons can offer it (see recentRoom in storage.js),
+ * and who this tab is in it, so the tab can come back to it as the same player (notePlace in storage.js).
+ */
 function noteRoom() {
   lastSavedAt = Date.now();
   save(local, KEYS.last, { ...me, at: lastSavedAt });
+  notePlace(KEYS, me, lastSavedAt);
 }
 function reconnectPeer() {
   try {
@@ -277,7 +319,11 @@ function teardown() {
   moveSoon = null;
   reopenHost = null;
   tryingAt = 0;
+  arriving = false;
   reactTimes.clear();
+  markTimes.clear();
+  clearTimeout(markTimer);
+  markTimer = null;
   try {
     if (peer) peer.destroy();
   } catch {
@@ -308,7 +354,13 @@ export function host(player, room, resume, given = null) {
   S = given ? G.normalizeState(given) : null;
   if (resume && !S) {
     const saved = load(local, KEYS.host(room));
-    if (saved && saved.v === G.STATE_VERSION && saved.room === room) S = G.normalizeState(saved);
+    if (saved && saved.v === G.STATE_VERSION && saved.room === room) {
+      S = G.normalizeState(saved);
+      // Nobody could play while the room was closed, so its clocks stood still: a turn's time left is as it was.
+      const openAt = Number(load(local, KEYS.hostOpen(room)));
+      const closedFor = openAt > 0 ? Date.now() - openAt : 0;
+      if (closedFor > 0) shiftTimes(S, closedFor);
+    }
   }
   if (S && !S.secrets) {
     // saved before players had secret tokens: their old ids stand in for both
@@ -398,15 +450,37 @@ export function host(player, room, resume, given = null) {
   open();
 }
 
+/** Host: notes that this page has the room open now (see host: a closed room's clocks stand still). */
+function noteOpen() {
+  save(local, KEYS.hostOpen(S.room), Date.now());
+}
+
+/**
+ * Moves a game's timestamps on by `ms`: onto this browser's clock, for a game handed over from another,
+ * or past the time a room was closed, for one reopened.
+ */
+function shiftTimes(s, ms) {
+  for (const id of Object.keys(s.players)) if (s.players[id].offlineAt) s.players[id].offlineAt += ms;
+  G.shiftClock?.(s, ms);
+}
+
 /** Saves the game and sends everyone their view. Call after every change. */
 function commit() {
   if (!S || handoff?.going) return; // the game is the new host's now: their copy is the one that counts
   // Until this browser holds the room code, another tab may be running this
   // game, so don't overwrite its save.
-  if (claimed) save(local, KEYS.host(S.room), S);
+  if (claimed) {
+    save(local, KEYS.host(S.room), S);
+    noteOpen();
+  }
   for (const [id, c] of conns) if (c.open) tell(c, { t: 'state', v: G.viewFor(S, id), b: BUILD });
   ui.onUpdate({ view: G.viewFor(S, myId()) });
   scheduleExpiry();
+  if (moveSoon && !betweenGames(S)) {
+    // a game started during the heads-up (Start, or a rematch): everyone stays to play it
+    callOffMove();
+    ui.onGoOff();
+  }
 }
 
 /** When the round timer is running, enforce it when it runs out. */
@@ -462,7 +536,16 @@ function onHostMessage(c, m) {
   }
   if (m.t === 'mark') {
     // while a hand-off is under way the new host already has the game: the player's next hello carries it there
-    if (!handoff && changeMark(id, m.mark)) commit();
+    if (handoff || !changeMark(id, m.mark)) return;
+    if (allowed(markTimes, id, Date.now(), MARK_MAX, MARK_WINDOW)) commit();
+    else if (!markTimer) {
+      // too many at once: the change is on their record, and goes out a little later, with any others
+      const g = gen;
+      markTimer = setTimeout(() => {
+        markTimer = null;
+        if (g === gen && S && !handoff) commit();
+      }, MARK_WINDOW);
+    }
     return;
   }
   if (m.t === 'react') return passOnReaction(id, m.e);
@@ -544,14 +627,15 @@ function changeMark(id, mark) {
   return (S.players[id].mark || '') !== before;
 }
 
-/** Whether another reaction from this player may go out now (at most REACT_MAX in REACT_WINDOW ms). */
-function reactionAllowed(id, now) {
-  const recent = (reactTimes.get(id) || []).filter((t) => now - t < REACT_WINDOW);
-  const ok = recent.length < REACT_MAX;
+/** Whether one more from this player may go out now: at most `max` in `windowMs` ms. `times` keeps count, by player id. */
+function allowed(times, id, now, max, windowMs) {
+  const recent = (times.get(id) || []).filter((t) => now - t < windowMs);
+  const ok = recent.length < max;
   if (ok) recent.push(now);
-  reactTimes.set(id, recent);
+  times.set(id, recent);
   return ok;
 }
+const reactionAllowed = (id, now) => allowed(reactTimes, id, now, REACT_MAX, REACT_WINDOW);
 
 /** Host: sends a player's reaction to everyone in the room, this page included. Nothing of it is kept. */
 function passOnReaction(id, e) {
@@ -731,7 +815,7 @@ export const hostingForOthers = () =>
  * this tab isn't hosting just now (or a move is already under way).
  */
 export function moveRoom(game, room, wait = 0) {
-  if (!me || !me.host || !S || handoff || moveSoon) return null;
+  if (!me || !me.host || !S || handoff || moveSoon || !betweenGames(S)) return null;
   const name = S.players[myId()]?.name || me.name;
   if (wait > 0) {
     moveSoon = { game, room, name, until: Date.now() + wait };
@@ -740,9 +824,16 @@ export function moveRoom(game, room, wait = 0) {
   return { name, mark: cleanMark(me.mark) };
 }
 
-/** Host: the heads-up is over, so everyone goes now. False if the move was called off meanwhile (a hand-off, say). */
+/**
+ * Host: the heads-up is over, so everyone goes now. False if the move was called off meanwhile (a hand-off,
+ * say), or if this comes more than GO_LATE ms after the heads-up's time, which calls it off.
+ */
 export function moveRoomNow() {
   if (!moveSoon || !me || !me.host || !S || handoff) return false;
+  if (Date.now() - moveSoon.until > GO_LATE) {
+    callOffMove();
+    return false;
+  }
   const { game, room, name } = moveSoon;
   moveSoon = null;
   for (const c of conns.values()) if (c.open) tell(c, { t: 'go', game, room, name });
@@ -770,11 +861,20 @@ export function setMyMark(mark) {
   } else if (hostConn && hostConn.open) tell(hostConn, { t: 'mark', mark: me.mark });
 }
 
-/** Sends a quick reaction (one of REACTIONS in chat.js) to everyone in the room, through the host. */
+/**
+ * Sends a quick reaction (one of REACTIONS in chat.js) to everyone in the room, through the host. The host
+ * passes on only REACT_MAX in REACT_WINDOW ms from each player, so past that this page sends nothing, and
+ * says how many ms until another can go (0 when this one went).
+ */
 export function react(e) {
-  if (!me || !isReaction(e)) return;
+  if (!me || !isReaction(e)) return 0;
+  const now = Date.now();
+  while (myReacts.length && now - myReacts[0] >= REACT_WINDOW) myReacts.shift();
+  if (myReacts.length >= REACT_MAX) return myReacts[0] + REACT_WINDOW - now;
+  myReacts.push(now);
   if (me.host) passOnReaction(myId(), e);
   else if (hostConn && hostConn.open) tell(hostConn, { t: 'react', e });
+  return 0;
 }
 
 // ---------------------------------------------------------------- player
@@ -798,6 +898,7 @@ export function join(player, room, waitForHost = false, hostName = '') {
     // like a hand-off: look for the host often for a while, since they're opening the room right now
     movingAt = Date.now();
     movingTo = hostName;
+    arriving = true;
   }
   me.room = room;
   me.host = false;
@@ -857,7 +958,8 @@ function connectToHost() {
     shut(c);
     // a later try took over (this one found no host, say), or got through: it has its own timeout
     if (mine !== attempt || (hostConn && hostConn.open)) return;
-    if (!joined && ++joinTries > 2) {
+    // an arrival not in by the end of the window is like any other join: it gives up after a few tries
+    if ((!joined || (arriving && !quick)) && ++joinTries > 2) {
       fail(`Couldn’t connect to the host. ${BLOCKED_HINT}`);
     } else {
       // a first try that timed out often means a network that blocks direct connections: say what helps, early
@@ -889,6 +991,7 @@ function connectToHost() {
       }
       hostBehind = false;
       joined = true;
+      arriving = false;
       if (movingAt && c.openedAt < movingAt) return ui.onUpdate({ view: m.v }); // the old host, still letting go: keep looking
       hostMissing = 0;
       movingAt = 0;
@@ -926,7 +1029,7 @@ function connectToHost() {
       if (m.t === 'go') ui.onGo({ game, room, host: clean(m.name, 20), name: me.name, mark: cleanMark(me.mark) });
       else {
         const wait = Number.isFinite(m.wait) ? Math.min(Math.max(m.wait, 0), HEADS_UP_MAX) : 0;
-        ui.onGoSoon({ game, room, host: clean(m.name, 20), wait });
+        ui.onGoSoon({ game, room, host: clean(m.name, 20), wait, name: me.name });
       }
     } else if (m.t === 'go-off') ui.onGoOff();
     else if (m.t === 'react') {
@@ -961,15 +1064,21 @@ function hostAway() {
     status(`Waiting for ${movingTo || 'the new host'}…`);
     return retry(RETRY_FAST);
   }
+  // Arriving from a room that moved, and the room still isn't open: everyone else went on (or home) long ago.
+  // There's no saved game of it to wait for.
+  if (arriving) return fail(ROOM_GONE);
   status(missingText('The host is offline. Retrying…'));
   retry(now - hostMissing > 120000 ? 10000 : 4000);
 }
 
-/** What to tell a player while the host isn't answering: `meanwhile` at first, then that their page seems closed. */
+/**
+ * What to tell a player while the host isn't answering: `meanwhile` at first, then that their page seems
+ * closed (but not to one who was never in the room: there's no game of theirs saved there).
+ */
 function missingText(meanwhile) {
   const now = Date.now();
   hostMissing ||= now;
-  return now - hostMissing >= HOST_GONE_AFTER ? HOST_GONE : meanwhile;
+  return now - hostMissing >= HOST_GONE_AFTER && !arriving ? HOST_GONE : meanwhile;
 }
 
 /** The host offered us the game: keep it and say we're ready, then wait for go. */
@@ -996,10 +1105,7 @@ function takeOver() {
   const { s, shift } = incoming;
   const player = { cid: me.cid, name: me.name, mark: me.mark, room: null, host: true };
   const room = s.room;
-  if (shift) {
-    for (const id of Object.keys(s.players)) if (s.players[id].offlineAt) s.players[id].offlineAt += shift;
-    G.shiftClock?.(s, shift);
-  }
+  if (shift) shiftTimes(s, shift);
   teardown();
   status('Taking over as host…');
   host(player, room, true, s); // claims the room code once the old host has let go
@@ -1107,6 +1213,7 @@ export function leave() {
     }, 300);
   }
   teardown();
+  if (me?.room) forgetPlace(KEYS, me.room); // back in this room later, this tab is someone new
   me = null;
   remove(session, KEYS.me);
   remove(local, KEYS.last);
@@ -1154,6 +1261,7 @@ export function checkConnection() {
 function heartbeat() {
   const now = Date.now();
   if (me && me.room && (S || joined) && now - lastSavedAt > SAVE_EVERY) noteRoom();
+  if (me && me.host && S && claimed && !handoff) noteOpen();
   if (me && me.host && S && !handoff) {
     let changed = false;
     for (const [id, c] of conns) {

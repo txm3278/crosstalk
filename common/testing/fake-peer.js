@@ -19,6 +19,23 @@ const store = () => {
 // @ts-expect-error a two-property stand-in for window
 globalThis.window = { localStorage: store(), sessionStorage: store() };
 
+// Tabs of one browser share its localStorage, but each has a sessionStorage of its own.
+const tabs = new Map(); // tab name → what its sessionStorage held when another tab came to the front
+let frontTab = 'first';
+/**
+ * Brings another tab of the browser to the front: from now on, sessionStorage is that tab's (empty, for
+ * a new one), until the next switch. Whatever runs meanwhile (every copy of net.js) uses that tab's.
+ */
+export function switchTab(name) {
+  const s = window.sessionStorage;
+  const kept = new Map();
+  for (let i = 0; i < s.length; i++) kept.set(s.key(i), s.getItem(s.key(i)));
+  tabs.set(frontTab, kept);
+  s.clear();
+  for (const [k, v] of tabs.get(name) || []) s.setItem(k, v);
+  frontTab = name;
+}
+
 const registry = new Map(); // peer id → Peer
 let anon = 0;
 let drop = null; // drop the next message of this type
@@ -70,6 +87,8 @@ export function resetNetwork() {
   hangs = 0;
   window.localStorage.clear();
   window.sessionStorage.clear();
+  tabs.clear();
+  frontTab = 'first';
 }
 
 class Emitter {

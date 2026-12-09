@@ -6,9 +6,10 @@ import assert from 'node:assert/strict';
 import jsQR from 'jsqr';
 import { qrModules, qrSvg } from '../qr.js';
 import { newMessages } from '../chat.js';
-import { keysFor, recentRoom, roomToOffer, noteMovedOn } from '../storage.js';
+import { keysFor, recentRoom, roomToOffer, noteMovedOn, notePlace, placeIn, placesIn, forgetPlace } from '../storage.js';
 import { roomsToRejoin, showRooms } from '../home.js';
 import { claimStatsRow } from '../scoreboard.js';
+import { installDom, h } from '../testing/fake-dom.js';
 
 /** Reads a QR code the way a phone would: drawn as pixels, then scanned. */
 function scan(rows) {
@@ -118,6 +119,20 @@ describe('recent rooms', () => {
     assert.equal(recentRoom(ct, now), null);
   });
 
+  test('the Rejoin card, filled in again (Back to the home page), lists each room once, or goes', () => {
+    note(ct, { cid: 'c1', name: 'Pat', room: 'ABCDE', host: false, at: Date.now() });
+    const doc = installDom();
+    const box = h('section', { id: 'back', hidden: true }, h('ul'));
+    doc.body.append(box);
+    showRooms(box);
+    showRooms(box);
+    assert.equal(box.querySelector('ul').children.length, 1);
+    window.localStorage.removeItem(ct.last);
+    showRooms(box);
+    assert.equal(box.hidden, true);
+    delete globalThis.document;
+  });
+
   test('the home page lists each game’s recent room, newest first', () => {
     assert.deepEqual(roomsToRejoin(now), []);
     note(ct, { cid: 'c1', name: 'Pat', room: 'ABCDE', host: false, at: now - 2 * HOUR });
@@ -140,6 +155,28 @@ describe('recent rooms', () => {
     window.localStorage.removeItem(ct.last);
     noteMovedOn(ct);
     assert.equal(window.localStorage.getItem(ct.last), null, 'nothing to mark, nothing made up');
+  });
+
+  test('a tab marks only its own room as left behind: the browser’s last room may be another tab’s, still open', () => {
+    note(ct, { cid: 'c1', name: 'Pat', room: 'ABCDE', host: false, at: now - HOUR });
+    noteMovedOn(ct, { room: 'QWERT', cid: 'c1' });
+    noteMovedOn(ct, { room: 'ABCDE', cid: 'c2' });
+    assert.equal(roomToOffer(ct, now)?.room, 'ABCDE');
+    noteMovedOn(ct, { room: 'ABCDE', cid: 'c1' });
+    assert.equal(roomToOffer(ct, now), null);
+  });
+
+  test('each tab remembers who it was in each room, apart from the other tabs, and forgets a room it left', () => {
+    notePlace(ct, { cid: 'c1', name: 'Pat', room: 'ABCDE', host: false }, now);
+    notePlace(or, { cid: 'c2', name: 'Pat', room: 'ABCDE', host: true }, now + 1);
+    notePlace(ct, { cid: 'c3', name: 'Pat', room: 'QWERT', host: true }, now + 2);
+    assert.deepEqual(placeIn(ct, 'ABCDE', now + 3), { cid: 'c1', host: false, name: 'Pat', at: now });
+    assert.deepEqual(placesIn(ct, now + 3).map((p) => p.room), ['QWERT', 'ABCDE'], 'newest first, this game only');
+    assert.equal(placeIn(ct, 'ABCDE', now + 13 * HOUR), null, 'tonight only');
+    forgetPlace(ct, 'ABCDE');
+    assert.equal(placeIn(ct, 'ABCDE', now + 3), null);
+    assert.equal(placeIn(or, 'ABCDE', now + 3)?.cid, 'c2');
+    window.sessionStorage.clear();
   });
 
   test('the Rejoin card links back in, and puts names on the page as text', () => {

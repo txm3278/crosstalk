@@ -3,12 +3,13 @@
 import { test, describe, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  resetNetwork, dropNext, rawClient, failSignIn, setReleaseDelay, hangConnects, Peer, findPeer, goQuiet, loseSignal,
+  resetNetwork, dropNext, rawClient, failSignIn, setReleaseDelay, hangConnects, Peer, findPeer, goQuiet, loseSignal, switchTab,
 } from '../testing/fake-peer.js';
 import { BUILD } from '../version.js';
-import { keysFor } from '../storage.js';
+import { keysFor, noteMovedOn } from '../storage.js';
 import { roomToReopen, tokenFor } from '../games.js';
 import * as outrank from '../../outrank/js/rules.js';
+import { GO_LATE, REACT_MAX } from '../net.js';
 
 const PREFIX = 'test-v1-';
 const ROOM = 'ROOMA';
@@ -23,13 +24,16 @@ let copies = 0;
 /** A browser tab running its own copy of net.js. */
 async function browser(keyPrefix = null) {
   const net = await import(`../net.js?copy=${++copies}`);
-  const b = { net, view: null, status: '', toasts: [], failed: null, left: 0, goes: [], soons: [], offs: 0, reacts: [] };
+  const b = { net, view: null, views: 0, status: '', toasts: [], failed: null, left: 0, goes: [], soons: [], offs: 0, reacts: [] };
   net.init({
     game: outrank,
     idPrefix: PREFIX,
     keys: keysFor(keyPrefix || `b${copies}-`),
     onUpdate(p) {
-      if ('view' in p) b.view = p.view;
+      if ('view' in p) {
+        b.view = p.view;
+        b.views++;
+      }
       if ('status' in p) b.status = p.status;
     },
     onError: (m) => b.toasts.push(m),
@@ -723,6 +727,21 @@ describe('taking the room to another game', () => {
     assert.doesNotMatch(P.status, /Ana/);
   });
 
+  test('arriving at a room that never opens gives up once the window is up, saying the room isn’t open', async () => {
+    const P = await browser();
+    P.net.join({ cid: token(2), name: 'Pat', room: null, host: false }, 'NEWRM', true, 'Ana');
+    tick(15000);
+    assert.equal(P.failed, null, 'waiting for Ana to open it, at first');
+    const said = new Set();
+    for (let ms = 0; ms < 20000 && !P.failed; ms += 10) {
+      tick(10);
+      said.add(P.status);
+    }
+    assert.equal(P.failed, 'That room isn’t open any more.');
+    assert.equal(P.left, 1, 'back on the first page');
+    assert.ok(![...said].some((m) => /seems to be closed/.test(m)), 'never that the game is saved on a host’s page');
+  });
+
   test('a first try that hangs while the host is opening the room is given up on in seconds, not fifteen', async () => {
     const P = await browser();
     P.net.join({ cid: token(2), name: 'Pat', room: null, host: false }, 'NEWRM', true, 'Ana');
@@ -752,7 +771,7 @@ describe('the heads-up before the room moves', () => {
     assert.equal(H.net.moveRoom('crosstalk/', 'OTHER', 6000), null, 'one move at a time');
     tick(10);
     for (const b of [P, W]) {
-      assert.deepEqual(b.soons, [{ game: 'crosstalk/', room: 'NEWRM', host: 'Host', wait: 6000 }]);
+      assert.deepEqual(b.soons, [{ game: 'crosstalk/', room: 'NEWRM', host: 'Host', wait: 6000, name: b === P ? 'Pat' : 'Wes' }]);
       assert.deepEqual(b.goes, [], 'nobody goes yet');
     }
     assert.equal(H.net.moveRoomNow(), true);
@@ -799,6 +818,35 @@ describe('the heads-up before the room moves', () => {
     assert.equal(H.net.moveRoomNow(), false);
   });
 
+  test('a game starting during the heads-up calls the move off, on the host’s page and everyone’s', async () => {
+    const { H, P, W } = await three();
+    H.net.moveRoom('crosstalk/', 'NEWRM', 6000);
+    tick(10);
+    H.net.send({ type: 'start' }); // a rematch would do the same
+    tick(10);
+    assert.notEqual(H.view.phase, 'lobby');
+    assert.deepEqual([H.offs, P.offs, W.offs], [1, 1, 1]);
+    assert.equal(H.net.moveRoomNow(), false);
+    tick(10);
+    assert.deepEqual(P.goes, [], 'nobody is taken out of the game');
+    assert.equal(H.net.moveRoom('crosstalk/', 'NEWRM', 6000), null, 'and the room can’t move until it’s over');
+  });
+
+  test('a host page held up past the time to go calls the move off, rather than taking everyone without warning', async () => {
+    const { H, P } = await three();
+    H.net.moveRoom('crosstalk/', 'NEWRM', 6000);
+    tick(6000 + GO_LATE + 100); // a phone asleep, say: the page's own timer is that late
+    assert.equal(H.net.moveRoomNow(), false);
+    tick(10);
+    assert.equal(P.offs, 1);
+    assert.deepEqual(P.goes, []);
+    assert.ok(H.net.moveRoom('crosstalk/', 'NEWRM', 6000), 'the host can try again');
+    tick(6000 + GO_LATE - 100);
+    assert.equal(H.net.moveRoomNow(), true, 'a moment late is still in time');
+    tick(10);
+    assert.equal(P.goes.length, 1);
+  });
+
   test('a heads-up that isn’t well formed is ignored, and a long wait is cut short', async () => {
     fakeHost(
       { t: 'go-soon', game: '../../evil', room: 'abc', name: 'X', wait: 100 },
@@ -832,6 +880,22 @@ describe('changing your symbol during a game', () => {
     tick(10);
     const rawId = Object.keys(saved('host-').players).find((x) => saved('host-').players[x].name === 'Raw');
     assert.ok(!('mark' in saved('host-').players[rawId]));
+  });
+
+  test('changing symbol over and over sends everyone views only a few times, and the last one still gets there', async () => {
+    const { H, P } = await room();
+    const id = P.view.me;
+    const before = P.views;
+    const picks = ['🦊', '🐙', '🦉', '🐢', '🦄', '🐝', '🌵'];
+    for (const m of picks) P.net.setMyMark(m);
+    tick(10);
+    assert.equal(P.views - before, 4, 'views for the first few only');
+    assert.equal(P.view.players[id].mark, '🐢');
+    tick(10000);
+    assert.equal(P.view.players[id].mark, '🌵', 'the latest goes out a little later');
+    assert.equal(H.view.players[id].mark, '🌵');
+    assert.equal(saved('host-').players[id].mark, '🌵');
+    assert.equal(P.views - before, 5, 'once, for all the ones held back');
   });
 
   test('the host can change theirs too, and a hand-off keeps it', async () => {
@@ -889,6 +953,29 @@ describe('reactions', () => {
     P.net.react('😂');
     tick(10);
     assert.equal(W.reacts.filter((r) => r.e === '😂').length, 5, 'after a few seconds, more get through');
+  });
+
+  test('a page holds back its own reactions past what the host passes on, and says how long until the next', async () => {
+    const { H, P } = await room();
+    const waits = [];
+    for (let i = 0; i < REACT_MAX + 2; i++) {
+      waits.push(P.net.react('👏'));
+      tick(100);
+    }
+    assert.deepEqual(waits, [0, 0, 0, 0, 3600, 3500], 'until the first of them is 4 seconds old');
+    assert.equal(H.reacts.length, REACT_MAX);
+    tick(3400);
+    assert.equal(P.net.react('👏'), 0);
+    tick(10);
+    assert.equal(H.reacts.length, REACT_MAX + 1);
+    // a page that doesn't hold back is still cut off by the host
+    const raw = rawClient(roomPeer);
+    tick(5);
+    hello(raw, token(7), 'Raw');
+    tick(5);
+    for (let i = 0; i < 6; i++) raw.conn.send({ t: 'react', e: '😂' });
+    tick(10);
+    assert.equal(H.reacts.filter((r) => r.e === '😂').length, REACT_MAX);
   });
 
   test('a reaction a host sends is checked before it’s shown', async () => {
@@ -1003,6 +1090,81 @@ describe('coming back to a room', () => {
     assert.equal(P.view.me, patId);
     assert.equal(P.view.mySeat, 'B', 'in the same seat');
     assert.equal(P.view.chat[0].text, 'from earlier tonight');
+  });
+
+  test('two tabs of one browser following the room each go in as themselves, and come back as themselves', async () => {
+    const H = await browser('host-');
+    H.net.host({ cid: token(1), name: 'Host', room: null, host: true }, 'NEWRM', false);
+    tick(10);
+    const keys = keysFor('two-'); // the game's keys in the other browser, which both its tabs share
+    switchTab('ana');
+    const A = await browser('two-');
+    A.net.join({ cid: tokenFor(keys, 'NEWRM', 'Ana') || token(2), name: 'Ana', room: null, host: false }, 'NEWRM', true, 'Host');
+    tick(3000);
+    switchTab('bo');
+    assert.equal(tokenFor(keys, 'NEWRM', 'Bo'), null, 'not Ana’s, though the browser’s last room is hers');
+    const B = await browser('two-');
+    B.net.join({ cid: tokenFor(keys, 'NEWRM', 'Bo') || token(3), name: 'Bo', room: null, host: false }, 'NEWRM', true, 'Host');
+    tick(3000);
+    assert.ok(A.view && B.view && A.view.me !== B.view.me, 'two players');
+    assert.equal(A.failed, null, 'neither stepped the other out');
+    assert.equal(Object.keys(H.view.players).length, 3);
+    // each tab comes back to the room as itself; a tab opened afresh is the browser's last player there, under their name
+    switchTab('ana');
+    assert.equal(tokenFor(keys, 'NEWRM', 'Ana'), token(2));
+    switchTab('bo');
+    assert.equal(tokenFor(keys, 'NEWRM'), token(3));
+    switchTab('new');
+    assert.equal(tokenFor(keys, 'NEWRM', 'Bo'), token(3));
+    assert.equal(tokenFor(keys, 'NEWRM', 'Ana'), null);
+  });
+
+  test('a room another tab of the browser is hosting isn’t reopened from this one', async () => {
+    const keys = keysFor('two-');
+    switchTab('one');
+    const T = await browser('two-');
+    T.net.host({ cid: token(1), name: 'Host', room: null, host: true }, 'NEWRM', false);
+    tick(10);
+    assert.deepEqual(roomToReopen(keys), { room: 'NEWRM', cid: token(1) }, 'this tab’s own room');
+    switchTab('two');
+    assert.equal(roomToReopen(keys), null, 'the browser’s last room there is open in the other tab');
+    // once that tab has gone on from it with everyone, the room can come back from any tab (one opened afresh, say)
+    switchTab('one');
+    noteMovedOn(keys, JSON.parse(window.sessionStorage.getItem(keys.me)));
+    T.net.stepOut();
+    switchTab('two');
+    assert.deepEqual(roomToReopen(keys), { room: 'NEWRM', cid: token(1) });
+  });
+
+  test('a host reopening a saved room moves its clocks on by the time it was closed', async () => {
+    const H = await browser('host-');
+    H.net.host({ cid: token(1), name: 'Host', room: null, host: true }, ROOM, false);
+    tick(10);
+    const keys = keysFor('host-');
+    const openAt = () => JSON.parse(window.localStorage.getItem(keys.hostOpen(ROOM)));
+    const first = openAt();
+    assert.ok(Date.now() - first < 20, 'noted as the game is saved');
+    tick(5000);
+    assert.ok(openAt() > first, 'and every few seconds while it’s open');
+    // the page goes with a turn clock 20 seconds from its end
+    const s = saved('host-');
+    s.deadline = s.turnEnds = Date.now() + 20000;
+    window.localStorage.setItem(keys.host(ROOM), JSON.stringify(s));
+    window.localStorage.setItem(keys.hostOpen(ROOM), JSON.stringify(Date.now()));
+    H.net.stepOut();
+    tick(60000);
+    const back = Date.now();
+    H.net.host({ cid: token(1), name: 'Host', room: null, host: true }, ROOM, true);
+    tick(10);
+    assert.equal(saved('host-').deadline, back + 20000, 'still 20 seconds to go');
+    assert.equal(saved('host-').turnEnds, back + 20000);
+    // a room saved before its page noted the time is reopened as it was
+    H.net.stepOut();
+    window.localStorage.removeItem(keys.hostOpen(ROOM));
+    tick(60000);
+    H.net.host({ cid: token(1), name: 'Host', room: null, host: true }, ROOM, true);
+    tick(10);
+    assert.equal(saved('host-').deadline, back + 20000);
   });
 
   test('a room isn’t reopened once its game is gone from this browser', async () => {
