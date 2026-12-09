@@ -97,6 +97,8 @@ let hostBehind = false; // player: the host runs older code than this page, so w
 let newerAt = 0; // host: when we last said a newer page couldn't join
 let lastSent = { json: '', at: 0 }; // the last action sent, to drop the second click of a double click
 const DOUBLE_CLICK = 600; // ms
+let lastSavedAt = 0; // when this browser last noted that it's in the room (for Rejoin buttons)
+const SAVE_EVERY = 60000;
 
 const rnd = (n) => Math.floor(Math.random() * n);
 const clean = (s, max) => (typeof s === 'string' ? s : '').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -147,8 +149,13 @@ export function newPlayerId() {
 const status = (text) => ui.onUpdate({ status: text });
 function rememberMe() {
   save(session, KEYS.me, me);
-  save(local, KEYS.last, me);
+  noteRoom();
   save(local, KEYS.name, me.name);
+}
+/** Notes the room this browser is in, and when, so Rejoin buttons can offer it (see recentRoom in storage.js). */
+function noteRoom() {
+  lastSavedAt = Date.now();
+  save(local, KEYS.last, { ...me, at: lastSavedAt });
 }
 function reconnectPeer() {
   try {
@@ -773,6 +780,7 @@ export function leave() {
 // a minute, so a player is judged on unanswered pings, not on silence.
 function heartbeat() {
   const now = Date.now();
+  if (me && me.room && (S || joined) && now - lastSavedAt > SAVE_EVERY) noteRoom();
   if (me && me.host && S && !handoff) {
     let changed = false;
     for (const [id, c] of conns) {

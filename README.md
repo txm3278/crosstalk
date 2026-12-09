@@ -55,11 +55,15 @@ Plain HTML, CSS and JavaScript modules. There is no build step: GitHub Pages ser
 
 | Path | What it does |
 | --- | --- |
-| `index.html` | The Game Night home page, listing the games |
+| `index.html` | The Game Night home page, listing the games, with a card to get back into a room this browser was in during the last 12 hours (`common/home.js`) |
 | `common/net.js` | Connections, shared by every game: the host's browser runs the game and sends each player their own view. Also hands the game to another player when the host leaves. Each tab has a secret token that only it and the host know; everyone else only ever sees a separate public id, so nobody can connect as someone else |
 | `common/version.js` | The site's build number. Every tab in a room must run the same code, so a page that's out of date reloads itself, or asks the host to reload. Bump it whenever `common/net.js` or a game's `js/rules.js` changes; the pull-request check insists |
-| `common/dom.js` | Screen helpers: keeps keyboard focus and typing across redraws, tells screen readers what changed, and cleans up views from the host before they're drawn |
-| `common/storage.js` | Saved state in the browser, with a key prefix per game |
+| `common/setup.js` | Starts a game's page and does what every game does the same way: the landing form, rejoining, the invite, leaving, handing the game over, removing a player, and the sound switch |
+| `common/page.js` | Screen pieces every game shares: toasts, the Rejoin button, two-click confirms, and the waiting room's invite box (copy, share, QR code) |
+| `common/dom.js` | Screen helpers: `esc()` for player text, keeps keyboard focus and typing across redraws, tells screen readers what changed and reads out new chat messages, and cleans up views from the host before they're drawn |
+| `common/chat.js` | Finds the chat messages that are new since the last view, for sound cues and screen readers |
+| `common/qr.js`, `common/vendor/qrcodegen.js` | QR codes for invite links, drawn as SVG. The encoding is Project Nayuki's QR Code generator (MIT License), compiled from TypeScript and kept as it came, apart from an export line; its header says which version. ESLint skips `common/vendor/` |
+| `common/storage.js` | Saved state in the browser, with a key prefix per game (`<game>/js/keys.js`) |
 | `common/sound.js` | Sound effects, made with Web Audio (no audio files) |
 | `common/base.css` | The shared look: colors, fonts, buttons, header, chat, player lists |
 | `<game>/index.html` | A game's landing page |
@@ -71,6 +75,7 @@ Plain HTML, CSS and JavaScript modules. There is no build step: GitHub Pages ser
 | `<game>/test/ui.test.js` | Tests that draw the game's screens in Node, with a stand-in for the page (`common/testing/dom-stub.js`) |
 | `<game>/test/random-games.test.js` | Plays seeded random games, nonsense actions included, and checks every view after every step: nobody is sent a secret, every field is one the screen knows how to clean, and every screen draws |
 | `common/test/net.test.js` | Tests for the connections, with a stand-in for PeerJS (`common/testing/fake-peer.js`) |
+| `common/test/shared.test.js` | Tests for the QR codes (each is scanned with the jsQR reader and must read back as its link), new chat messages, and the rooms offered for rejoining |
 | `common/types.d.ts`, `<game>/js/types.d.ts`, `types/` | Types for the type check: what a game's rules must provide, the messages between host and players, each game's views, and the parts of PeerJS the site uses. The browser never loads them |
 | `eslint.config.js`, `tsconfig.json` | Settings for ESLint and the type check |
 | `.github/workflows/check.yml` | Runs the tests, ESLint and the type check on every pull request, and checks the build number was bumped |
@@ -81,8 +86,8 @@ Plain HTML, CSS and JavaScript modules. There is no build step: GitHub Pages ser
 1. Make a folder for it, with an `index.html` that loads `../common/base.css` and the PeerJS script.
 2. Write `js/rules.js` with `newGame`, `addPlayer`, `act`, `viewFor`, `normalizeState`, `MAX_PLAYERS` and `STATE_VERSION`. `act` must handle `{ type: 'handoff', id }` so the host can pass the game on. Optionally add `shiftClock` (moves timestamps after a hand-off), `removable` (which players can be dropped when they leave, or when they're offline and the room is full) and `expire` (for a game clock). `GameModule` in `common/types.d.ts` lists all of it. Outrank's rules are a short example.
    Keep `rules.js` pure: no page, network or storage. ESLint enforces it, because the host and the tests run the same rules.
-3. In `js/main.js`, call `net.init({ game: rules, idPrefix: '<game>-v1-', keys: keysFor('<xx>-'), ... })` with a prefix of its own.
-4. In `js/ui.js`, pass player text through `esc()`, and clean views from the host before drawing them: list every field of the view in a `VIEW_SHAPE` for `coerceView` (see Outrank's `cleanView`).
+3. In `js/main.js`, call `startPage({ game: rules, idPrefix: '<game>-v1-', keys: keysFor('<xx>-'), ... })` from `common/setup.js`, with prefixes of its own, then handle the game's own buttons. Add the game to `GAMES` in `common/home.js` so the home page can offer its rooms.
+4. In `js/ui.js`, pass player text through `esc()`, and clean views from the host before drawing them: list every field of the view in a `VIEW_SHAPE` for `coerceView` (see Outrank's `cleanView`). Put `inviteBox()` from `common/page.js` in the waiting room. Number chat messages (`n`), so new ones are still told apart after a hand-off.
 5. Add tests next to it, including a random-game test like Outrank's, which checks nobody is sent a secret and that `VIEW_SHAPE` covers every field. Add a card for the game on the home page.
 
 ## Running it locally
@@ -95,17 +100,11 @@ python -m http.server 8000
 
 Then open http://localhost:8000 and pick a game. Open more tabs to play as more people.
 
-Run the tests (Node 20 or newer):
-
-```
-node --test
-```
-
-ESLint and the type check need their tools installed once (Node 24 recommended). Nothing they install is served by the site:
+The tests, ESLint and the type check need their tools installed once (Node 24 recommended). Nothing they install is served by the site:
 
 ```
 npm install
 npm run check
 ```
 
-`npm run check` runs the tests, then `npm run lint` (ESLint) and `npm run typecheck` (TypeScript checking the JavaScript and its type comments, with no build step). Pull requests run the same checks on GitHub.
+`npm run check` runs the tests (`npm test`), then `npm run lint` (ESLint) and `npm run typecheck` (TypeScript checking the JavaScript and its type comments, with no build step). Pull requests run the same checks on GitHub.

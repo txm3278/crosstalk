@@ -1,54 +1,42 @@
-// Entry point: connects the network to the screen, handles clicks and forms,
-// runs the countdown and sound cues, and rejoins the game this tab was in
-// after a reload.
+// Entry point for Crosstalk: starts the page (common/setup.js does what every
+// game does), then handles Crosstalk's own buttons and forms, and runs the
+// countdown and sound cues.
 import * as net from '../../common/net.js';
 import * as rules from './rules.js';
-import { state, render, toast, showError, showRejoin, setHash, clockText, clueWarning, cleanView } from './ui.js';
+import { state, render, clockText, clueWarning, cleanView } from './ui.js';
 import { clean, clueProblem, TIMEOUT_CLUE } from './rules.js';
-import { session, local, load, savedName, KEYS } from './storage.js';
-import { play, soundOn, setSound, unlockAudio } from './sound.js';
+import { toast } from '../../common/page.js';
+import { startPage } from '../../common/setup.js';
+import { announceMessage } from '../../common/dom.js';
+import { newMessages } from '../../common/chat.js';
+import { play } from '../../common/sound.js';
+import { KEYS } from './keys.js';
 
 /** @type {(s: string) => any} */
 const $ = (s) => document.querySelector(s);
-const NO_LIBRARY = 'The connection library didn’t load. Check your internet connection and reload.';
 
-net.init({
+const { confirmThen } = startPage({
   game: rules,
-  idPrefix: 'crosstalk-v1-', // PeerJS ids are global, so namespace ours
+  idPrefix: 'crosstalk-v1-',
   keys: KEYS,
-  onUpdate(patch) {
-    const before = state.view;
-    if (patch.view) patch = { ...patch, view: cleanView(patch.view) };
-    Object.assign(state, patch);
-    if ('view' in patch) {
-      const v = patch.view;
-      // Each device counts down on its own clock from "ms left" in the view.
-      state.deadlineAt = v && v.deadlineIn != null ? Date.now() + v.deadlineIn : null;
-      state.viewAt = Date.now();
-      // An encryptor waiting to decode alone: redraw when the wait is over, since the host sends nothing then.
-      const solo = v?.myTeam ? v.teams[v.myTeam]?.soloIn : null;
-      if (solo > 0) setTimeout(() => state.view === v && render(), solo + 50);
-      soundsFor(before, v);
-    }
-    render();
-  },
-  onError: toast,
-  onFail: showError,
-  onRoom: setHash,
-  onLeft() {
-    state.view = null;
-    state.status = '';
-    state.deadlineAt = null;
-    for (const key in state.local) delete state.local[key];
-    setHash('');
-    render();
-    showRejoin();
+  state,
+  render,
+  cleanView,
+  clean,
+  title: 'Crosstalk',
+  invitees: 'your friends',
+  onView(before, v) {
+    // Each device counts down on its own clock from "ms left" in the view.
+    state.deadlineAt = v && v.deadlineIn != null ? Date.now() + v.deadlineIn : null;
+    // An encryptor waiting to decode alone: redraw when the wait is over, since the host sends nothing then.
+    const solo = v?.myTeam ? v.teams[v.myTeam]?.soloIn : null;
+    if (solo > 0) setTimeout(() => state.view === v && render(), solo + 50);
+    soundsFor(before, v);
+    readOutChat(before, v);
   },
 });
 
 // ---------------------------------------------------------------- sound cues
-
-const lastMessage = (list) => (list.length ? list[list.length - 1] : null);
 
 /** Plays a cue for whatever changed between two views. */
 function soundsFor(before, after) {
@@ -63,19 +51,25 @@ function soundsFor(before, after) {
     } else if (after.phase === 'over') play(after.winner && k && after.winner !== k ? 'lose' : 'win');
     return;
   }
-  const channels = (v) => [v.chat, k ? v.teams[k].chat : []];
-  const fresh = channels(after).some((list, i) => {
-    const m = lastMessage(list);
-    const old = lastMessage(channels(before)[i]);
-    return m && m.from !== after.me && (!old || m.ts > old.ts);
-  });
-  if (fresh) play('chat');
+  if (freshChat(before, after).length) play('chat');
   else if (after.phase === 'lobby' && Object.keys(after.players).length > Object.keys(before.players).length) play('join');
 }
 
-// Browsers only start audio after a click or key press.
-document.addEventListener('pointerdown', unlockAudio, { capture: true });
-document.addEventListener('keydown', unlockAudio, { capture: true });
+/** New chat messages from other people, on both channels: [{ m, team }]. */
+function freshChat(before, after) {
+  const k = after.myTeam;
+  const team = k && before.myTeam === k ? newMessages(before.teams[k].chat, after.teams[k].chat) : [];
+  return [...newMessages(before.chat, after.chat).map((m) => ({ m, team: false })), ...team.map((m) => ({ m, team: true }))]
+    .filter(({ m }) => m.from !== after.me);
+}
+
+/** Reads new chat messages from other people out to screen readers. */
+function readOutChat(before, after) {
+  if (!before || !after || before.room !== after.room) return;
+  for (const { m, team } of freshChat(before, after)) {
+    announceMessage(`${after.players[m.from]?.name || 'Someone'}${team ? ' to your team' : ''}: ${m.text}`);
+  }
+}
 
 // ---------------------------------------------------------------- round timer
 
@@ -111,79 +105,6 @@ function sendTypedCluesIfOutOfTime(V) {
   net.send({ type: 'clues', clues });
 }
 
-// ---------------------------------------------------------------- landing
-
-function enteredName() {
-  const name = clean($('#name').value, 20);
-  if (!name) {
-    showError('Type your name first.');
-    $('#name').focus();
-    return null;
-  }
-  showError('');
-  return name;
-}
-
-function createRoom() {
-  const name = enteredName();
-  if (!name) return;
-  if (!net.hasPeerLibrary()) return showError(NO_LIBRARY);
-  net.host({ cid: net.newPlayerId(), name, room: null, host: true }, net.newRoomCode(), false);
-}
-
-function joinRoom() {
-  const name = enteredName();
-  if (!name) return;
-  const code = $('#code').value.toUpperCase().replace(/[^A-Z]/g, '');
-  if (code.length !== 5) {
-    showError('Room codes are five letters.');
-    $('#code').focus();
-    return;
-  }
-  if (!net.hasPeerLibrary()) return showError(NO_LIBRARY);
-  // Same person rejoining the same room on this browser gets their old seat back.
-  const last = load(local, KEYS.last);
-  const sameSeat = last && last.room === code && !last.host && last.cid && last.name === name;
-  net.join({ cid: sameSeat ? last.cid : net.newPlayerId(), name, room: null, host: false }, code);
-}
-
-function rejoin() {
-  const last = load(local, KEYS.last);
-  if (!last || !last.room) return;
-  if (!net.hasPeerLibrary()) return showError(NO_LIBRARY);
-  if (last.host) net.host(last, last.room, true);
-  else net.join(last, last.room);
-}
-
-function copyInvite() {
-  const room = state.view.room;
-  const link = `${location.origin}${location.pathname}#${room}`;
-  try {
-    navigator.clipboard.writeText(link).then(
-      () => toast('Invite link copied. Send it to your friends.'),
-      () => toast(`Room code: ${room}`),
-    );
-  } catch {
-    toast(`Room code: ${room}`);
-  }
-}
-
-/** Two-click confirm: the first click arms the button for 3 seconds, the second runs `then`. */
-function confirmThen(key, then) {
-  const L = state.local;
-  if (L.arm && L.arm.key === key && Date.now() - L.arm.at < 3000) {
-    L.arm = null;
-    then();
-    return;
-  }
-  L.arm = { key, at: Date.now() };
-  render();
-  setTimeout(() => state.view && render(), 3100); // turn "Sure? …" back into the plain label
-}
-
-// The host leaving passes the game to another player, so it keeps going without them.
-const askToLeave = () => confirmThen('leave', () => net.leaveRoom());
-
 // ---------------------------------------------------------------- team notes
 
 // Notes save as you type, a moment after you stop, and right away when you click out.
@@ -213,19 +134,10 @@ document.addEventListener('click', (e) => {
   }
   const a = b.dataset.act;
   if (SIMPLE_ACTIONS.includes(a)) net.send({ type: a });
-  else if (a === 'create') createRoom();
-  else if (a === 'rejoin') rejoin();
   else if (a === 'team') net.send({ type: 'team', team: b.dataset.team });
   else if (a === 'watch') net.send({ type: 'team', team: null });
   else if (a === 'letin') net.send({ type: 'letin', id: b.dataset.id, ok: b.dataset.ok === '1' });
-  else if (a === 'kick') confirmThen('kick:' + b.dataset.id, () => net.send({ type: 'kick', id: b.dataset.id }));
-  else if (a === 'handoff') confirmThen('handoff:' + b.dataset.id, () => net.handOff(b.dataset.id));
-  else if (a === 'copy') copyInvite();
-  else if (a === 'leave') askToLeave();
-  else if (a === 'sound') {
-    setSound(!soundOn());
-    render();
-  } else if (a === 'tab') {
+  else if (a === 'tab') {
     state.local.tab = b.dataset.tab;
     render();
     $('#chatin')?.focus();
@@ -233,10 +145,10 @@ document.addEventListener('click', (e) => {
 });
 
 document.addEventListener('submit', (e) => {
-  e.preventDefault();
   const f = /** @type {HTMLFormElement} */ (e.target);
-  if (f.id === 'enter') joinRoom();
-  else if (f.id === 'clueform') {
+  if (f.id === 'enter') return; // setup.js joins the room
+  e.preventDefault();
+  if (f.id === 'clueform') {
     const clues = [0, 1, 2].map((i) => ($('#clue' + i).value || '').trim());
     if (clues.some((c) => !c)) return toast('Write all three clues.');
     const words = state.view.teams[state.view.myTeam].words;
@@ -263,7 +175,6 @@ document.addEventListener('submit', (e) => {
 
 document.addEventListener('input', (e) => {
   const el = /** @type {HTMLInputElement} */ (e.target);
-  if (el.matches('[data-keep]')) state.local[el.id] = el.value; // survives re-renders
   if (el.dataset.note) sendNote(el, false);
   if (/^clue[0-2]$/.test(el.id) && state.view) {
     const V = state.view;
@@ -274,15 +185,6 @@ document.addEventListener('input', (e) => {
       box.classList.toggle('soft', !!warn && !warn.blocked);
     }
     el.toggleAttribute('aria-invalid', !!warn?.blocked);
-  }
-  if (el.id === 'code') {
-    const caret = el.selectionStart;
-    el.value = el.value.toUpperCase();
-    try {
-      el.setSelectionRange(caret, caret);
-    } catch {
-      // ignore
-    }
   }
 });
 
@@ -297,21 +199,3 @@ document.addEventListener('change', (e) => {
     net.send({ type: 'settings', packs });
   }
 });
-
-// ---------------------------------------------------------------- start up
-
-const nameBefore = savedName();
-if (nameBefore) $('#name').value = nameBefore;
-const hashCode = location.hash.slice(1).toUpperCase().replace(/[^A-Z]/g, '');
-if (hashCode.length === 5) $('#code').value = hashCode;
-if (!net.hasPeerLibrary()) showError(NO_LIBRARY);
-
-const me = load(session, KEYS.me); // this tab was in a game before a reload
-if (me && me.room && me.cid && net.hasPeerLibrary()) {
-  if (me.host) net.host(me, me.room, true);
-  else net.join(me, me.room);
-} else {
-  showRejoin();
-  render();
-  if (hashCode.length === 5 && !nameBefore) $('#name').focus();
-}

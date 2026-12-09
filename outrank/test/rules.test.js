@@ -486,6 +486,18 @@ describe('players and secrets', () => {
     assert.equal(S.chat[0].ts, ts - 200);
   });
 
+  test('chat messages are numbered, and so are ones in games saved before they were', () => {
+    const S = lobby();
+    ok(S, 'h', { type: 'chat', text: 'hi' });
+    ok(S, 'h', { type: 'chat', text: 'hi' });
+    const [a, b] = S.chat;
+    assert.ok(a.n > 0 && b.n > a.n);
+    S.chat.push({ from: 'h', text: 'old', ts: 1 });
+    normalizeState(S);
+    assert.ok(S.chat[2].n > b.n);
+    assert.equal(viewFor(S, 'h').chat[1].n, b.n, 'players see the numbers');
+  });
+
   test('OTHER pairs the seats', () => {
     assert.deepEqual(OTHER, { R: 'B', B: 'R' });
   });

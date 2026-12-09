@@ -159,6 +159,7 @@ export function normalizeState(S) {
   S.stats = S.stats || newStats();
   S.lastPlayed = S.lastPlayed || { R: null, B: null };
   if (S.final === undefined) S.final = null;
+  for (const m of S.chat) if (!m.n) m.n = ++S.seq; // saves from before chat was numbered
   if (S.opening) {
     // saves from before players chose where their tie-break card goes held just the card
     for (const s of SEATS) {
@@ -394,7 +395,7 @@ const ACTIONS = {
   chat(S, a, { id, now }) {
     const text = clean(a.text, 240);
     if (!text) return;
-    S.chat.push({ from: id, text, ts: now });
+    S.chat.push({ from: id, text, ts: now, n: ++S.seq }); // n: new messages are told apart by this, as a hand-off moves ts
     if (S.chat.length > CHAT_MAX) S.chat.splice(0, S.chat.length - CHAT_MAX);
   },
 

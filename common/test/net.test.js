@@ -126,6 +126,21 @@ describe('who’s who', () => {
 });
 
 describe('coming and going', () => {
+  test('this browser notes which room it’s in, and keeps noting it, for Rejoin buttons', async () => {
+    const { P } = await room();
+    const keys = keysFor(`b${copies}-`);
+    const noted = () => JSON.parse(window.localStorage.getItem(keys.last));
+    const first = noted();
+    assert.equal(first.room, ROOM);
+    assert.equal(first.cid, token(2));
+    assert.equal(first.at, Date.now() - 20);
+    tick(65000);
+    assert.ok(noted().at > first.at, 'still there a minute on');
+    P.net.leaveRoom();
+    tick(10);
+    assert.equal(noted(), null, 'leaving forgets it');
+  });
+
   test('a removed player can’t come back in', async () => {
     const { H, P } = await room();
     const id = P.view.me;

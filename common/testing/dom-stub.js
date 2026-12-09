@@ -33,5 +33,7 @@ const stub = {
   body: { append() {} },
 };
 globalThis.document = stub;
+// Invite links are built from the page's address.
+/** @type {any} */ (globalThis).location ??= { origin: 'https://example.test', pathname: '/game/', search: '', hash: '' };
 
 export const page = () => el('#game').innerHTML;

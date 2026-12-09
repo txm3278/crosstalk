@@ -4,7 +4,7 @@
 //
 // sessionStorage (this tab):  '<prefix>me'          who this tab is, so a reload rejoins
 //                              'gn-updated-at'      when this tab last reloaded to update (net.js)
-// localStorage (this browser): '<prefix>last'        the last room, for the Rejoin button
+// localStorage (this browser): '<prefix>last'        the last room and when it was last open, for Rejoin buttons
 //                              '<prefix>host-<CODE>' the host's full game state, so a reload resumes it
 //                              'gn-name'             the last name typed, in any game
 
@@ -27,6 +27,19 @@ export function keysFor(prefix) {
     hostPrefix: prefix + 'host-',
     host: (room) => prefix + 'host-' + room,
   };
+}
+
+const RECENT = 12 * 3600 * 1000; // a room left longer ago than this isn't offered for rejoining
+
+/**
+ * The room this browser was last in, for a Rejoin button, if it was in the
+ * last 12 hours: { cid, name, room, host, at }. net.js keeps `at` up to date
+ * while the game is open.
+ */
+export function recentRoom(keys, now = Date.now()) {
+  const last = load(local, keys.last);
+  if (!last || typeof last !== 'object' || !last.room || !last.cid || typeof last.at !== 'number') return null;
+  return now - last.at < RECENT ? last : null;
 }
 
 export function load(store, key) {

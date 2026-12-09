@@ -50,6 +50,32 @@ export function restoreFocus(f, fallback = '') {
   }
 }
 
+const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+/** Makes text safe to put in HTML. Everything that came from a player goes through this. */
+export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ESCAPES[c]);
+
+const hidden = 'position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap';
+let log = null;
+/**
+ * Reads a new chat message out to screen readers. Messages go into a log
+ * region of their own, one after another, so two identical messages are
+ * both read and a status update can't cut one off.
+ */
+export function announceMessage(text) {
+  if (!text) return;
+  if (!log) {
+    log = document.createElement('div');
+    log.setAttribute('role', 'log');
+    log.setAttribute('aria-live', 'polite');
+    log.style.cssText = hidden;
+    document.body.append(log);
+  }
+  const p = document.createElement('p');
+  p.textContent = text;
+  log.append(p);
+  while (log.childElementCount > 5) log.firstElementChild.remove();
+}
+
 let region = null;
 /** Tells screen readers about a change (a new heading, say) through one live region that stays put. */
 export function announce(text) {
@@ -57,7 +83,7 @@ export function announce(text) {
     region = document.createElement('div');
     region.setAttribute('aria-live', 'polite');
     region.setAttribute('role', 'status');
-    region.style.cssText = 'position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap';
+    region.style.cssText = hidden;
     document.body.append(region);
   }
   if (text && region.textContent !== text) region.textContent = text;

@@ -27,7 +27,7 @@ export interface View {
   final: { R: string | null; B: string | null; names: Record<Seat, string> } | null;
   reason: string;
   underdog: boolean;
-  chat: { from: string; text: string; ts: number }[];
+  chat: { from: string; text: string; ts: number; n: number }[];
   stats: { games: number; draws: number; players: Record<string, { name: string; played: number; won: number; spaces: number }> };
 }
 export interface PageState { view: View | null; status: string; viewAt: number; local: Record<string, any> }
