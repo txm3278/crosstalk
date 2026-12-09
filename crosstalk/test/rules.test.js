@@ -368,6 +368,9 @@ describe('players coming and going', () => {
   test('removing the encryptor hands the role to a teammate', () => {
     const S = started();
     const enc = S.teams.B.enc, seen = S.teams.B.code.join('');
+    refused(S, 'h', { type: 'kick', id: enc }); // they're online: the screen doesn't offer it either
+    S.players[enc].online = false;
+    S.players[enc].offlineAt = Date.now();
     ok(S, 'h', { type: 'kick', id: enc });
     assert.equal(S.players[enc], undefined);
     assert.equal(S.teams.B.enc, members(S, 'B')[0]);
@@ -730,6 +733,17 @@ describe('team notes', () => {
 });
 
 describe('host hand-off', () => {
+  test('chat messages are numbered, and old saves get numbers too', () => {
+    const S = started();
+    ok(S, 'p2', { type: 'chat', text: 'one' });
+    ok(S, 'p2', { type: 'chat', ch: 'team', text: 'two' });
+    assert.ok(S.teams.B.chat[0].n > S.chat[0].n);
+    const old = JSON.parse(JSON.stringify(S));
+    for (const m of [...old.chat, ...old.teams.B.chat]) delete m.n;
+    normalizeState(old);
+    assert.ok(old.chat[0].n > 0 && old.teams.B.chat[0].n > old.chat[0].n);
+  });
+
   test('the host can hand the game to an online player', () => {
     const S = started();
     refused(S, 'p2', { type: 'handoff', id: 'p3' });

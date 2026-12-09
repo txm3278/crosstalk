@@ -1,0 +1,139 @@
+// Plays random games of Outrank, with players dropping out, watchers taking
+// seats and nonsense actions mixed in. After every step it checks each
+// player's view: nobody sees a deck, the other player's hand or the other
+// player's discards, every field is one the screen knows how to clean, and the
+// screen draws without an error. Seeded, so a failure can be replayed.
+// Run with: node --test
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import { page } from '../../common/testing/dom-stub.js';
+import { seeded, pick, stringsIn, kindsIn, shapeProblems } from '../../common/testing/random.js';
+import { act, viewFor, newGame, addPlayer, legalCells, openingCols, rankOf, seated, SEATS } from '../js/rules.js';
+import { state, render, cleanView, VIEW_SHAPE } from '../js/ui.js';
+
+const GAMES = 8;
+const STEPS = 400;
+
+/** Nonsense a doctored page might send. */
+function junk(rng) {
+  const values = [null, 0, -1, 99, 'x', '5h', '__proto__', [], {}, true, 1e9];
+  const types = ['play', 'discard', 'open', 'seat', 'start', 'reset', 'kick', 'swap', 'chat', 'handoff', 'nope'];
+  return { type: pick(rng, types), card: pick(rng, values), cell: pick(rng, values), col: pick(rng, values), seat: pick(rng, values), id: pick(rng, values), text: pick(rng, values), swap: pick(rng, values) };
+}
+
+/**
+ * Plays one random game, calling check(S, now, discarded) after every step.
+ * discarded[seat] lists the cards that seat threw away this game, which the
+ * state itself only counts.
+ */
+function play(rng, check) {
+  let now = 1_000_000;
+  const S = newGame('ABCDE', 'h');
+  const ids = ['h', 'b', 'w'];
+  ids.forEach((id, i) => addPlayer(S, id, 'Pl' + i));
+  let discarded = { R: [], B: [] };
+  let joiners = 0;
+  const run = (id, a) => {
+    const before = S.phase;
+    const err = act(S, id, a, { now });
+    if (S.phase === 'opening' && before !== 'opening') discarded = { R: [], B: [] }; // a new deal
+    return err;
+  };
+  for (let step = 0; step < STEPS; step++) {
+    now += Math.floor(rng() * 6000);
+    const r = rng();
+    const others = Object.keys(S.players).filter((id) => id !== S.host);
+    if (r < 0.04 && others.length) {
+      const p = S.players[pick(rng, others)];
+      if (p.online) {
+        p.online = false;
+        p.offlineAt = rng() < 0.3 ? 0 : now; // 0: left on purpose
+      } else {
+        p.online = true;
+        delete p.offlineAt;
+      }
+    } else if (r < 0.07) {
+      run(pick(rng, Object.keys(S.players)), junk(rng));
+    } else if (r < 0.1) {
+      run(pick(rng, Object.keys(S.players)), { type: 'chat', text: 'msg' + step });
+    } else if (r < 0.12 && joiners < 4) {
+      addPlayer(S, 'j' + ++joiners, 'Jn' + joiners);
+    } else if (r < 0.15) {
+      const watcher = pick(rng, Object.keys(S.players).filter((id) => !S.players[id].seat));
+      if (watcher) run(watcher, { type: 'seat', seat: pick(rng, [...SEATS, null]) });
+    } else if (S.phase === 'lobby' || S.phase === 'over') {
+      if (rng() < 0.2) run(S.host, { type: 'reset' });
+      else run(S.host, { type: 'start', swap: rng() < 0.5 });
+    } else if (S.phase === 'opening') {
+      for (const seat of SEATS) {
+        const id = seated(S, seat);
+        if (!id || S.opening.picks[seat] || !S.hands[seat].length) continue;
+        const cols = openingCols(S.board, seat, S.opening.round);
+        run(id, { type: 'open', card: pick(rng, S.hands[seat]), col: cols.length ? pick(rng, cols) : 0 });
+        break;
+      }
+    } else if (S.phase === 'play') {
+      const seat = S.turn;
+      const id = seated(S, seat);
+      if (id) {
+        const card = pick(rng, S.hands[seat]);
+        const cells = card ? legalCells(S.board, seat, rankOf(card)) : [];
+        if (cells.length && rng() < 0.85) run(id, { type: 'play', card, cell: pick(rng, cells) });
+        else if (card && !run(id, { type: 'discard', card })) discarded[seat].push(card);
+      }
+    }
+    check(S, now, discarded, step);
+  }
+}
+
+/** Cards a player must never be sent: every deck, and the other player's hand, discards and face-down opening card. */
+function secretsFor(S, mine, discarded) {
+  const out = new Set();
+  for (const s of SEATS) {
+    for (const c of S.decks[s]) out.add(c);
+    if (s === mine) continue;
+    for (const c of S.hands[s]) out.add(c);
+    for (const c of discarded[s]) out.add(c);
+    const down = S.opening?.picks[s]?.card;
+    if (down) out.add(down);
+  }
+  return out;
+}
+
+describe('random games', () => {
+  for (let g = 1; g <= GAMES; g++) {
+    test(`game ${g}: nobody is sent a secret card, and every view draws`, () => {
+      const rng = seeded(g);
+      const kinds = new Map();
+      let games = 0;
+      const random = Math.random;
+      Math.random = rng; // the deal too, so the seed replays the same game
+      try {
+        play(rng, (S, now, discarded, step) => {
+        if (S.phase === 'over') games++;
+        for (const id of Object.keys(S.players)) {
+          const v = viewFor(S, id, now);
+          const secret = secretsFor(S, S.players[id].seat, discarded);
+          for (const [key, s] of stringsIn(v)) {
+            if (key === 'text') continue; // chat: a player may type anything, "5h" included
+            assert.ok(!secret.has(s), `seed ${g}, step ${step}: ${id} was sent ${s} (under "${key}") in phase ${S.phase}`);
+          }
+          kindsIn(v, VIEW_SHAPE.maps, kinds);
+          if (step % 3 === 0) {
+            for (const key of Object.keys(state.local)) delete state.local[key];
+            if (v.hand?.length && rng() < 0.5) state.local.selected = pick(rng, v.hand);
+            state.view = cleanView(JSON.parse(JSON.stringify(v)));
+            state.viewAt = now;
+            assert.doesNotThrow(render, `seed ${g}, step ${step}: the screen broke for ${id} in phase ${S.phase}`);
+            assert.ok(page().length > 0);
+          }
+        }
+        });
+      } finally {
+        Math.random = random;
+      }
+      assert.deepEqual(shapeProblems(kinds, VIEW_SHAPE), [], 'view fields VIEW_SHAPE in ui.js doesn’t cover');
+      assert.ok(games > 0, 'at least one game reached the end');
+    });
+  }
+});

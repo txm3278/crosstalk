@@ -123,7 +123,7 @@ export function newGame(room, hostId) {
     maxRounds: 0, // 0 = no limit
     settings: defaultSettings(),
     deadline: null, // when the timer runs out (host clock, ms), or null
-    seq: 0, // counter that orders players within a team
+    seq: 0, // counter that orders players within a team, and numbers chat messages
     players: {}, // id → { name, team: 'A' | 'B' | null (watching), online, seq }
     teams: { A: newTeam(), B: newTeam() },
     chat: [], // the room-wide channel
@@ -146,6 +146,7 @@ export function normalizeState(S) {
   if (S.recorded === undefined) S.recorded = S.phase === 'over';
   for (const k of TEAMS) if (!Array.isArray(S.teams[k].notes)) S.teams[k].notes = ['', '', '', ''];
   if (!S.asks || typeof S.asks !== 'object') S.asks = {};
+  for (const list of [S.chat, S.teams.A.chat, S.teams.B.chat]) for (const m of list) if (!m.n) m.n = ++S.seq; // saves from before chat was numbered
   return S;
 }
 
@@ -555,6 +556,8 @@ const ACTIONS = {
     if (!isHost) return 'Only the host can remove players.';
     const target = String(a.id);
     if (target === S.host || !has(S.players, target)) return 'Can’t remove that player.';
+    const p = S.players[target];
+    if (phase !== 'lobby' && p.team && p.online) return `${p.name} is on a team: you can remove them if they go offline.`;
     delete S.players[target];
     delete S.asks[target];
     if (phase === 'clue') {
@@ -723,7 +726,7 @@ const ACTIONS = {
     const text = clean(a.text, 240);
     if (!text) return;
     const box = a.ch === 'team' && T ? T.chat : S.chat;
-    box.push({ from: id, text, ts: now });
+    box.push({ from: id, text, ts: now, n: ++S.seq }); // n: unread counts go by this, as a hand-off moves ts
     if (box.length > CHAT_MAX) box.splice(0, box.length - CHAT_MAX);
   },
 

@@ -71,6 +71,8 @@ describe('Outrank screens', () => {
 
   test('an empty seat mid-game is explained, not shown as “Someone”', () => {
     const S = playing();
+    S.players.b.online = false;
+    S.players.b.offlineAt = Date.now();
     assert.equal(act(S, 'h', { type: 'kick', id: 'b' }), null);
     S.turn = 'B';
     const host = draw(S, 'h');
@@ -90,6 +92,17 @@ describe('Outrank screens', () => {
     const open = draw(S, 'w');
     assert.match(open, /class="pile"/);
     assert.match(open, /3 cards, top to bottom/);
+  });
+
+  test('after a game, the header names who played each color, even once someone else sits down', () => {
+    const S = playing();
+    Object.assign(S, { phase: 'over', turn: null, winner: 'R', reason: 'Red holds more spaces.', final: { R: 'h', B: 'b', names: { R: 'Host', B: 'Bo' } } });
+    S.players.b.seat = null;
+    S.players.w.seat = 'B'; // Cy sits down for the next game
+    const html = draw(S, 'w');
+    const black = html.slice(html.indexOf('<b>Black</b>'), html.indexOf('</small>', html.indexOf('<b>Black</b>')));
+    assert.match(black, /Bo/);
+    assert.ok(!black.includes('you'), black);
   });
 
   test('a doctored view can’t break the page or put markup on it', () => {

@@ -3,6 +3,7 @@
 // keys with its own prefix (see keysFor). The player's name is shared.
 //
 // sessionStorage (this tab):  '<prefix>me'          who this tab is, so a reload rejoins
+//                              'gn-updated-at'      when this tab last reloaded to update (net.js)
 // localStorage (this browser): '<prefix>last'        the last room, for the Rejoin button
 //                              '<prefix>host-<CODE>' the host's full game state, so a reload resumes it
 //                              'gn-name'             the last name typed, in any game

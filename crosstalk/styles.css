@@ -110,8 +110,6 @@
 
 .verdict{margin-top:14px;padding:12px 14px;border-radius:14px;background:var(--sun);color:#1b1526;font-weight:700}
 
-.tbgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:14px}
-.tbgrid .actions{grid-column:1/-1;margin-top:4px}
 .tbres{background:var(--tsoft);border-radius:16px;padding:14px}.tbres h3{margin:0 0 6px;font-size:18px}.tbres ul{margin:0;padding-left:1.1em}
 
 /* chat */
@@ -123,7 +121,7 @@
 
 @media (max-width:600px){
   .keys{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .tcols,.results,.tbgrid{grid-template-columns:minmax(0,1fr)}
+  .tcols,.results{grid-template-columns:minmax(0,1fr)}
   .encgrid{grid-template-columns:minmax(0,1fr)}
   .bar{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 10px;padding:10px 14px}.brand{font-size:26px;grid-row:1}.meta{gap:8px;grid-row:1;grid-column:2}.meta .round{display:none}
   .scores{grid-row:2;grid-column:1/-1;flex-direction:column;gap:6px}.score{padding:5px 10px}.rm{display:block;grid-row:3;grid-column:1/-1;font-size:14px;font-weight:700;color:var(--mute)}

@@ -1,4 +1,5 @@
 # Runs the tests, ESLint and the type check on every pull request and on main.
+# On a pull request it also checks the build number was bumped when the game code changed.
 name: check
 on:
   pull_request:
@@ -20,3 +21,14 @@ jobs:
       - run: npm test
       - run: npm run lint
       - run: npm run typecheck
+      - name: Build number
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.base_ref }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE"
+          changed=$(git diff --name-only FETCH_HEAD HEAD -- common/net.js crosstalk/js/rules.js outrank/js/rules.js | xargs)
+          if [ -n "$changed" ] && git diff --quiet FETCH_HEAD HEAD -- common/version.js; then
+            echo "::error file=common/version.js::This changes $changed but not the build number. Bump BUILD in common/version.js, so pages still running the old code update before they join a room."
+            exit 1
+          fi

@@ -14,7 +14,7 @@ export interface View {
   watchers: string[];
   board: (Space | null)[];
   hand: Card[] | null;
-  counts: Record<Seat, { hand: number; deck: number; discards: number }>;
+  counts: Record<Seat, { held: number; deck: number; discards: number }>;
   opening: { round: number; cols: number[]; down: Record<Seat, number | null>; mine: Card | null } | null;
   turn: Seat | null;
   last:

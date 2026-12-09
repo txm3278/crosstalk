@@ -1,0 +1,181 @@
+// Plays random games of Crosstalk, with players dropping out, joining mid-game,
+// passing the encryptor role, running out the clock and sending nonsense.
+// After every step it checks each player's view: nobody sees the other team's
+// words, either team's code before the reveal unless they wrote the clues, or
+// the other team's chat, notes, picks or tiebreak answers; every field is one
+// the screen knows how to clean; and the screen draws without an error.
+// Seeded, so a failure can be replayed. Run with: node --test
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import { page } from '../../common/testing/dom-stub.js';
+import { seeded, pick, stringsIn, kindsIn, shapeProblems } from '../../common/testing/random.js';
+import { act, viewFor, newGame, addPlayer, expire, members, TEAMS, ROUND_CHOICES, TIMER_CHOICES } from '../js/rules.js';
+import { state, render, cleanView, VIEW_SHAPE } from '../js/ui.js';
+
+const GAMES = 8;
+const STEPS = 500;
+
+/** Nonsense a doctored page might send. */
+function junk(rng) {
+  const values = [null, 0, -1, 5, 99, 'x', 'A', '__proto__', [], [1, 2, 3], {}, true, 1e9];
+  const types = ['clues', 'pick', 'lock', 'unlock', 'next', 'tb', 'notes', 'team', 'letin', 'kick', 'pass', 'takeover', 'start', 'reset', 'settings', 'rounds', 'shuffle', 'chat', 'handoff', 'nope'];
+  const v = () => pick(rng, values);
+  return { type: pick(rng, types), clues: v(), k: v(), i: v(), v: v(), words: v(), text: v(), team: v(), id: v(), ok: v(), n: v(), timer: v(), ch: v() };
+}
+
+/** Plays random games in one room, calling check(S, now, step) after every step. */
+function play(rng, check) {
+  let now = 1_000_000;
+  const S = newGame('ABCDE', 'h');
+  ['h', 'p2', 'p3', 'p4', 'p5', 'w'].forEach((id, i) => addPlayer(S, id, 'Nm' + i));
+  let made = 0;
+  const say = (tag) => `${tag}${++made}q`; // something a player types: never one of the words
+  const run = (id, a) => act(S, id, a, { now });
+  run('w', { type: 'team', team: null });
+  let joiners = 0;
+  for (let step = 0; step < STEPS; step++) {
+    now += Math.floor(rng() * 5000);
+    expire(S, now);
+    const ids = Object.keys(S.players);
+    const anyone = () => pick(rng, ids);
+    const r = rng();
+    if (r < 0.04) {
+      const p = S.players[pick(rng, ids.filter((id) => id !== S.host))];
+      if (p?.online) {
+        p.online = false;
+        p.offlineAt = rng() < 0.3 ? 0 : now;
+      } else if (p) {
+        p.online = true;
+        delete p.offlineAt;
+      }
+    } else if (r < 0.07) {
+      run(anyone(), junk(rng));
+    } else if (r < 0.12) {
+      run(anyone(), { type: 'chat', ch: rng() < 0.5 ? 'team' : 'room', text: say('ch') });
+    } else if (r < 0.15) {
+      run(anyone(), { type: 'notes', i: Math.floor(rng() * 4), text: say('nt') });
+    } else if (r < 0.17 && joiners < 3) {
+      addPlayer(S, 'j' + ++joiners, 'Jn' + joiners);
+    } else if (r < 0.19) {
+      const watcher = pick(rng, ids.filter((id) => S.players[id].team === null));
+      if (watcher) {
+        run(watcher, { type: 'team', team: pick(rng, TEAMS) });
+        if (rng() < 0.7) run(S.host, { type: 'letin', id: watcher, ok: rng() < 0.6 });
+      }
+    } else if (r < 0.195) {
+      run(S.host, { type: 'kick', id: anyone() });
+    } else if (S.phase === 'lobby') {
+      const r2 = rng();
+      if (r2 < 0.15) run(S.host, { type: 'settings', timer: pick(rng, TIMER_CHOICES) });
+      else if (r2 < 0.25) run(S.host, { type: 'rounds', n: pick(rng, ROUND_CHOICES) });
+      else if (r2 < 0.3) run(S.host, { type: 'shuffle' });
+      else if (r2 < 0.35) run(anyone(), { type: 'team', team: pick(rng, [...TEAMS, null]) });
+      else run(S.host, { type: 'start' });
+    } else if (S.phase === 'clue') {
+      const k = pick(rng, TEAMS.filter((t) => !S.teams[t].clues));
+      const T = S.teams[k];
+      const r2 = rng();
+      if (r2 < 0.75) run(T.enc, { type: 'clues', clues: [say('zq'), say('zq'), say('zq')] });
+      else if (r2 < 0.85) run(T.enc, { type: 'pass' });
+      else run(pick(rng, members(S, k)), { type: 'takeover' });
+    } else if (S.phase === 'guess') {
+      const k = pick(rng, TEAMS);
+      const T = S.teams[k];
+      const guessers = members(S, k).filter((id) => id !== T.enc);
+      const id = rng() < 0.9 && guessers.length ? pick(rng, guessers) : pick(rng, members(S, k));
+      const r2 = rng();
+      // a guess for an empty slot, as a team filling in its answers would
+      const which = T.draft.decode.includes(0) || S.round < 2 ? 'decode' : 'intercept';
+      const free = [1, 2, 3, 4].filter((n) => !T.draft[which].includes(n));
+      if (!id) continue;
+      if (r2 < 0.25) run(id, { type: 'pick', k: rng() < 0.6 ? 'decode' : 'intercept', i: Math.floor(rng() * 3), v: Math.floor(rng() * 5) });
+      else if (r2 < 0.7) run(id, { type: 'pick', k: which, i: Math.max(0, T.draft[which].indexOf(0)), v: pick(rng, free) ?? 1 });
+      else if (r2 < 0.95) run(id, { type: 'lock' });
+      else run(id, { type: 'unlock' });
+    } else if (S.phase === 'reveal') {
+      run(pick(rng, ids.filter((id) => S.players[id].team !== null)), { type: 'next' });
+    } else if (S.phase === 'tiebreak') {
+      const k = pick(rng, TEAMS.filter((t) => !S.teams[t].tb));
+      if (k) run(pick(rng, members(S, k)), { type: 'tb', words: [say('tb'), say('tb'), '', say('tb')] });
+    } else if (S.phase === 'over' && rng() < 0.7) {
+      run(S.host, { type: 'reset' });
+    }
+    check(S, now, step);
+  }
+}
+
+/** Every list of numbers in a value, as [where, JSON] pairs, except under the given keys. */
+function numberLists(x, skip, path = '', out = []) {
+  if (Array.isArray(x)) {
+    if (x.length && x.every((y) => typeof y === 'number')) out.push([path, JSON.stringify(x)]);
+    else x.forEach((y, i) => numberLists(y, skip, `${path}[${i}]`, out));
+  } else if (x && typeof x === 'object') {
+    for (const k of Object.keys(x)) if (!skip.includes(k)) numberLists(x[k], skip, path ? `${path}.${k}` : k, out);
+  }
+  return out;
+}
+
+/** What player `id` must not be sent right now. */
+function secretsFor(S, id) {
+  const my = S.players[id].team;
+  const live = S.phase === 'clue' || S.phase === 'guess';
+  const words = new Set(), typed = new Set(), codes = new Set();
+  const mark = (s) => /^(ch|nt|tb)\d+q$/.test(s) && typed.add(s); // what play() had players type, not the nonsense
+  // codes revealed in earlier rounds, which may match a code by chance
+  const shown = new Set(TEAMS.flatMap((k) => S.teams[k].history.filter((h) => h.r < S.round).flatMap((h) => numberLists(h, []).map(([, c]) => c))));
+  // the encryptor's own code, which the other team may have been dealt too
+  for (const k of TEAMS) if (S.teams[k].enc === id && S.teams[k].code) shown.add(JSON.stringify(S.teams[k].code));
+  for (const k of TEAMS) {
+    const T = S.teams[k];
+    if (live && T.code && T.enc !== id && !shown.has(JSON.stringify(T.code))) codes.add(JSON.stringify(T.code));
+    if (k === my) continue;
+    if (S.phase !== 'over') {
+      for (const w of T.words) words.add(w.toLowerCase());
+      for (const g of T.tb?.guess || []) mark(g);
+    }
+    for (const m of T.chat) mark(m.text);
+    for (const n of T.notes) mark(n);
+  }
+  return { my, words, typed, codes };
+}
+
+describe('random games', () => {
+  for (let g = 1; g <= GAMES; g++) {
+    test(`game ${g}: nobody is sent a secret, and every view draws`, () => {
+      const rng = seeded(g);
+      const kinds = new Map();
+      let rounds = 0, ended = 0;
+      const random = Math.random;
+      Math.random = rng; // the words and codes too, so the seed replays the same game
+      try {
+        play(rng, (S, now, step) => {
+          if (S.phase === 'reveal') rounds++;
+          if (S.phase === 'over') ended++;
+          for (const id of Object.keys(S.players)) {
+            const v = viewFor(S, id, now);
+            const where = `seed ${g}, step ${step}, ${id} in phase ${S.phase}`;
+            const { my, words, typed, codes } = secretsFor(S, id);
+            for (const [key, s] of stringsIn(v)) {
+              if (key !== 'packs') assert.ok(!words.has(s.toLowerCase()), `${where}: sent the other team’s word ${s} (under "${key}")`);
+              assert.ok(!typed.has(s), `${where}: sent the other team’s ${s} (under "${key}")`);
+            }
+            for (const [at, c] of numberLists(v, ['draft', 'myLock'])) assert.ok(!codes.has(c), `${where}: sent a code before the reveal: ${c} at ${at}`);
+            for (const k of TEAMS) if (k !== my) assert.equal(v.teams[k].draft, null, `${where}: sent the other team’s picks`);
+            kindsIn(v, VIEW_SHAPE.maps, kinds);
+            if (step % 3 === 0) {
+              for (const key of Object.keys(state.local)) delete state.local[key];
+              state.view = cleanView(JSON.parse(JSON.stringify(v)));
+              state.viewAt = now;
+              assert.doesNotThrow(render, `${where}: the screen broke`);
+              assert.ok(page().length > 0);
+            }
+          }
+        });
+      } finally {
+        Math.random = random;
+      }
+      assert.deepEqual(shapeProblems(kinds, VIEW_SHAPE), [], 'view fields VIEW_SHAPE in ui.js doesn’t cover');
+      assert.ok(rounds > 0 && ended > 0, `rounds were played (${rounds}) and a game ended (${ended})`);
+    });
+  }
+});

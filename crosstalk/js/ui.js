@@ -9,7 +9,9 @@ import { PACKS } from './words.js';
 import { local, load, KEYS } from './storage.js';
 import { soundOn } from './sound.js';
 import { rememberFocus, restoreFocus, announce, holdWhileBusy, coerceView } from '../../common/dom.js';
+/** @import { View, Local, PageState } from './types.d.ts' */
 
+/** @type {PageState} */
 export const state = {
   view: null, // the latest view; null shows the landing page
   status: '', // connection banner text, '' when all is well
@@ -23,10 +25,14 @@ const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ESCAPES[c]);
 
 // What the fields of a view may hold, so a doctored view can't put markup on the page (see coerceView).
-const VIEW_SHAPE = {
+export const VIEW_SHAPE = {
   numbers: ['round', 'maxRounds', 'deadlineIn', 'intercepts', 'fumbles', 'code', 'decode', 'intercept', 'r', 'n', 'ts',
     'timer', 'customCount', 'poolSize', 'games', 'draws', 'won', 'played', 'clued', 'decoded', 'intercepted', 'A', 'B', 'soloIn'],
   oneOf: { myTeam: TEAMS, team: TEAMS, myAsk: TEAMS, winner: TEAMS, phase: ['lobby', 'clue', 'guess', 'reveal', 'tiebreak', 'over'], after: ['next', 'tiebreak', 'over'] },
+  text: ['room', 'host', 'me', 'id', 'name', 'spectators', 'members', 'enc', 'words', 'clues', 'notes', 'guess', 'packs', 'custom', 'reason', 'from', 'text'],
+  flags: ['online', 'sent', 'locked', 'decOk', 'icpOk', 'late', 'tbIn', 'm'],
+  maps: ['players', 'teams', 'result', 'tbResult'],
+  groups: ['settings', 'stats', 'wins', 'chat', 'history', 'draft', 'myLock', 'tb', 'asks'],
 };
 /** Cleans a view from the host before anything is drawn from it. */
 export const cleanView = (view) => coerceView(view, VIEW_SHAPE);
@@ -36,12 +42,12 @@ const ROUND_INPUTS = ['clue0', 'clue1', 'clue2', 'tb0', 'tb1', 'tb2', 'tb3'];
 
 // ---------------------------------------------------------------- small pieces
 
-const nameOf = (V, id) => V.players[id]?.name || 'Someone';
-const isHost = (V) => V.host === V.me;
+const nameOf = (/** @type {View} */ V, id) => V.players[id]?.name || 'Someone';
+const isHost = (/** @type {View} */ V) => V.host === V.me;
 const SIGNAL = '<span class="sig" aria-hidden="true"><i></i><i></i><i></i><i></i></span>';
 const codeText = (code) => esc(code.map((d) => d || '?').join('·'));
 const timerLabel = (s) => (s ? `${s} seconds` : 'Off');
-const roundLabel = (V) => `Round ${esc(V.round)}${V.maxRounds ? ` of ${esc(V.maxRounds)}` : ''}`;
+const roundLabel = (/** @type {View} */ V) => `Round ${esc(V.round)}${V.maxRounds ? ` of ${esc(V.maxRounds)}` : ''}`;
 const armed = (arm, key) => !!arm && arm.key === key && Date.now() - arm.at < 3000;
 
 /** A team's past clues grouped by number: [[{ r, clue }], …] for words 1 to 4. */
@@ -78,7 +84,7 @@ const teamStatus = (t, text, done) =>
   `<span class="st t${t}${done ? ' done' : ''}"><span class="sw"></span>${TN[t]}: ${text}</span>`;
 
 /** Both teams' progress, yours first. `of(team)` returns [text, done]. */
-function statusLine(V, of) {
+function statusLine(/** @type {View} */ V, of) {
   const order = V.myTeam ? [V.myTeam, OPP[V.myTeam]] : TEAMS;
   return `<p class="status">${order.map((t) => teamStatus(t, ...of(V.teams[t]))).join('')}</p>`;
 }
@@ -88,12 +94,12 @@ function ticket(code, words, small = false) {
   return `<div class="ticket${small ? ' sm' : ''}">${digits.join('')}</div>`;
 }
 
-function playerItem(V, id) {
+function playerItem(/** @type {View} */ V, id) {
   const p = V.players[id];
   if (!p) return '';
   const t = V.teams[p.team];
   const encrypting = t && ['clue', 'guess', 'reveal'].includes(V.phase) && t.enc === id;
-  const canRemove = isHost(V) && id !== V.me && (V.phase === 'lobby' || !p.online);
+  const canRemove = isHost(V) && id !== V.me && (V.phase === 'lobby' || !p.online || !p.team);
   const canHost = isHost(V) && id !== V.me && p.online;
   const sure = (what) => armed(state.local.arm, what + ':' + id);
   const actions = [
@@ -114,7 +120,7 @@ function playerItem(V, id) {
  * hasn't sent clues; when guessing, on whoever hasn't locked in.
  * main.js updates the [data-countdown] text every quarter second.
  */
-function clock(V) {
+function clock(/** @type {View} */ V) {
   if (V.deadlineIn == null || state.deadlineAt == null) return '';
   const waiting = TEAMS.filter((t) => (V.phase === 'clue' ? !V.teams[t].sent : !V.teams[t].locked));
   if (!waiting.length) return '';
@@ -132,7 +138,7 @@ function clock(V) {
 
 // ---------------------------------------------------------------- header
 
-function header(V, L) {
+function header(/** @type {View} */ V, /** @type {Local} */ L) {
   const before = L.tokens || {};
   const score = (t) => {
     const T = V.teams[t];
@@ -155,7 +161,7 @@ function header(V, L) {
 
 // ---------------------------------------------------------------- lobby
 
-function settingsPanel(V, L) {
+function settingsPanel(/** @type {View} */ V, /** @type {Local} */ L) {
   const S = V.settings;
   if (!isHost(V)) {
     const packs = S.packs.map((id) => PACKS[id]?.name).filter(Boolean).join(', ') || 'none';
@@ -181,7 +187,7 @@ function settingsPanel(V, L) {
   </div>`;
 }
 
-function lobby(V, L) {
+function lobby(/** @type {View} */ V, /** @type {Local} */ L) {
   const column = (t) => {
     const m = V.teams[t].members;
     return `<div class="tcol t${t}">
@@ -210,7 +216,7 @@ function lobby(V, L) {
 
 // ---------------------------------------------------------------- phases (players)
 
-function cluePhase(V, L) {
+function cluePhase(/** @type {View} */ V, /** @type {Local} */ L) {
   const k = V.myTeam, o = OPP[k], T = V.teams[k], O = V.teams[o];
   const iAmEncryptor = T.enc === V.me;
   const status = statusLine(V, (X) => [X.sent ? 'clues sent' : 'writing clues', X.sent]);
@@ -253,7 +259,7 @@ function cluePhase(V, L) {
  * The other team's clues so far, sorted by number, each with your team's
  * shared note on what that word might be. Notes save as you type.
  */
-function intel(V, tiebreak = false) {
+function intel(/** @type {View} */ V, tiebreak = false) {
   const k = V.myTeam, o = OPP[k];
   const notes = V.teams[k].notes || ['', '', '', ''];
   const L = state.local;
@@ -271,7 +277,7 @@ function intel(V, tiebreak = false) {
     <div class="ikeys">${keys.join('')}</div></div>`;
 }
 
-const intelBox = (V) => `<div class="tx t${OPP[V.myTeam]}"><h3><span class="sw"></span>${TN[OPP[V.myTeam]]}’s words: your notes</h3>${intel(V)}</div>`;
+const intelBox = (/** @type {View} */ V) => `<div class="tx t${OPP[V.myTeam]}"><h3><span class="sw"></span>${TN[OPP[V.myTeam]]}’s words: your notes</h3>${intel(V)}</div>`;
 
 /**
  * A row of 1–4 buttons per clue. `draft` marks the picked digits; null shows
@@ -289,7 +295,7 @@ function pickerRows(which, clues, draft, editable, labels = null) {
   }).join('');
 }
 
-function guessPhase(V) {
+function guessPhase(/** @type {View} */ V) {
   const k = V.myTeam, o = OPP[k], T = V.teams[k], O = V.teams[o];
   const iAmEncryptor = T.enc === V.me;
   // An encryptor whose teammates have all been gone a while decodes and locks in themselves, so the game can go on.
@@ -328,7 +334,7 @@ function guessPhase(V) {
     ${statusLine(V, (X) => [X.locked ? 'locked in' : 'thinking', X.locked])}`;
 }
 
-function resultCard(V, t) {
+function resultCard(/** @type {View} */ V, t) {
   const r = V.result[t], o = OPP[t], words = V.teams[t].words;
   const clues = r.clues.map((c, i) => `<li><b>${esc(r.code[i])}</b>${esc(c)}${words ? ` <small>(${esc(words[r.code[i] - 1])})</small>` : ''}</li>`);
   const late = r.late ? ' Time ran out.' : '';
@@ -342,7 +348,7 @@ function resultCard(V, t) {
     <p class="${r.intercept ? (r.icpOk ? 'bad' : 'ok') : 'mute'}">${intercepted}</p></div>`;
 }
 
-function revealPhase(V) {
+function revealPhase(/** @type {View} */ V) {
   const order = V.myTeam ? [V.myTeam, OPP[V.myTeam]] : TEAMS;
   const next = { next: 'Next round', tiebreak: 'Go to the tiebreak' }[V.after] || 'See who won';
   return `<h2>Round ${V.round} results</h2>
@@ -351,7 +357,7 @@ function revealPhase(V) {
     ${V.myTeam ? `<div class="actions"><button class="btn" data-act="next">${next}</button><span class="mute">Anyone can move on.</span></div>` : ''}`;
 }
 
-function tiebreakPhase(V) {
+function tiebreakPhase(/** @type {View} */ V) {
   const k = V.myTeam, o = OPP[k], T = V.teams[k];
   const status = statusLine(V, (X) => [X.tbIn ? 'locked in' : 'thinking', X.tbIn]);
   if (T.tb) {
@@ -365,7 +371,7 @@ function tiebreakPhase(V) {
       <span class="mute">Agree in team chat first: one lock-in counts for the whole team.</span></div></form>${status}`;
 }
 
-function overPhase(V) {
+function overPhase(/** @type {View} */ V) {
   const w = V.winner, r = V.tbResult;
   const tiebreak = !r ? '' : `<div class="results">${TEAMS.map((t) => {
     const o = OPP[t], guess = V.teams[t].tb?.guess || [];
@@ -379,7 +385,7 @@ function overPhase(V) {
 
 // ---------------------------------------------------------------- phases (watching)
 
-function watchingPhase(V) {
+function watchingPhase(/** @type {View} */ V) {
   // Joining a team mid-game shows you its words, so the host lets people in.
   const join = V.myAsk
     ? `<div class="watchbar"><span>${SIGNAL}Waiting for ${esc(nameOf(V, V.host))} to let you into ${TN[V.myAsk]}.</span>
@@ -400,7 +406,7 @@ function watchingPhase(V) {
 }
 
 /** For the host: people watching who asked to join a team mid-game. */
-function asksBar(V) {
+function asksBar(/** @type {View} */ V) {
   const asks = (V.asks || []).filter((x) => V.players[x.id]);
   if (!asks.length) return '';
   return asks.map((x) => `<div class="watchbar ask"><span>${esc(nameOf(V, x.id))} wants to join ${TN[x.team]}. They’ll see that team’s words.</span>
@@ -413,7 +419,7 @@ const PHASES = { clue: cluePhase, guess: guessPhase, reveal: revealPhase, tiebre
 // ---------------------------------------------------------------- boards, chat, side
 
 /** A team's four keys, with every clue given so far listed under its number. */
-function board(V, t, mine) {
+function board(/** @type {View} */ V, t, mine) {
   const T = V.teams[t];
   const columns = cluesByNumber(T.history);
   const notes = !mine && V.myTeam ? V.teams[V.myTeam].notes : null;
@@ -428,14 +434,15 @@ function board(V, t, mine) {
   return `<section class="board t${t}"><h2><span class="sw"></span>${title}</h2><div class="keys">${keys.join('')}</div></section>`;
 }
 
-function chat(V, L) {
+function chat(/** @type {View} */ V, /** @type {Local} */ L) {
   const k = V.myTeam;
   const tab = L.tab === 'all' || !k ? 'all' : 'team';
   const lists = { team: k ? V.teams[k].chat : [], all: V.chat };
   L.seen = L.seen || {};
-  const lastTs = (list) => (list.length ? list[list.length - 1].ts : 0);
-  const unread = (x) => (x === tab ? 0 : lists[x].filter((m) => m.ts > (L.seen[x] || 0) && m.from !== V.me).length);
-  L.seen[tab] = lastTs(lists[tab]);
+  // by message number, not time: a hand-off moves every timestamp onto the new host's clock
+  const lastN = (list) => (list.length ? list[list.length - 1].n || 0 : 0);
+  const unread = (x) => (x === tab ? 0 : lists[x].filter((m) => (m.n || 0) > (L.seen[x] || 0) && m.from !== V.me).length);
+  L.seen[tab] = lastN(lists[tab]);
   const tabButton = (x, label) => {
     const n = unread(x);
     return `<button aria-pressed="${tab === x}" data-act="tab" data-tab="${x}">${label}${n ? `<span class="badge" aria-label="${n} unread">${n}</span>` : ''}</button>`;
@@ -453,7 +460,7 @@ function chat(V, L) {
       <button class="btn sm" type="submit">Send</button></form></section>`;
 }
 
-function playersCard(V) {
+function playersCard(/** @type {View} */ V) {
   const teams = TEAMS.map((t) => `<div class="pteam t${t}"><h4><span class="sw"></span>${TN[t]}</h4>
     <ul class="ppl">${V.teams[t].members.map((id) => playerItem(V, id)).join('') || '<li class="mute">Nobody</li>'}</ul></div>`);
   const watching = V.spectators.length
@@ -463,7 +470,7 @@ function playersCard(V) {
 }
 
 /** Tonight's scoreboard: games won by each team, and how each player has done. */
-function scoreboard(V) {
+function scoreboard(/** @type {View} */ V) {
   const st = V.stats;
   const rows = Object.entries(st.players).filter(([, p]) => p.played || p.clued)
     .sort((a, b) => b[1].won - a[1].won || b[1].decoded - a[1].decoded || a[1].name.localeCompare(b[1].name));

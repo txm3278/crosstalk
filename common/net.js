@@ -19,10 +19,18 @@
 // connect as them. The host keeps the token → id map in S.secrets.
 //
 // Messages
-//   player → host:  { t: 'hello', cid, name } | { t: 'act', a } | { t: 'ping' } | { t: 'bye' }
+//   player → host:  { t: 'hello', cid, name, b } | { t: 'act', a } | { t: 'ping' } | { t: 'bye' }
 //                   | { t: 'handoff-ok', n }
-//   host → player:  { t: 'state', v } | { t: 'err', msg } | { t: 'pong' } | { t: 'kicked' } | { t: 'full' }
-//                   | { t: 'replaced' } | { t: 'handoff', s, n, at } | { t: 'handoff-go', n } | { t: 'handoff-cancel', n }
+//   host → player:  { t: 'state', v, b } | { t: 'err', msg } | { t: 'pong' } | { t: 'kicked' } | { t: 'full' }
+//                   | { t: 'replaced' } | { t: 'outdated', who } | { t: 'handoff', s, n, at, b }
+//                   | { t: 'handoff-go', n } | { t: 'handoff-cancel', n }
+//
+// Versions: b is the site's build number (version.js). The host only lets in
+// players on its own build. A player on an older page is told 'outdated' with
+// who: 'you', and reloads with fresh files, which rejoins the room. A player
+// on a newer page is told who: 'host': they wait, and the host is asked to
+// reload. Every tab in a room therefore runs the same code, and a hand-off
+// only ever goes to a tab that can read the game.
 //
 // Handing off: the host sends the whole game to another player ('handoff'),
 // who keeps it and answers 'handoff-ok'. The host then says 'handoff-go' and
@@ -39,6 +47,7 @@
 /* global Peer */
 /** @import { GameModule, Keys, Me, Handlers, PlayerMsg, HostMsg } from './types.d.ts' */
 import { session, local, load, save, remove, removeAllStartingWith } from './storage.js';
+import { BUILD } from './version.js';
 
 let PREFIX = ''; // PeerJS ids are global, so each game namespaces its own, e.g. 'crosstalk-v1-'
 /** @type {GameModule} */
@@ -58,6 +67,8 @@ const TIMER_GRACE = 1500; // lets a player's own last-second action arrive befor
 const HANDOFF_TIMEOUT = 8000; // how long the new host has to confirm a hand-off
 const RECENT = 15000; // a player heard from this recently is a good pick to hand the game to
 const TOKEN = /^[A-Za-z0-9]{8,40}$/; // a player's secret token
+const UPDATED_KEY = 'gn-updated-at'; // sessionStorage: when this tab last reloaded to update, so it can't loop
+const HOST_BEHIND = 'The host’s page is out of date. Ask them to reload it; you’ll join as soon as they have.';
 
 /** @type {Handlers} */
 const ui = { onUpdate() {}, onError() {}, onFail() {}, onRoom() {}, onLeft() {} };
@@ -82,6 +93,10 @@ let handoff = null; // host: { id, name, leaving, n, timer } while a hand-off is
 let incoming = null; // player: { s, n, shift, timer } a game offered to us, until the old host says go
 let newPeer = null; // player: starts a fresh PeerJS peer for this join, when the old one gave up
 let gen = 0; // bumped whenever this tab starts or leaves a room; callbacks from an older attempt do nothing
+let hostBehind = false; // player: the host runs older code than this page, so we wait for them to reload
+let newerAt = 0; // host: when we last said a newer page couldn't join
+let lastSent = { json: '', at: 0 }; // the last action sent, to drop the second click of a double click
+const DOUBLE_CLICK = 600; // ms
 
 const rnd = (n) => Math.floor(Math.random() * n);
 const clean = (s, max) => (typeof s === 'string' ? s : '').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -268,7 +283,7 @@ function commit() {
   // Until this browser holds the room code, another tab may be running this
   // game, so don't overwrite its save.
   if (claimed) save(local, KEYS.host(S.room), S);
-  for (const [id, c] of conns) if (c.open) tell(c, { t: 'state', v: G.viewFor(S, id) });
+  for (const [id, c] of conns) if (c.open) tell(c, { t: 'state', v: G.viewFor(S, id), b: BUILD });
   ui.onUpdate({ view: G.viewFor(S, myId()) });
   scheduleExpiry();
 }
@@ -335,6 +350,21 @@ function onHostMessage(c, m) {
 function hello(c, m) {
   if (handoff) return shut(c); // they'll retry and find the new host
   if (c.cid) return; // one player per connection
+  const b = Number.isInteger(m.b) ? m.b : 1; // pages from before build numbers send none
+  if (b !== BUILD) {
+    if (b < BUILD) {
+      // pages from before 'outdated' existed only understand an error
+      if (!Number.isInteger(m.b)) tell(c, { t: 'err', msg: 'This page is out of date. Reload it to join the game.' });
+      tell(c, { t: 'outdated', who: 'you' });
+    } else {
+      tell(c, { t: 'outdated', who: 'host' });
+      if (Date.now() - newerAt > 30000) {
+        newerAt = Date.now();
+        ui.onError('Someone on a newer version of the game is trying to join. Reload this page to update: the game carries on where it left off.');
+      }
+    }
+    return shut(c, 300);
+  }
   const token = typeof m.cid === 'string' && TOKEN.test(m.cid) ? m.cid : null;
   if (!token || token === me.cid) return shut(c);
   let id = has(S.secrets, token) ? S.secrets[token] : null;
@@ -444,7 +474,7 @@ export function handOff(id, leaving = false) {
     markLeft(s, myId());
   }
   try {
-    c.send({ t: 'handoff', s, n, at: Date.now() });
+    c.send({ t: 'handoff', s, n, at: Date.now(), b: BUILD });
   } catch {
     abortHandoff();
   }
@@ -571,15 +601,26 @@ function connectToHost() {
     hostConn = c;
     lastHeard = Date.now();
     pingAt = 0;
-    tell(c, { t: 'hello', cid: me.cid, name: me.name });
+    tell(c, { t: 'hello', cid: me.cid, name: me.name, b: BUILD });
   });
   c.on('data', (/** @type {HostMsg} */ m) => {
     if (g !== gen || c !== hostConn) return;
     lastHeard = Date.now();
     if (!m || typeof m !== 'object') return;
     if (m.t === 'state' && m.v) {
+      if (m.b !== BUILD) {
+        // an older host, from before hosts checked: its views may not suit this page
+        hostBehind = true;
+        return status(HOST_BEHIND);
+      }
+      hostBehind = false;
       joined = true;
       ui.onUpdate({ view: m.v, status: '' });
+    } else if (m.t === 'outdated') {
+      if (m.who === 'host') {
+        hostBehind = true;
+        status(HOST_BEHIND);
+      } else updatePage();
     } else if (m.t === 'err') ui.onError(m.msg);
     else if (m.t === 'kicked') {
       leave();
@@ -603,8 +644,8 @@ function connectToHost() {
     if (g === gen && hostConn === c) {
       hostConn = null;
       if (me && me.room) {
-        status(incoming ? 'Taking over as host…' : 'Lost the host. Reconnecting…');
-        retry(incoming ? 1000 : 3000);
+        status(incoming ? 'Taking over as host…' : hostBehind ? HOST_BEHIND : 'Lost the host. Reconnecting…');
+        retry(incoming ? 1000 : hostBehind ? 8000 : 3000);
       }
     }
   });
@@ -614,7 +655,7 @@ function connectToHost() {
 /** The host offered us the game: keep it and say we're ready, then wait for go. */
 function offered(c, m) {
   const s = m.s;
-  if (!me || !s || typeof s !== 'object' || s.room !== me.room || s.v !== G.STATE_VERSION) return;
+  if (!me || !s || typeof s !== 'object' || s.room !== me.room || s.v !== G.STATE_VERSION || m.b !== BUILD) return;
   if (!has(s.secrets, me.cid) || s.host !== s.secrets[me.cid]) return;
   if (incoming) clearTimeout(incoming.timer);
   const g = gen;
@@ -645,6 +686,28 @@ function takeOver() {
   ui.onError('You’re the host now. Keep this tab open: it runs the game.');
 }
 
+/**
+ * This page is older than the host's. Fetch the site's files afresh, so the
+ * browser's cache can't hand back the old ones, then reload: the reload
+ * rejoins the room as the same player. Only once every two minutes, in case
+ * the new files aren't being served yet.
+ */
+function updatePage() {
+  teardown(); // stop reconnecting; who we are stays in this tab's storage
+  const last = Number(load(session, UPDATED_KEY)) || 0;
+  if (!session || typeof location === 'undefined' || Date.now() - last < 120000) {
+    status('This page is out of date. Reload it to keep playing.');
+    return;
+  }
+  save(session, UPDATED_KEY, Date.now());
+  status('Updating this page…');
+  const files = performance
+    .getEntriesByType('resource')
+    .map((e) => e.name)
+    .filter((u) => u.startsWith(location.origin));
+  Promise.allSettled([location.pathname, ...files].map((u) => fetch(u, { cache: 'reload' }))).then(() => location.reload());
+}
+
 function retry(ms) {
   clearTimeout(retryTimer);
   const g = gen;
@@ -661,6 +724,9 @@ function fail(msg) {
 /** Sends an action: applied directly on the host, sent to the host from a player. */
 export function send(a, { quiet = false } = {}) {
   if (!me) return;
+  const json = JSON.stringify(a);
+  if (json === lastSent.json && Date.now() - lastSent.at < DOUBLE_CLICK) return; // the same action again: a double click
+  lastSent = { json, at: Date.now() };
   if (me.host) {
     if (!S) return;
     if (handoff) {

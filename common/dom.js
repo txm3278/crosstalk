@@ -108,21 +108,32 @@ export function holdWhileBusy(rerender) {
 }
 
 /**
- * Makes a view from the host safe to build HTML from, whoever the host is:
- * fields named in `numbers` become numbers (null stays null), and fields named
- * in `oneOf` keep their value only if it's one of the allowed ones (else null).
- * Fields are matched by name wherever they appear in the view.
+ * Makes a view from the host safe to build HTML from, whoever the host is.
+ * Fields are matched by name wherever they appear in the view:
+ *   numbers  become numbers (null stays null)
+ *   oneOf    keep their value only if it's one of the allowed ones (else null)
+ *   text     become strings, which the screen still escapes (null stays null)
+ *   flags    become true or false (null stays null)
+ *   maps     objects keyed by ids or letters (players by id): their keys are
+ *            left alone, and what their values hold is cleaned by its own names
+ *   groups   objects and lists cleaned by the names of what they hold
+ * A game's random-game test checks that every field of every view is named
+ * here, so a new field can't slip past (see common/testing/random.js).
  */
-export function coerceView(view, { numbers = [], oneOf = {} }) {
+export function coerceView(view, { numbers = [], oneOf = {}, text = [], flags = [], maps = [] }) {
   const walk = (x, key) => {
     if (Array.isArray(x)) return x.map((y) => walk(y, key));
     if (x && typeof x === 'object') {
       const o = {};
-      for (const k of Object.keys(x)) o[k] = walk(x[k], k);
+      const isMap = maps.includes(key);
+      for (const k of Object.keys(x)) o[k] = walk(x[k], isMap ? null : k);
       return o;
     }
-    if (numbers.includes(key)) return x == null ? x : Number.isFinite(+x) ? +x : 0;
+    if (key === null || x == null) return x;
+    if (numbers.includes(key)) return Number.isFinite(+x) ? +x : 0;
     if (Object.hasOwn(oneOf, key)) return oneOf[key].includes(x) ? x : null;
+    if (text.includes(key)) return String(x);
+    if (flags.includes(key)) return !!x;
     return x;
   };
   return walk(view, '');
