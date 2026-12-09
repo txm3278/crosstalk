@@ -1,7 +1,7 @@
 {
-  "name": "crosstalk",
+  "name": "game-night",
   "private": true,
-  "description": "A team word game for 4 to 16 players, played in the browser.",
+  "description": "Small online games to play with friends in the browser: Crosstalk and Outrank.",
   "type": "module",
   "scripts": {
     "test": "node --test"

@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crosstalk</title>
+<meta name="description" content="Crosstalk is an online team word game for 4 to 16 players. Give clues your team can decode without letting the other team intercept your code.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=Saira+Stencil+One&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<section id="landing" class="landing">
+  <div class="hero">
+    <h1 class="logo"><span>Cross</span><span>talk</span></h1>
+    <p class="lede">The team word game where you give clues your friends will crack and your rivals won’t. For 4 to 16 players, each on their own screen.</p>
+  </div>
+
+  <div class="demo tA" aria-hidden="true">
+    <div>
+      <p class="lbl">Coral’s secret words. Only Coral can see them.</p>
+      <div class="keys">
+        <div class="key"><div class="cap"><b class="n">1</b><span class="win">Anchor</span></div></div>
+        <div class="key"><div class="cap"><b class="n">2</b><span class="win">Comet</span></div></div>
+        <div class="key"><div class="cap"><b class="n">3</b><span class="win">Velvet</span></div></div>
+        <div class="key"><div class="cap"><b class="n">4</b><span class="win">Orchard</span></div></div>
+      </div>
+    </div>
+    <div class="demo-mid">
+      <div class="ticket"><div class="dig"><b>3</b></div><div class="dig"><b>1</b></div><div class="dig"><b>4</b></div></div>
+      <div class="demo-clues"><span><b>3</b> plush</span><span><b>1</b> moor</span><span><b>4</b> cider</span></div>
+    </div>
+    <div class="tB">
+      <p class="lbl">What Cobalt sees: just the clues, piling up round after round.</p>
+      <div class="keys">
+        <div class="key"><div class="cap"><b class="n">1</b><span class="win"><span class="q">?</span></span></div></div>
+        <div class="key"><div class="cap"><b class="n">2</b><span class="win"><span class="q">?</span></span></div></div>
+        <div class="key"><div class="cap"><b class="n">3</b><span class="win"><span class="q">?</span></span></div></div>
+        <div class="key"><div class="cap"><b class="n">4</b><span class="win"><span class="q">?</span></span></div></div>
+      </div>
+    </div>
+  </div>
+
+  <form id="enter" class="enter" autocomplete="off">
+    <label class="field"><span>Your name</span><input id="name" type="text" maxlength="20" placeholder="What should friends call you?"></label>
+    <button class="btn" type="button" data-act="create">Create a room</button>
+    <div class="or">or join a friend’s room</div>
+    <div class="joinrow">
+      <label class="field"><span>Room code</span><input id="code" type="text" maxlength="5" placeholder="ABCDE" inputmode="text" autocapitalize="characters"></label>
+      <button class="btn ghost" type="submit">Join room</button>
+    </div>
+    <button class="btn ghost" type="button" data-act="rejoin" id="rejoin" hidden></button>
+    <p class="err" id="err" role="alert" hidden></p>
+    <p class="mute" id="lstatus" role="status" hidden></p>
+    <p class="mute" style="font-size:14px;margin:0">Share the link to this page with your friends. Whoever creates the room keeps their tab open: their browser runs the game.</p>
+  </form>
+
+  <details class="rules">
+    <summary>How to play</summary>
+    <ol>
+      <li><b>Two teams, Coral and Cobalt</b>, with at least two players each. Each team gets four secret words, numbered 1 to 4. Only your own team sees them.</li>
+      <li><b>Each round, one player per team is the encryptor</b> (it rotates). They get a secret three-digit code such as 3·1·4 and write one clue for each digit’s word, in that order.</li>
+      <li><b>When both teams have sent their clues</b>, each team works out two things at once: its own code (the encryptor stays quiet and leaves locking in to their teammates) and, from round 2 on, the other team’s code.</li>
+      <li><b>Crack the other team’s code</b> and you earn an intercept. <b>Miss your own team’s code</b> and you take a fumble.</li>
+      <li><b>Two intercepts wins. Two fumbles loses.</b> If the host set a round limit and it runs out, or both teams finish in the same round, the score is intercepts minus fumbles. Still tied? Each team tries to name the other team’s four words.</li>
+      <li><b>Every clue stays on the board.</b> Give clues your team will get without building a pattern the other team can read.</li>
+    </ol>
+  </details>
+</section>
+
+<div id="game" hidden></div>
+<div id="toast" role="status" aria-live="polite" hidden></div>
+<footer id="foot"><a href="../">← More games on Game Night</a> · Players connect to each other directly through the free PeerJS service. Nothing is stored online.</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+  // The game is split into JavaScript modules, which browsers refuse to load from a file on disk.
+  if (location.protocol === 'file:') {
+    const e = document.getElementById('err');
+    e.textContent = 'Open this page through a web server, not as a file. See the README for a one-line local server.';
+    e.hidden = false;
+  }
+</script>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

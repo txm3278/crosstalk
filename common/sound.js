@@ -3,9 +3,9 @@
 // remembered in this browser.
 import { local, load, save } from './storage.js';
 
-const KEY = 'ct-sound';
+const KEY = 'gn-sound'; // one sound setting for every game on the site
 let ctx = null;
-let enabled = load(local, KEY) ?? true;
+let enabled = load(local, KEY) ?? load(local, 'ct-sound') ?? true;
 
 export const soundOn = () => enabled;
 

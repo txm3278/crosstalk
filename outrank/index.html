@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Outrank</title>
+<meta name="description" content="Outrank is a two-player card game on a 5×5 board. Beat cards with higher ones, stay linked to your home row, and hold the most spaces when the cards run out.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=Saira+Stencil+One&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../common/base.css">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<section id="landing" class="landing">
+  <div class="hero">
+    <h1 class="logo"><span>Out</span><span>rank</span></h1>
+    <p class="lede">A head-to-head card game on a 5×5 board. Beat their cards with higher ones, stay linked to your home row, and hold the most ground when the cards run out. Two players, each on their own screen; friends can watch.</p>
+  </div>
+
+  <div class="demo" aria-hidden="true">
+    <p class="lbl">Black’s home row</p>
+    <div class="grid demo-grid">
+      <div class="cell homeB"></div><div class="cell homeB"><span class="pc k">9<i>♠</i></span></div><div class="cell homeB"><span class="pc k">K<i>♣</i></span></div><div class="cell homeB"></div><div class="cell homeB"></div>
+      <div class="cell"></div><div class="cell"><span class="pc k">6<i>♠</i></span></div><div class="cell"></div><div class="cell"></div><div class="cell"></div>
+      <div class="cell"></div><div class="cell"><span class="pc r took">J<i>♥</i></span></div><div class="cell"><span class="pc r">4<i>♦</i></span></div><div class="cell"><span class="pc r">8<i>♦</i></span></div><div class="cell"></div>
+      <div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"><span class="pc r">2<i>♥</i></span></div><div class="cell"></div>
+      <div class="cell homeR"></div><div class="cell homeR"></div><div class="cell homeR"><span class="pc r">5<i>♥</i></span></div><div class="cell homeR"><span class="pc r">Q<i>♦</i></span></div><div class="cell homeR"></div>
+    </div>
+    <p class="lbl">Red’s home row. Red’s jack just took Black’s 7, and it still links home through the 4, the 8 and the 2.</p>
+  </div>
+
+  <form id="enter" class="enter" autocomplete="off">
+    <label class="field"><span>Your name</span><input id="name" type="text" maxlength="20" placeholder="What should friends call you?"></label>
+    <button class="btn" type="button" data-act="create">Create a room</button>
+    <div class="or">or join a friend’s room</div>
+    <div class="joinrow">
+      <label class="field"><span>Room code</span><input id="code" type="text" maxlength="5" placeholder="ABCDE" inputmode="text" autocapitalize="characters"></label>
+      <button class="btn ghost" type="submit">Join room</button>
+    </div>
+    <button class="btn ghost" type="button" data-act="rejoin" id="rejoin" hidden></button>
+    <p class="err" id="err" role="alert" hidden></p>
+    <p class="mute" id="lstatus" role="status" hidden></p>
+    <p class="mute" style="font-size:14px;margin:0">Share the link to this page with your opponent. Whoever creates the room keeps their tab open: their browser runs the game.</p>
+  </form>
+
+  <details class="rules">
+    <summary>How to play</summary>
+    <ol>
+      <li><b>Red against Black.</b> Each player gets half a deck: Red has the hearts and diamonds, Black the spades and clubs. Aces are high, 2s are low.</li>
+      <li><b>The board is 5×5.</b> Your home row is the edge nearest you.</li>
+      <li><b>To start,</b> both players draw three cards and secretly place one in the middle of their home row. The lower card moves first. A tie goes again in the next home-row space.</li>
+      <li><b>On your turn,</b> draw back up to three cards, then play one. It can go on an empty space or on top of a lower card, yours or theirs. Same ranks can’t cover each other.</li>
+      <li><b>Every card must link back to your home row:</b> it goes in your home row, or next to a space you hold that links home (up, down, left or right, not diagonally). Take a space in the middle of their line and you can cut them off.</li>
+      <li><b>Nothing good to play?</b> Discard a card instead.</li>
+      <li><b>When both players run out of cards,</b> whoever holds the most spaces wins. Win with a 2 or a 3 as your last card and it’s an underdog finish.</li>
+    </ol>
+  </details>
+</section>
+
+<div id="game" hidden></div>
+<div id="toast" role="status" aria-live="polite" hidden></div>
+<footer id="foot"><a class="home" href="../">← More games on Game Night</a> · Players connect to each other directly through the free PeerJS service. Nothing is stored online.</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+  // The game is split into JavaScript modules, which browsers refuse to load from a file on disk.
+  if (location.protocol === 'file:') {
+    const e = document.getElementById('err');
+    e.textContent = 'Open this page through a web server, not as a file. See the README for a one-line local server.';
+    e.hidden = false;
+  }
+</script>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
