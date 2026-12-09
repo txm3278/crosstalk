@@ -33,6 +33,10 @@ export interface TeamView {
   tbIn: boolean;
   notes: string[] | null;
   soloIn: number | null; // the encryptor alone: ms until they may decide for the team
+  ready: boolean; // after a round's results: the team said it's ready to move on
+  readyBy: string | null; // who said so
+  nudges: number; // nudges sent to this round's encryptor
+  nudgeBy: string | null; // who sent the last one
 }
 export interface View {
   room: string;
@@ -42,8 +46,9 @@ export interface View {
   phase: Phase;
   round: number;
   maxRounds: number;
-  settings: { packs: string[]; timer: number; customCount: number; custom: string[] | null; poolSize: number };
+  settings: { packs: string[]; timer: number; clockFrom: 'first' | 'start'; pause: boolean; customCount: number; custom: string[] | null; poolSize: number };
   deadlineIn: number | null;
+  pausedLeft: number | null; // ms left on a clock the host has paused
   players: Record<string, { name: string; team: TeamKey | null; online: boolean }>;
   spectators: string[];
   teams: Record<TeamKey, TeamView>;

@@ -9,7 +9,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { page } from '../../common/testing/dom-stub.js';
 import { seeded, pick, stringsIn, kindsIn, shapeProblems } from '../../common/testing/random.js';
-import { act, viewFor, newGame, addPlayer, expire, members, TEAMS, ROUND_CHOICES, TIMER_CHOICES } from '../js/rules.js';
+import { act, viewFor, newGame, addPlayer, expire, members, TEAMS, ROUND_CHOICES, TIMER_CHOICES, CLOCK_FROM } from '../js/rules.js';
 import { state, render, cleanView, VIEW_SHAPE } from '../js/ui.js';
 
 const GAMES = 8;
@@ -18,9 +18,11 @@ const STEPS = 500;
 /** Nonsense a doctored page might send. */
 function junk(rng) {
   const values = [null, 0, -1, 5, 99, 'x', 'A', '__proto__', [], [1, 2, 3], {}, true, 1e9];
-  const types = ['clues', 'pick', 'lock', 'unlock', 'next', 'tb', 'notes', 'team', 'letin', 'kick', 'pass', 'takeover', 'start', 'reset', 'settings', 'rounds', 'shuffle', 'chat', 'handoff', 'nope'];
+  const types = ['clues', 'pick', 'lock', 'unlock', 'next', 'tb', 'notes', 'team', 'letin', 'kick', 'pass', 'takeover', 'start', 'reset', 'settings', 'rounds', 'shuffle', 'chat', 'handoff',
+    'again', 'clock', 'nudge', 'encryptor', 'nope'];
   const v = () => pick(rng, values);
-  return { type: pick(rng, types), clues: v(), k: v(), i: v(), v: v(), words: v(), text: v(), team: v(), id: v(), ok: v(), n: v(), timer: v(), ch: v() };
+  return { type: pick(rng, types), clues: v(), k: v(), i: v(), v: v(), words: v(), text: v(), team: v(), id: v(), ok: v(), n: v(), timer: v(), ch: v(),
+    ready: v(), force: v(), shuffle: v(), pause: v(), add: v(), clockFrom: v() };
 }
 
 /** Plays random games in one room, calling check(S, now, step) after every step. */
@@ -64,9 +66,17 @@ function play(rng, check) {
       }
     } else if (r < 0.195) {
       run(S.host, { type: 'kick', id: anyone() });
+    } else if (r < 0.26 && (S.phase === 'clue' || S.phase === 'guess')) {
+      // the host's clock buttons, and nudges
+      const r2 = rng();
+      if (r2 < 0.6) run(S.host, { type: 'clock', ...pick(rng, [{ pause: true }, { pause: false }, { add: true }]) });
+      else run(anyone(), { type: 'nudge', team: pick(rng, TEAMS) });
+    } else if (r < 0.27 && S.phase === 'clue') {
+      run(S.host, { type: 'encryptor', id: anyone() });
     } else if (S.phase === 'lobby') {
       const r2 = rng();
-      if (r2 < 0.15) run(S.host, { type: 'settings', timer: pick(rng, TIMER_CHOICES) });
+      if (r2 < 0.05) run(S.host, { type: 'settings', clockFrom: pick(rng, CLOCK_FROM), pause: rng() < 0.7 });
+      else if (r2 < 0.15) run(S.host, { type: 'settings', timer: pick(rng, TIMER_CHOICES) });
       else if (r2 < 0.25) run(S.host, { type: 'rounds', n: pick(rng, ROUND_CHOICES) });
       else if (r2 < 0.3) run(S.host, { type: 'shuffle' });
       else if (r2 < 0.35) run(anyone(), { type: 'team', team: pick(rng, [...TEAMS, null]) });
@@ -93,12 +103,16 @@ function play(rng, check) {
       else if (r2 < 0.95) run(id, { type: 'lock' });
       else run(id, { type: 'unlock' });
     } else if (S.phase === 'reveal') {
-      run(pick(rng, ids.filter((id) => S.players[id].team !== null)), { type: 'next' });
+      const r2 = rng();
+      if (r2 < 0.05) run(S.host, { type: 'next', force: true });
+      else run(pick(rng, ids.filter((id) => S.players[id].team !== null)), { type: 'next', ready: r2 < 0.9 });
     } else if (S.phase === 'tiebreak') {
       const k = pick(rng, TEAMS.filter((t) => !S.teams[t].tb));
       if (k) run(pick(rng, members(S, k)), { type: 'tb', words: [say('tb'), say('tb'), '', say('tb')] });
-    } else if (S.phase === 'over' && rng() < 0.7) {
-      run(S.host, { type: 'reset' });
+    } else if (S.phase === 'over') {
+      const r2 = rng();
+      if (r2 < 0.3) run(S.host, { type: 'reset' });
+      else if (r2 < 0.7) run(S.host, { type: 'again', shuffle: r2 < 0.5 });
     }
     check(S, now, step);
   }

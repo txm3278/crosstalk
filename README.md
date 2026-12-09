@@ -26,7 +26,8 @@ The host sets these in the waiting room before starting:
 - **Word packs:** Classic, Food & drink, Animals & nature, Places, Science & space, Myths & monsters. Mix any of them.
 - **Your own words:** inside jokes, names, places. Other players only see how many you added, unless you make one of them host.
 - **Rounds:** no limit (the default: play until a team wins), or 6, 8 or 10.
-- **Timer:** off, 30, 60 or 90 seconds. Once one team finishes a step, the other team has that long. Unsent clues are sent as typed, and unfinished guesses are locked in as they are.
+- **Timer:** off, 30, 60 or 90 seconds. Once one team finishes a step, the other team has that long; or both teams can be timed from the start of each step. Unsent clues are sent as typed, and unfinished guesses are locked in as they are. During a game the host can pause the clock and add 30 seconds.
+- **After each round:** by default the game moves on from the results once someone on each team says they're ready, so nobody skips them before the other team has read them. The host can move everyone on without waiting, or set it so anyone can move on.
 
 #### Also in the room
 
@@ -37,6 +38,9 @@ The host sets these in the waiting room before starting:
 - **Dropped connections:** a teammate can take over writing the clues once the encryptor has been gone 20 seconds, and gets a fresh code and the full time. An encryptor whose teammates have all been gone 20 seconds decodes and locks in for the team.
 - **Team notes:** each team keeps shared notes on what the other team's words might be. They show beside the other team's past clues and on the intercept buttons.
 - **Hand off hosting:** the host can make another player the host, and leaving hands the game over automatically, so the game keeps going.
+- **Encryptors:** each round, whoever on the team has gone longest without being encryptor takes a turn, and the order carries on into the next game. The host can pick a team's encryptor before its clues are in (they get a fresh code).
+- **Nudges:** anyone waiting on an encryptor can nudge them, once every 20 seconds. The encryptor hears a sound and sees a message; if their tab is in the background, its title flashes.
+- **Between games:** the host can play again with the same teams or shuffled ones in one click, or go back to the waiting room. The host can also end a game part way through; it doesn't count on the scoreboard.
 
 ## Outrank
 

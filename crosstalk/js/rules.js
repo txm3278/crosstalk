@@ -24,6 +24,9 @@ export const MAX_CUSTOM_WORDS = 100;
 export const TIMEOUT_CLUE = '—'; // stands in for a clue that wasn't written in time
 export const NOTE_MAX = 60; // characters per team note
 export const TAKEOVER_AFTER = 20000; // ms an encryptor must be gone before a teammate can take over
+export const NUDGE_EVERY = 20000; // ms between nudges for the same encryptor
+export const ADD_TIME = 30; // seconds the host's "+30 s" adds to the clock
+export const CLOCK_FROM = ['first', 'start']; // the timer starts when one team finishes a step, or for both teams at its start
 export const STATE_VERSION = 1; // bump if the saved state's shape changes incompatibly
 
 const TN = TEAM_NAMES;
@@ -57,7 +60,8 @@ const isInt = (x, lo, hi) => Number.isInteger(x) && x >= lo && x <= hi;
 
 // ---------------------------------------------------------------- words
 
-export const defaultSettings = () => ({ packs: DEFAULT_PACKS.slice(), custom: [], timer: 0 });
+// pause: after a round's results, wait until someone on each team is ready (otherwise anyone moves everyone on).
+export const defaultSettings = () => ({ packs: DEFAULT_PACKS.slice(), custom: [], timer: 0, clockFrom: 'first', pause: true });
 
 /** Turns typed text (or a list) into clean, de-duplicated custom words. */
 export function parseCustomWords(input) {
@@ -107,6 +111,10 @@ function newTeam() {
     chat: [], // team-only messages
     tb: null, // tiebreak guesses: { guess: [four words] }
     notes: ['', '', '', ''], // the team's shared guesses at the other team's words 1 to 4
+    ready: null, // after a round's results: id of the player who said the team is ready to move on
+    nudges: 0, // how many times this round's encryptor has been nudged (players hear each new one)
+    nudgeBy: null, // who nudged last
+    nudgeAt: 0, // when (host clock), for the cooldown
   };
 }
 
@@ -123,6 +131,8 @@ export function newGame(room, hostId) {
     maxRounds: 0, // 0 = no limit
     settings: defaultSettings(),
     deadline: null, // when the timer runs out (host clock, ms), or null
+    paused: null, // ms left on the clock while the host has it paused, or null
+    encSeq: 0, // counts encryptor turns; each player's encAt is when they last had one, across games
     seq: 0, // counter that orders players within a team, and numbers chat messages
     players: {}, // id → { name, team: 'A' | 'B' | null (watching), online, seq }
     teams: { A: newTeam(), B: newTeam() },
@@ -143,6 +153,9 @@ export function normalizeState(S) {
   S.settings = { ...defaultSettings(), ...(S.settings || {}) };
   S.stats = S.stats || newStats();
   if (S.deadline === undefined) S.deadline = null;
+  if (S.paused === undefined) S.paused = null;
+  if (typeof S.encSeq !== 'number') S.encSeq = 0;
+  for (const k of TEAMS) S.teams[k] = { ...newTeam(), ...S.teams[k] }; // fields added since the save
   if (S.recorded === undefined) S.recorded = S.phase === 'over';
   for (const k of TEAMS) if (!Array.isArray(S.teams[k].notes)) S.teams[k].notes = ['', '', '', ''];
   if (!S.asks || typeof S.asks !== 'object') S.asks = {};
@@ -200,21 +213,31 @@ export function addPlayer(S, id, name) {
   S.players[id] = { name: clean(name, 20) || 'Player', team, online: true, seq: ++S.seq };
 }
 
-/** The next online teammate after `prev`, wrapping around. Falls back to the next one even if offline. */
-function nextEncryptor(S, team, prev) {
-  const m = members(S, team);
-  if (!m.length) return null;
-  const i = m.indexOf(prev);
-  for (let j = 1; j <= m.length; j++) {
-    const id = m[(i + j + m.length) % m.length];
-    if (S.players[id].online) return id;
-  }
-  return m[(i + 1 + m.length) % m.length];
+/**
+ * Whoever on the team has gone longest without being encryptor (in this game
+ * or an earlier one), online players first; ties go to who joined the team
+ * first. `not` leaves one player out (someone passing).
+ */
+function nextEncryptor(S, team, not = null) {
+  const m = members(S, team).filter((id) => id !== not);
+  const online = m.filter((id) => S.players[id].online);
+  const pool = online.length ? online : m;
+  const at = (id) => S.players[id].encAt || 0;
+  return pool.reduce((best, id) => (best === null || at(id) < at(best) ? id : best), null);
+}
+
+/** Makes `id` the team's encryptor for this round, and notes the turn for choosing later encryptors. */
+function setEncryptor(S, T, id) {
+  T.enc = id;
+  if (id && has(S.players, id)) S.players[id].encAt = ++S.encSeq;
+  T.nudges = 0;
+  T.nudgeBy = null;
+  T.nudgeAt = 0;
 }
 
 // ---------------------------------------------------------------- flow
 
-function startGame(S, words) {
+function startGame(S, words, now) {
   const w = shuffled(words).slice(0, 8);
   for (const k of TEAMS) S.teams[k] = { ...newTeam(), chat: S.teams[k].chat };
   S.teams.A.words = w.slice(0, 4);
@@ -222,26 +245,52 @@ function startGame(S, words) {
   S.round = 0;
   S.tbResult = null;
   S.recorded = false;
-  startRound(S);
+  startRound(S, now);
 }
 
-function startRound(S) {
+function startRound(S, now) {
   S.round++;
   S.phase = 'clue';
   S.result = null;
   S.after = null;
   S.winner = null;
   S.reason = '';
-  S.deadline = null;
   for (const k of TEAMS) {
     const T = S.teams[k];
-    T.enc = nextEncryptor(S, k, T.enc);
+    setEncryptor(S, T, nextEncryptor(S, k));
     dealCode(T);
     T.clues = null;
     T.draft = { decode: [0, 0, 0], intercept: [0, 0, 0] };
     T.locked = null;
     T.tb = null;
+    T.ready = null;
   }
+  stepClock(S, now);
+}
+
+/** Why a new game can't start with the teams as they are, or null. */
+function startProblem(S, pool) {
+  for (const t of TEAMS) {
+    if (members(S, t).filter((id) => S.players[id].online).length < 2) return `${TN[t]} needs at least two players.`;
+  }
+  if (pool.length < MIN_WORDS) return `There are fewer than ${MIN_WORDS} words to deal. Add a word pack.`;
+  return null;
+}
+
+/** Deals everyone on a team onto the two teams at random, the online players evenly. */
+function shuffleTeams(S) {
+  const playing = Object.keys(S.players).filter((id) => S.players[id].team !== null);
+  const online = playing.filter((id) => S.players[id].online);
+  [...shuffled(online), ...shuffled(playing.filter((id) => !online.includes(id)))].forEach((id, i) => {
+    S.players[id].team = TEAMS[i % 2];
+    S.players[id].seq = ++S.seq;
+  });
+}
+
+/** Ends the game in hand and clears the teams (team chat goes with the game, so whoever is on a team next time can't read it). */
+function clearGame(S) {
+  for (const t of TEAMS) S.teams[t] = newTeam();
+  Object.assign(S, { round: 0, deadline: null, paused: null, result: null, after: null, winner: null, reason: '', tbResult: null, asks: {} });
 }
 
 /** Deals the team a code it hasn't had yet this game (any code, once all 24 are used). */
@@ -259,14 +308,32 @@ function dealCode(T) {
  */
 function newEncryptor(S, T, id, now) {
   if (T.enc === id) return;
-  T.enc = id;
+  setEncryptor(S, T, id);
   dealCode(T);
-  if (S.deadline) S.deadline = Math.max(S.deadline, now + S.settings.timer * 1000);
+  const full = S.settings.timer * 1000;
+  if (S.deadline) S.deadline = Math.max(S.deadline, now + full);
+  if (S.paused != null) S.paused = Math.max(S.paused, full);
 }
 
-/** One team has finished its step: with a timer on, the other team's clock starts. */
+/** One team has finished its step: with a timer on, the other team's clock starts (unless it's already running, or paused). */
 function startClock(S, now) {
-  if (S.settings.timer > 0 && !S.deadline) S.deadline = now + S.settings.timer * 1000;
+  if (S.settings.timer > 0 && !S.deadline && S.paused == null) S.deadline = now + S.settings.timer * 1000;
+}
+
+/** A new step begins (writing clues, or guessing): the clock starts now for both teams, or waits until one team finishes. */
+function stepClock(S, now) {
+  S.paused = null;
+  S.deadline = S.settings.timer > 0 && S.settings.clockFrom === 'start' ? now + S.settings.timer * 1000 : null;
+}
+
+/** Leaves the round's results: to the next round, the tiebreak, or the end. */
+function moveOn(S, now) {
+  for (const t of TEAMS) S.teams[t].ready = null;
+  if (S.after === 'next') startRound(S, now);
+  else if (S.after === 'tiebreak') {
+    S.phase = 'tiebreak';
+    for (const t of TEAMS) S.teams[t].tb = null;
+  } else S.phase = 'over';
 }
 
 /**
@@ -283,6 +350,7 @@ export function expire(S, now = Date.now()) {
       if (!T.clues) T.clues = [TIMEOUT_CLUE, TIMEOUT_CLUE, TIMEOUT_CLUE];
     }
     S.phase = 'guess';
+    stepClock(S, now);
     return true;
   }
   if (S.phase === 'guess') {
@@ -302,6 +370,8 @@ export function expire(S, now = Date.now()) {
 /** Both teams have locked in: score the round, record it and update the scoreboard. */
 function reveal(S) {
   S.deadline = null;
+  S.paused = null;
+  for (const t of TEAMS) S.teams[t].ready = null;
   const result = {};
   for (const k of TEAMS) {
     const T = S.teams[k];
@@ -545,11 +615,7 @@ const ACTIONS = {
 
   shuffle(S, a, { isHost, phase }) {
     if (!isHost || phase !== 'lobby') return 'Only the host can shuffle teams.';
-    const playing = Object.keys(S.players).filter((id) => S.players[id].team !== null);
-    shuffled(playing).forEach((id, i) => {
-      S.players[id].team = TEAMS[i % 2];
-      S.players[id].seq = ++S.seq;
-    });
+    shuffleTeams(S);
   },
 
   kick(S, a, { isHost, phase, now }) {
@@ -574,7 +640,7 @@ const ACTIONS = {
     S.maxRounds = a.n;
   },
 
-  // Any of { packs: [ids], custom: text or [words], timer: seconds }.
+  // Any of { packs: [ids], custom: text or [words], timer: seconds, clockFrom: 'first' | 'start', pause: true | false }.
   settings(S, a, { isHost, phase }) {
     if (!isHost || phase !== 'lobby') return 'Only the host can change the settings.';
     const next = { ...S.settings };
@@ -587,19 +653,43 @@ const ACTIONS = {
       if (!TIMER_CHOICES.includes(a.timer)) return 'Pick no timer, or 30, 60 or 90 seconds.';
       next.timer = a.timer;
     }
+    if (a.clockFrom !== undefined) {
+      if (!CLOCK_FROM.includes(a.clockFrom)) return 'Unknown timer setting.';
+      next.clockFrom = a.clockFrom;
+    }
+    if (a.pause !== undefined) {
+      if (typeof a.pause !== 'boolean') return 'Unknown setting.';
+      next.pause = a.pause;
+    }
     if (wordPool(next).length < MIN_WORDS) return `That leaves fewer than ${MIN_WORDS} words. Pick a pack or add more of your own.`;
     S.settings = next;
   },
 
-  start(S, a, { isHost, phase, words }) {
+  start(S, a, { isHost, phase, words, now }) {
     if (!isHost) return 'Only the host can start the game.';
     if (phase !== 'lobby') return 'The game has already started.';
-    for (const t of TEAMS) {
-      if (members(S, t).filter((id) => S.players[id].online).length < 2) return `${TN[t]} needs at least two players.`;
-    }
     const pool = words || wordPool(S.settings);
-    if (pool.length < MIN_WORDS) return `There are fewer than ${MIN_WORDS} words to deal. Add a word pack.`;
-    startGame(S, pool);
+    const no = startProblem(S, pool);
+    if (no) return no;
+    startGame(S, pool, now);
+  },
+
+  // After a game: straight into the next one, with the same teams or ({ shuffle: true }) shuffled.
+  again(S, a, { isHost, phase, words, now }) {
+    if (!isHost) return 'Only the host can start the next game.';
+    if (phase !== 'over') return 'Finish this game first.';
+    const pool = words || wordPool(S.settings);
+    if (a.shuffle === true) {
+      const online = Object.keys(S.players).filter((id) => S.players[id].team !== null && S.players[id].online);
+      if (online.length < 4) return 'Shuffling needs at least four players online on teams.';
+      if (pool.length < MIN_WORDS) return `There are fewer than ${MIN_WORDS} words to deal. Add a word pack.`;
+      shuffleTeams(S);
+    } else {
+      const no = startProblem(S, pool);
+      if (no) return no;
+    }
+    clearGame(S);
+    startGame(S, pool, now);
   },
 
   clues(S, a, { id, T, phase, now }) {
@@ -614,7 +704,7 @@ const ACTIONS = {
     T.clues = c;
     if (TEAMS.every((t) => S.teams[t].clues)) {
       S.phase = 'guess';
-      S.deadline = null;
+      stepClock(S, now);
     } else startClock(S, now);
   },
 
@@ -632,8 +722,47 @@ const ACTIONS = {
   pass(S, a, { id, k, T, phase, now }) {
     if (phase !== 'clue' || !T || T.enc !== id || T.clues) return 'You can’t pass right now.';
     const next = nextEncryptor(S, k, id);
-    if (next === id) return 'No teammate is online to pass to.';
+    if (!next || !S.players[next].online) return 'No teammate is online to pass to.';
     newEncryptor(S, T, next, now);
+  },
+
+  // The host picks a team's encryptor for this round, before its clues are in: { id }.
+  encryptor(S, a, { isHost, phase, now }) {
+    if (!isHost) return 'Only the host can choose the encryptor.';
+    const target = String(a.id);
+    const team = has(S.players, target) ? S.players[target].team : null;
+    if (!team) return 'Pick a player on a team.';
+    if (phase !== 'clue' || S.teams[team].clues) return 'Choose an encryptor before their team’s clues are in.';
+    if (!S.players[target].online) return `${S.players[target].name} is offline.`;
+    newEncryptor(S, S.teams[team], target, now);
+  },
+
+  // Reminds an encryptor that everyone is waiting for their clues: { team }.
+  nudge(S, a, { id, phase, now }) {
+    if (phase !== 'clue' || !TEAMS.includes(a.team)) return 'Nobody is writing clues right now.';
+    const T = S.teams[a.team];
+    if (T.clues) return `${TN[a.team]}’s clues are already in.`;
+    if (T.enc === id) return 'You’re the one writing these clues.';
+    if (now - T.nudgeAt < NUDGE_EVERY) return `${S.players[T.enc]?.name || 'They'} got a nudge a moment ago.`;
+    T.nudges++;
+    T.nudgeBy = id;
+    T.nudgeAt = now;
+  },
+
+  // The host's clock controls: { pause: true } stops it, { pause: false } starts it again, { add: true } adds ADD_TIME seconds.
+  clock(S, a, { isHost, phase, now }) {
+    if (!isHost) return 'Only the host can change the clock.';
+    if ((phase !== 'clue' && phase !== 'guess') || (!S.deadline && S.paused == null)) return 'The clock isn’t running.';
+    if (a.pause === true && S.deadline) {
+      S.paused = Math.max(0, S.deadline - now);
+      S.deadline = null;
+    } else if (a.pause === false && S.paused != null) {
+      S.deadline = now + S.paused;
+      S.paused = null;
+    } else if (a.add === true) {
+      if (S.deadline) S.deadline = Math.max(S.deadline, now) + ADD_TIME * 1000;
+      else S.paused += ADD_TIME * 1000;
+    }
   },
 
   // Sets clue i's number to v ({ k: 'decode' | 'intercept', i: 0-2, v: 1-4 }), or clears it with v: 0.
@@ -683,17 +812,27 @@ const ACTIONS = {
       if (no) return no;
     }
     T.locked = null;
-    if (!TEAMS.some((t) => S.teams[t].locked)) S.deadline = null; // nobody is waiting any more
+    // nobody is waiting any more, so the clock waits for a team to lock in again (unless it times the whole step)
+    if (!TEAMS.some((t) => S.teams[t].locked) && S.settings.clockFrom !== 'start') {
+      S.deadline = null;
+      S.paused = null;
+    }
   },
 
-  next(S, a, { T, phase }) {
+  // After a round's results. With the pause on, { ready: true } says your team is ready (false takes it back),
+  // and the game moves on once both teams are; otherwise anyone moves everyone on. The host can
+  // move everyone on at any time with { force: true }, for a team that has wandered off.
+  next(S, a, { id, T, phase, isHost, now }) {
     if (phase !== 'reveal') return; // someone else already moved on
+    if (a.force === true) {
+      if (!isHost) return 'Only the host can move everyone on.';
+      return moveOn(S, now);
+    }
     if (!T) return 'The players move the game on.';
-    if (S.after === 'next') startRound(S);
-    else if (S.after === 'tiebreak') {
-      S.phase = 'tiebreak';
-      for (const t of TEAMS) S.teams[t].tb = null;
-    } else S.phase = 'over';
+    if (!S.settings.pause) return moveOn(S, now);
+    T.ready = a.ready === false ? null : id;
+    // a team with nobody online can't say it's ready, so it doesn't hold the game up
+    if (TEAMS.every((t) => S.teams[t].ready || !members(S, t).some((m) => S.players[m].online))) moveOn(S, now);
   },
 
   tb(S, a, { T, phase }) {
@@ -730,11 +869,11 @@ const ACTIONS = {
     if (box.length > CHAT_MAX) box.splice(0, box.length - CHAT_MAX);
   },
 
-  // Back to the waiting room. Team chat goes with the game, so whoever is on a team next time can't read it.
+  // Back to the waiting room, from the end of a game or in the middle of one (which then doesn't count on the scoreboard).
   reset(S, a, { isHost }) {
     if (!isHost) return 'Only the host can do that.';
-    for (const t of TEAMS) S.teams[t] = newTeam();
-    Object.assign(S, { phase: 'lobby', round: 0, deadline: null, result: null, after: null, winner: null, reason: '', tbResult: null, asks: {} });
+    clearGame(S);
+    S.phase = 'lobby';
   },
 
   clearStats(S, a, { isHost, phase }) {
@@ -806,6 +945,10 @@ export function viewFor(S, id, now = Date.now()) {
       notes: mine ? T.notes : null,
       // for the encryptor: ms until they may decode and lock in alone (0 = now), or null while a teammate is around
       soloIn: mine && ph === 'guess' && T.enc === id ? soloWait(S, k, id, now) : null,
+      ready: ph === 'reveal' && !!T.ready,
+      readyBy: ph === 'reveal' ? T.ready : null,
+      nudges: ph === 'clue' ? T.nudges : 0,
+      nudgeBy: ph === 'clue' ? T.nudgeBy : null,
     };
   }
 
@@ -820,11 +963,14 @@ export function viewFor(S, id, now = Date.now()) {
     settings: {
       packs: S.settings.packs,
       timer: S.settings.timer,
+      clockFrom: S.settings.clockFrom,
+      pause: S.settings.pause,
       customCount: S.settings.custom.length,
       custom: id === S.host ? S.settings.custom : null, // a short custom list would give the game away
       poolSize: wordPool(S.settings).length,
     },
     deadlineIn: S.deadline ? Math.max(0, S.deadline - now) : null, // ms left on the clock
+    pausedLeft: live && S.paused != null ? S.paused : null, // ms left on a clock the host has paused
     players,
     spectators: members(S, null),
     teams,
