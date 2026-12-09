@@ -1,0 +1,603 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crosstalk</title>
+<meta name="description" content="Crosstalk is an online team word game for 4 to 16 players. Give clues your team can decode without letting the other team intercept your code.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=Saira+Stencil+One&display=swap" rel="stylesheet">
+<style>
+/* VOICE: game-night poster: punchy, playful, readable at a glance mid-argument.
+   IDEA: a two-station radio console. Each team's secret words sit on numbered preset keys; clues pile up under them like a transmission log.
+   PICTURE: the four preset keys (stencil digits, dark dial windows) and the yellow code ticket the encryptor is handed.
+   COLOUR and TYPE: lilac-white by day, ink-violet by night; coral vs cobalt teams; sun-yellow code tape. Saira Stencil One + Instrument Sans.
+   LAYOUT: score bar on top; the current step, then both boards, on the left; players and chat on the right; one column under 900px. */
+:root{color-scheme:light dark;
+--bg:light-dark(#f2eef8,#141019);--panel:light-dark(#fff,#1e1828);--ink:light-dark(#1b1526,#f2edf9);
+--mute:light-dark(#5f576d,#aba1bd);--line:light-dark(#e0d8ea,#342a45);
+--A:#ff5a44;--Aink:#2b0c07;--Asoft:light-dark(#ffe4de,#3a1913);--Atext:light-dark(#c2321f,#ff8f7e);
+--B:#3b63ff;--Bink:#fff;--Bsoft:light-dark(#e0e7ff,#19214b);--Btext:light-dark(#2445d4,#93a9ff);
+--sun:#ffcf3f;--win:#120e19;--wink:#f6f1ff;--ok:light-dark(#137a43,#5fd897);--bad:light-dark(#c0262d,#ff7a80);
+--disp:"Saira Stencil One",Impact,"Arial Narrow Bold",sans-serif;--body:"Instrument Sans",system-ui,-apple-system,"Segoe UI",sans-serif}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 var(--body);overflow-x:clip}
+button,input,select{font:inherit;color:inherit}
+[hidden]{display:none!important}
+h1,h2,h3,h4{text-wrap:balance}
+.tA{--t:var(--A);--tink:var(--Aink);--tsoft:var(--Asoft);--ttext:var(--Atext)}
+.tB{--t:var(--B);--tink:var(--Bink);--tsoft:var(--Bsoft);--ttext:var(--Btext)}
+.mute{color:var(--mute)}
+.btn{min-height:44px;padding:9px 18px;border-radius:12px;border:2px solid var(--ink);background:var(--ink);color:var(--bg);font-weight:700;cursor:pointer;white-space:nowrap}
+.btn.ghost{background:transparent;color:var(--ink);border-color:color-mix(in srgb,var(--ink) 30%,transparent)}
+.btn.team{background:var(--t);border-color:var(--t);color:var(--tink)}
+.btn.sm{min-height:38px;padding:6px 12px;font-size:15px}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+.btn:not(:disabled):active{transform:translateY(1px)}
+:focus-visible{outline:3px solid var(--sun);outline-offset:2px}
+input[type=text],select{min-height:46px;font-size:16px;padding:10px 14px;border-radius:12px;border:2px solid var(--line);background:var(--panel);width:100%}
+input[type=text]:focus{border-color:var(--ink);outline:none}
+.field{display:flex;flex-direction:column;gap:6px;font-weight:600}
+.field span{font-size:15px}
+.actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:18px}
+.sw{display:inline-block;width:12px;height:12px;border-radius:4px;background:var(--t);flex:none}
+
+/* landing */
+.landing{max-width:1220px;margin:0 auto;padding:clamp(24px,5vw,64px) max(5vw,16px);display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.25fr);grid-template-areas:"title demo" "form demo" "rules rules";gap:20px clamp(24px,5vw,64px);align-items:start}
+.hero{grid-area:title;align-self:end;container-type:inline-size}
+.logo{font:400 clamp(52px,18cqi,116px)/.88 var(--disp);margin:0 0 14px;letter-spacing:.005em}
+.logo span{color:var(--A)}.logo span+span{color:var(--B)}
+.lede{font-size:19px;max-width:34ch;margin:0}
+.enter{grid-area:form;display:flex;flex-direction:column;gap:14px;background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:20px}
+.joinrow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:end}
+#code{text-transform:uppercase;letter-spacing:.2em;font-weight:700}
+.or{display:flex;align-items:center;gap:10px;color:var(--mute);font-size:14px}.or::before,.or::after{content:"";flex:1;height:1px;background:var(--line)}
+.err{color:var(--bad);font-weight:600;margin:0}
+.demo{grid-area:demo;background:radial-gradient(120% 80% at 0% 0%,rgba(255,90,68,.28),transparent 60%),radial-gradient(120% 80% at 100% 100%,rgba(59,99,255,.32),transparent 60%),var(--win);color:var(--wink);border-radius:28px;padding:clamp(18px,3vw,30px);display:flex;flex-direction:column;gap:22px;box-shadow:0 24px 60px -30px rgba(20,10,40,.7)}
+.demo .lbl{font-size:14px;color:#cfc6e0;margin:0 0 8px}
+.demo-mid{display:flex;flex-wrap:wrap;align-items:center;gap:18px 26px}
+.demo-clues{display:flex;flex-direction:column;gap:6px;font-size:20px;font-weight:600}
+.demo-clues b{font:400 22px/1 var(--disp);color:var(--sun);display:inline-block;width:1.2em}
+.rules{grid-area:rules;background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:6px 20px}
+.rules summary{cursor:pointer;font-weight:700;font-size:19px;padding:12px 0;min-height:44px}
+.rules ol{padding-left:1.3em;margin:0 0 14px;max-width:70ch}.rules li{margin-bottom:6px}
+
+/* keys + ticket (shared by demo and boards) */
+.keys{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.key{display:flex;flex-direction:column;gap:8px}
+.cap{container-type:inline-size;background:var(--t);color:var(--tink);border-radius:14px;padding:8px 8px 10px;box-shadow:0 4px 0 color-mix(in srgb,var(--t) 55%,#000),inset 0 1px 0 rgba(255,255,255,.4)}
+.cap .n{font:400 30px/1 var(--disp);display:block;margin:0 0 6px 4px}
+.win{display:flex;align-items:center;justify-content:center;min-height:42px;background:var(--win);color:var(--wink);border-radius:8px;padding:6px;font-weight:700;letter-spacing:.02em;text-transform:uppercase;font-size:clamp(13px,11cqi,16px);text-align:center;overflow-wrap:anywhere;line-height:1.15;box-shadow:inset 0 2px 7px rgba(0,0,0,.7)}
+.win .q{font:400 22px/1 var(--disp);color:#8d82a3}
+.ticket{display:inline-flex;gap:8px;background:var(--sun);padding:10px 12px;border-radius:12px;transform:rotate(-1.5deg);box-shadow:0 5px 0 #c29012;flex:none}
+.dig{background:#1b1526;color:#ffe7a0;border-radius:8px;min-width:64px;padding:6px 6px 8px;text-align:center}
+.dig b{display:block;font:400 46px/1 var(--disp)}
+.dig span{display:block;font-size:13px;font-weight:700;text-transform:uppercase;overflow-wrap:anywhere;max-width:84px;margin:auto}
+.ticket.sm .dig{min-width:40px;padding:4px}.ticket.sm .dig b{font-size:28px}
+
+/* game shell */
+.bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;padding:10px max(3vw,16px);background:var(--panel);border-bottom:1px solid var(--line)}
+.brand{font:400 30px/1 var(--disp)}
+.scores{display:flex;flex-wrap:wrap;gap:8px;flex:1 1 auto}
+.score{display:flex;align-items:center;gap:10px;padding:6px 12px;border-radius:12px;background:var(--tsoft);font-size:15px}
+.score.mine{box-shadow:inset 0 0 0 2px var(--t)}
+.tok{display:flex;align-items:center;gap:5px}.tok small{font-size:13px;color:var(--mute)}
+.pips{display:inline-flex;gap:3px}.pips i{width:13px;height:13px;border-radius:50%;border:2px solid color-mix(in srgb,var(--ink) 35%,transparent)}
+.pips i.i{background:var(--sun);border-color:#b8870c}.pips i.f{background:var(--bad);border-color:var(--bad)}
+.round{font-weight:700;white-space:nowrap}.meta{display:flex;align-items:center;gap:10px 14px;margin-left:auto}.rm{display:none}
+.chip{min-height:38px;border-radius:10px;border:2px dashed color-mix(in srgb,var(--ink) 35%,transparent);background:none;padding:4px 10px;cursor:pointer}
+.chip b{font-family:var(--disp);font-weight:400;font-size:20px;letter-spacing:.08em}
+.net{background:var(--sun);color:#1b1526;text-align:center;font-weight:700;padding:8px 16px}
+.wrap{max-width:1340px;margin:0 auto;padding:20px max(3vw,16px) 48px;display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:20px;align-items:start}
+.mainc{display:flex;flex-direction:column;gap:20px}
+.side{display:flex;flex-direction:column;gap:16px}
+.panel,.card,.board{background:var(--panel);border:1px solid var(--line);border-radius:20px}
+.panel{padding:clamp(16px,3vw,28px)}
+.panel h2{font-size:clamp(26px,3.2vw,32px);line-height:1.1;margin:0 0 6px}
+.panel p{margin:4px 0}
+.card{padding:16px}
+.ct{margin:0 0 10px;font-size:19px}
+.board{padding:16px}
+.board h2{font-size:20px;margin:0 0 12px;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px}
+.board h2 small{font-size:14px;font-weight:500;color:var(--mute)}
+.log{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}
+.log li{display:flex;justify-content:space-between;align-items:baseline;gap:6px;background:var(--tsoft);border-radius:8px;padding:5px 8px;font-size:15px;font-weight:600;overflow-wrap:anywhere}
+.log small{color:var(--mute);font-size:13px;font-weight:500;flex:none}
+.log li.none{background:none;color:var(--mute);font-weight:400;font-size:14px;padding:2px 4px}
+
+/* lobby */
+.lobby-top{display:flex;flex-wrap:wrap;justify-content:space-between;gap:16px;align-items:flex-start}
+.codebox{display:flex;flex-direction:column;align-items:flex-start;gap:4px;background:var(--sun);color:#1b1526;border-radius:16px;padding:12px 16px;transform:rotate(1deg)}
+.codebox span{font-size:14px;font-weight:600}
+.codebox b{font:400 44px/1 var(--disp);letter-spacing:.12em}
+.codebox .btn{border-color:#1b1526;color:#1b1526;background:transparent}
+.tcols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:18px}
+.tcol{background:var(--tsoft);border-radius:16px;padding:14px;display:flex;flex-direction:column;gap:10px}
+.tcol h3{margin:0;display:flex;align-items:center;gap:8px;font-size:20px}
+.tcol h3 small{font-size:14px;font-weight:500;color:var(--mute);margin-left:auto}
+.here{font-weight:600;color:var(--ttext);margin:0}
+.ppl{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}
+.ppl li{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-height:30px}
+.ppl em{font-style:normal;font-size:13px;padding:1px 7px;border-radius:99px;background:color-mix(in srgb,var(--ink) 10%,transparent)}
+.ppl em.enc{background:var(--sun);color:#1b1526;font-weight:700}
+.pn{font-weight:600}
+.dot{width:9px;height:9px;border-radius:50%;background:color-mix(in srgb,var(--ink) 25%,transparent);flex:none}.dot.on{background:#2fbf6b}
+.x{margin-left:auto;background:none;border:0;color:var(--mute);text-decoration:underline;cursor:pointer;min-height:30px;font-size:14px}
+.pteam{margin-bottom:10px}.pteam h4{margin:0 0 4px;display:flex;align-items:center;gap:8px;font-size:16px}
+select{width:auto}
+.sel{display:flex;align-items:center;gap:8px;font-weight:600}
+
+/* phases */
+.status{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px!important}
+.st{display:inline-flex;align-items:center;gap:7px;padding:5px 11px;border-radius:99px;background:var(--tsoft);font-size:14px;font-weight:600}
+.st.done::after{content:"✓";color:var(--ok);font-weight:800}
+.encgrid{display:grid;grid-template-columns:auto minmax(0,1fr);gap:22px;align-items:start;margin-top:16px}
+.clues{display:flex;flex-direction:column;gap:12px}
+.clues .field b{font-family:var(--disp);font-weight:400;font-size:20px;color:var(--ttext)}
+.sig{display:inline-flex;align-items:flex-end;gap:4px;height:28px;margin-right:12px;vertical-align:middle}
+.sig i{width:6px;border-radius:3px;background:var(--t);animation:sig 1.2s ease-in-out infinite}
+.sig i:nth-child(1){height:30%}.sig i:nth-child(2){height:55%;animation-delay:.15s}.sig i:nth-child(3){height:80%;animation-delay:.3s}.sig i:nth-child(4){height:100%;animation-delay:.45s}
+@keyframes sig{0%,100%{opacity:.25}50%{opacity:1}}
+@media (prefers-reduced-motion:reduce){.sig i{animation:none}}
+.wait{display:flex;align-items:center;margin-top:8px}
+.tx{border-radius:16px;padding:12px 14px;background:var(--tsoft);margin-top:14px}
+.tx h3{margin:0 0 4px;font-size:19px;display:flex;align-items:center;gap:8px}
+.tx p.note{font-size:15px;color:var(--mute);margin:0 0 6px}
+.row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;padding:8px 0;border-top:1px solid color-mix(in srgb,var(--t) 30%,transparent)}
+.row:first-of-type{border-top:0}
+.clue{font-weight:700;font-size:19px;overflow-wrap:anywhere}
+.pick{display:flex;gap:6px;flex:none}
+.d{width:44px;height:44px;border-radius:10px;border:2px solid color-mix(in srgb,var(--ink) 22%,transparent);background:var(--panel);font:400 24px/1 var(--disp);cursor:pointer;padding:0}
+.d.on{background:var(--t);border-color:var(--t);color:var(--tink)}
+.d:disabled{cursor:default}.d:disabled:not(.on){opacity:.5}
+.mycode{display:flex;align-items:center;gap:12px;margin-top:12px;font-weight:600}
+.results{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:14px}
+.res{background:var(--tsoft);border-radius:16px;padding:14px;display:flex;flex-direction:column;gap:8px}
+.res h3{margin:0;font-size:19px}.res h3 small{display:block;font-size:14px;font-weight:500;color:var(--mute)}
+.rclues{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:3px}
+.rclues li{font-weight:600}.rclues b{font:400 20px/1 var(--disp);color:var(--ttext);display:inline-block;width:1.3em}.rclues small{color:var(--mute);font-weight:500}
+.ok{color:var(--ok);font-weight:700;margin:0}.bad{color:var(--bad);font-weight:700;margin:0}
+.verdict{margin-top:14px;padding:12px 14px;border-radius:14px;background:var(--sun);color:#1b1526;font-weight:700}
+.banner{border-radius:18px;padding:18px 20px;background:var(--t,var(--ink));color:var(--tink,var(--bg))}
+.banner h2{font:400 clamp(40px,6vw,56px)/1 var(--disp);margin:0 0 6px}
+.banner p{margin:0;font-weight:600}
+.tbgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:14px}
+.tbgrid .actions{grid-column:1/-1;margin-top:4px}
+.tbres{background:var(--tsoft);border-radius:16px;padding:14px}.tbres h3{margin:0 0 6px;font-size:18px}.tbres ul{margin:0;padding-left:1.1em}
+.howto ol{padding-left:1.2em;margin:0;font-size:15px}.howto li{margin-bottom:6px}
+
+/* chat */
+.chat{display:flex;flex-direction:column;height:min(480px,70vh);padding:0;overflow:hidden}
+.tabs{display:flex;border-bottom:1px solid var(--line)}
+.tabs button{flex:1;min-height:46px;border:0;background:none;font-weight:700;cursor:pointer;border-bottom:3px solid transparent;color:var(--mute)}
+.tabs button[aria-selected=true]{color:var(--ink);border-bottom-color:var(--t,var(--ink))}
+.badge{display:inline-block;min-width:20px;padding:0 6px;margin-left:6px;border-radius:99px;background:var(--sun);color:#1b1526;font-size:13px}
+.chatlog{flex:1;overflow-y:auto;padding:12px 14px;display:flex;flex-direction:column;gap:6px}
+.msg{margin:0;overflow-wrap:anywhere;font-size:15px}.msg b{color:var(--ttext,var(--ink))}
+.chatin{display:flex;gap:8px;padding:10px;border-top:1px solid var(--line)}
+#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:12px 18px;border-radius:12px;font-weight:600;max-width:min(92vw,480px);z-index:20;box-shadow:0 10px 30px rgba(0,0,0,.3)}
+footer{max-width:1220px;margin:0 auto;padding:0 max(5vw,16px) 32px;font-size:14px;color:var(--mute)}
+
+@media (min-width:901px){.bar{position:sticky;top:0;z-index:5}.side{position:sticky;top:84px}}
+@media (max-width:900px){
+  .landing{grid-template-columns:minmax(0,1fr);grid-template-areas:"title" "demo" "form" "rules"}
+  .wrap{grid-template-columns:minmax(0,1fr)}
+}
+@media (max-width:600px){
+  .keys{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .tcols,.results,.tbgrid{grid-template-columns:minmax(0,1fr)}
+  .encgrid{grid-template-columns:minmax(0,1fr)}
+  .bar{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 10px;padding:10px 14px}.brand{font-size:26px;grid-row:1}.meta{gap:8px;grid-row:1;grid-column:2}.meta .round{display:none}
+  .scores{grid-row:2;grid-column:1/-1;flex-direction:column;gap:6px}.score{padding:5px 10px}.rm{display:block;grid-row:3;grid-column:1/-1;font-size:14px;font-weight:700;color:var(--mute)}
+  .dig{min-width:54px}.dig b{font-size:38px}
+  .joinrow{grid-template-columns:minmax(0,1fr)}
+  .lede{font-size:17px}
+}
+</style>
+</head>
+<body>
+
+<section id="landing" class="landing">
+  <div class="hero">
+    <h1 class="logo"><span>Cross</span><span>talk</span></h1>
+    <p class="lede">The team word game where you give clues your friends will crack and your rivals won’t. For 4 to 16 players, each on their own screen.</p>
+  </div>
+
+  <div class="demo tA" aria-hidden="true">
+    <div>
+      <p class="lbl">Coral’s secret words. Only Coral can see them.</p>
+      <div class="keys">
+        <div class="key"><div class="cap"><b class="n">1</b><span class="win">Anchor</span></div></div>
+        <div class="key"><div class="cap"><b class="n">2</b><span class="win">Comet</span></div></div>
+        <div class="key"><div class="cap"><b class="n">3</b><span class="win">Velvet</span></div></div>
+        <div class="key"><div class="cap"><b class="n">4</b><span class="win">Orchard</span></div></div>
+      </div>
+    </div>
+    <div class="demo-mid">
+      <div class="ticket"><div class="dig"><b>3</b></div><div class="dig"><b>1</b></div><div class="dig"><b>4</b></div></div>
+      <div class="demo-clues"><span><b>3</b> plush</span><span><b>1</b> moor</span><span><b>4</b> cider</span></div>
+    </div>
+    <div class="tB">
+      <p class="lbl">What Cobalt sees: just the clues, piling up round after round.</p>
+      <div class="keys">
+        <div class="key"><div class="cap"><b class="n">1</b><span class="win"><span class="q">?</span></span></div></div>
+        <div class="key"><div class="cap"><b class="n">2</b><span class="win"><span class="q">?</span></span></div></div>
+        <div class="key"><div class="cap"><b class="n">3</b><span class="win"><span class="q">?</span></span></div></div>
+        <div class="key"><div class="cap"><b class="n">4</b><span class="win"><span class="q">?</span></span></div></div>
+      </div>
+    </div>
+  </div>
+
+  <form id="enter" class="enter" autocomplete="off">
+    <label class="field"><span>Your name</span><input id="name" type="text" maxlength="20" placeholder="What should friends call you?"></label>
+    <button class="btn" type="button" data-act="create">Create a room</button>
+    <div class="or">or join a friend’s room</div>
+    <div class="joinrow">
+      <label class="field"><span>Room code</span><input id="code" type="text" maxlength="5" placeholder="ABCDE" inputmode="text" autocapitalize="characters"></label>
+      <button class="btn ghost" type="submit">Join room</button>
+    </div>
+    <button class="btn ghost" type="button" data-act="rejoin" id="rejoin" hidden></button>
+    <p class="err" id="err" role="alert" hidden></p>
+    <p class="mute" style="font-size:14px;margin:0">Everyone needs this same page. Put it on a website, or send the file to your friends to open in a browser. Whoever creates the room keeps their tab open: their browser runs the game.</p>
+  </form>
+
+  <details class="rules">
+    <summary>How to play</summary>
+    <ol>
+      <li><b>Two teams, Coral and Cobalt</b>, with at least two players each. Each team gets four secret words, numbered 1 to 4. Only your own team sees them.</li>
+      <li><b>Each round, one player per team is the encryptor</b> (it rotates). They get a secret three-digit code such as 3·1·4 and write one clue for each digit’s word, in that order.</li>
+      <li><b>When both teams have sent their clues</b>, each team works out two things at once: its own code (the encryptor stays quiet) and, from round 2 on, the other team’s code.</li>
+      <li><b>Crack the other team’s code</b> and you earn an intercept. <b>Miss your own team’s code</b> and you take a fumble.</li>
+      <li><b>Two intercepts wins. Two fumbles loses.</b> If neither happens within the round limit, or both teams finish together, the score is intercepts minus fumbles. Still tied? Each team tries to name the other team’s four words.</li>
+      <li><b>Every clue stays on the board.</b> Give clues your team will get without building a pattern the other team can read.</li>
+    </ol>
+  </details>
+</section>
+
+<div id="game" hidden></div>
+<div id="toast" role="status" aria-live="polite" hidden></div>
+<footer id="foot">Players connect to each other directly through the free PeerJS service. Nothing is stored online.</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+{
+// ===== LOGIC START =====
+const TEAMS=['A','B'],OPP={A:'B',B:'A'},TN={A:'Coral',B:'Cobalt'};
+const WIN=2,ICP_FROM=2,MAXP=16,CHATMAX=60;
+const WORDS=('anchor apple arrow attic avalanche bakery balloon bamboo bandage banjo barrel basket battery beach beard bee bell bicycle blanket blizzard bone book bottle bowl bracelet bread brick bridge broom bubble bucket butterfly button cactus cake camel camera candle cannon canoe canyon carpet carrot castle cathedral cave cello chain chalk cherry chess chimney chocolate circus cliff clock cloud coconut coffee comet compass cookie copper coral crayon crown crystal cupboard curtain cushion dagger desert diamond dinosaur doctor dolphin dragon drum eagle earthquake echo eclipse elephant elevator engine envelope feather fence ferry fireworks flag flute fog forest fountain fox frog galaxy garden ghost giant glacier glove goat gold guitar hammer harbor harp helmet honey horizon horse hospital hotel island ivory jacket jelly jungle kangaroo kettle key kitchen kite knight ladder lake lantern lava lemon library lighthouse lightning lion lizard lobster lock magnet mailbox map marble mask maze medal mermaid meteor microscope mirror monkey moon mountain mud museum mushroom needle nest newspaper ninja oasis ocean octopus orchestra owl paint palace panda parachute parrot passport peach pearl pencil penguin piano pickle pillow pilot pirate pizza planet plum pocket popcorn potato pumpkin puzzle pyramid queen rabbit radio railway rain rainbow robot rocket rope ruby saddle sail salt sandwich satellite saw scarecrow scissors shadow shark shell ship shoe silk skeleton skull sled snail snow soap spider sponge spoon stadium star statue storm submarine sugar sun swamp sword tank telescope temple tent theater thunder ticket tiger toast tomato tornado torch tower tractor treasure tree trumpet tunnel turtle umbrella unicorn vampire vault violin volcano waffle wallet wand waterfall whale wheel whistle window wizard wolf yacht zebra zipper').split(' ');
+const PERMS=[];for(let a=1;a<5;a++)for(let b=1;b<5;b++)for(let c=1;c<5;c++)if(a!==b&&b!==c&&a!==c)PERMS.push([a,b,c]);
+const rnd=n=>Math.floor(Math.random()*n);
+const shuffle=a=>{a=a.slice();for(let i=a.length-1;i>0;i--){const j=rnd(i+1);[a[i],a[j]]=[a[j],a[i]]}return a};
+const clean=(s,n)=>String(s??'').replace(/\s+/g,' ').trim().slice(0,n);
+const same=(a,b)=>!!a&&!!b&&a.length===b.length&&a.every((x,i)=>x===b[i]);
+const fmt=n=>n>0?'+'+n:n<0?'−'+(-n):'0';
+function newTeam(){return{words:[],enc:null,code:null,clues:null,used:[],draft:{decode:[0,0,0],intercept:[0,0,0]},locked:null,intercepts:0,fumbles:0,history:[],chat:[],tb:null}}
+function newGame(room,host){return{v:1,room,host,phase:'lobby',round:0,maxRounds:8,seq:0,players:{},teams:{A:newTeam(),B:newTeam()},chat:[],result:null,after:null,winner:null,reason:'',tbResult:null}}
+function members(S,k){return Object.keys(S.players).filter(id=>S.players[id].team===k).sort((a,b)=>S.players[a].seq-S.players[b].seq)}
+function addPlayer(S,cid,name){const a=members(S,'A').length,b=members(S,'B').length;S.players[cid]={name:clean(name,20)||'Player',team:a<=b?'A':'B',online:true,seq:++S.seq}}
+function pickEnc(S,k,prev){const m=members(S,k);if(!m.length)return null;const i=m.indexOf(prev);for(let j=1;j<=m.length;j++){const id=m[(i+j+m.length)%m.length];if(S.players[id].online)return id}return m[(i+1+m.length)%m.length]}
+function startRound(S){S.round++;S.phase='clue';S.result=null;S.after=null;S.winner=null;S.reason='';
+  for(const k of TEAMS){const T=S.teams[k];T.enc=pickEnc(S,k,T.enc);let pool=PERMS.filter(p=>!T.used.includes(p.join('')));if(!pool.length)pool=PERMS;
+    T.code=pool[rnd(pool.length)].slice();T.used.push(T.code.join(''));T.clues=null;T.draft={decode:[0,0,0],intercept:[0,0,0]};T.locked=null;T.tb=null}}
+function startGame(S,words){const w=shuffle(words).slice(0,8);
+  for(const k of TEAMS){const chat=S.teams[k].chat;S.teams[k]=Object.assign(newTeam(),{chat})}
+  S.teams.A.words=w.slice(0,4);S.teams.B.words=w.slice(4,8);S.round=0;S.tbResult=null;startRound(S)}
+function reveal(S){const res={};
+  for(const k of TEAMS){const T=S.teams[k],O=S.teams[OPP[k]],dec=T.locked.decode,icp=O.locked.intercept;
+    res[k]={code:T.code.slice(),clues:T.clues.slice(),enc:T.enc,decode:dec,intercept:icp,decOk:same(dec,T.code),icpOk:same(icp,T.code)};
+    T.history.push(Object.assign({r:S.round},res[k]))}
+  for(const k of TEAMS){if(!res[k].decOk)S.teams[k].fumbles++;if(res[k].icpOk)S.teams[OPP[k]].intercepts++}
+  S.result=res;S.phase='reveal';
+  const A=S.teams.A,B=S.teams.B,aw=A.intercepts>=WIN||B.fumbles>=WIN,bw=B.intercepts>=WIN||A.fumbles>=WIN;
+  if(aw!==bw){const w=aw?'A':'B',l=OPP[w];S.after='over';S.winner=w;S.reason=S.teams[w].intercepts>=WIN?`${TN[w]} intercepted two codes.`:`${TN[l]} fumbled two of its own codes.`}
+  else if(aw||S.round>=S.maxRounds){const sa=A.intercepts-A.fumbles,sb=B.intercepts-B.fumbles,why=aw?'Both teams finished in the same round':`That was the last of ${S.maxRounds} rounds`;
+    if(sa!==sb){S.after='over';S.winner=sa>sb?'A':'B';S.reason=`${why}, so it comes down to intercepts minus fumbles: ${TN.A} ${fmt(sa)}, ${TN.B} ${fmt(sb)}.`}
+    else{S.after='tiebreak';S.reason=`${why}, and both teams are on ${fmt(sa)} (intercepts minus fumbles).`}}
+  else S.after='next'}
+const norm=s=>clean(s,40).toLowerCase().replace(/[^a-z0-9]/g,'');
+const wordMatch=(a,b)=>{a=norm(a);b=norm(b);return!!a&&(a===b||a+'s'===b||b+'s'===a||a+'es'===b||b+'es'===a)};
+function resolveTb(S){const r={};
+  for(const k of TEAMS){const g=S.teams[k].tb.guess,m=S.teams[OPP[k]].words.map((w,i)=>wordMatch(g[i],w));r[k]={m,n:m.filter(Boolean).length}}
+  S.tbResult=r;S.phase='over';
+  if(r.A.n!==r.B.n){S.winner=r.A.n>r.B.n?'A':'B';S.reason=`Tiebreak: ${TN.A} named ${r.A.n} of ${TN.B}’s words and ${TN.B} named ${r.B.n} of ${TN.A}’s.`}
+  else{S.winner=null;S.reason=`Tiebreak: both teams named ${r.A.n} of the other’s words.`}}
+function act(S,cid,a,words=WORDS){
+  const p=S.players[cid];if(!p||!a||typeof a!=='object')return'You’re not in this room.';
+  const k=p.team,T=k?S.teams[k]:null,ph=S.phase,host=cid===S.host,int=(x,lo,hi)=>Number.isInteger(x)&&x>=lo&&x<=hi;
+  switch(a.type){
+  case'team':if(ph!=='lobby')return'Teams are set once the game starts.';if(!TEAMS.includes(a.team))return'Unknown team.';p.team=a.team;p.seq=++S.seq;return null;
+  case'shuffle':{if(!host||ph!=='lobby')return'Only the host can shuffle teams.';shuffle(Object.keys(S.players)).forEach((id,i)=>{S.players[id].team=TEAMS[i%2];S.players[id].seq=++S.seq});return null}
+  case'kick':{if(!host)return'Only the host can remove players.';const id=String(a.id);if(id===S.host||!S.players[id])return'Can’t remove that player.';delete S.players[id];
+    if(ph==='clue')for(const t of TEAMS){const X=S.teams[t];if(X.enc===id&&!X.clues)X.enc=pickEnc(S,t,null)}return null}
+  case'rounds':if(!host||ph!=='lobby')return'Only the host can change that.';if(![6,8,10].includes(a.n))return'Pick 6, 8 or 10 rounds.';S.maxRounds=a.n;return null;
+  case'start':{if(!host)return'Only the host can start the game.';if(ph!=='lobby')return'The game has already started.';
+    for(const t of TEAMS)if(members(S,t).filter(id=>S.players[id].online).length<2)return`${TN[t]} needs at least two players.`;startGame(S,words);return null}
+  case'clues':{if(ph!=='clue'||!T||T.enc!==cid)return'It’s not your turn to write clues.';if(T.clues)return'Your clues are already sent.';
+    const c=Array.isArray(a.clues)?a.clues.map(x=>clean(x,40)):[];if(c.length!==3||c.some(x=>!x))return'Write all three clues.';
+    T.clues=c;if(TEAMS.every(t=>S.teams[t].clues))S.phase='guess';return null}
+  case'takeover':{if(ph!=='clue'||!T||T.clues)return'You can’t take over right now.';if(T.enc===cid)return null;if(S.players[T.enc]&&S.players[T.enc].online)return'Your encryptor is still connected.';T.enc=cid;return null}
+  case'pass':{if(ph!=='clue'||!T||T.enc!==cid||T.clues)return'You can’t pass right now.';const n=pickEnc(S,k,cid);if(n===cid)return'No teammate is online to pass to.';T.enc=n;return null}
+  case'pick':{if(ph!=='guess'||!T)return'It’s not time to guess yet.';if(T.locked)return'Your team has locked in. Unlock to change it.';
+    const w=a.k;if(w!=='decode'&&w!=='intercept')return'Unknown guess.';if(w==='intercept'&&S.round<ICP_FROM)return'No intercepts in round 1.';
+    if(w==='decode'&&T.enc===cid)return'You wrote these clues, so your team decodes them.';if(!int(a.i,0,2)||!int(a.v,1,4))return'Unknown guess.';
+    const d=T.draft[w].slice();if(d[a.i]===a.v)d[a.i]=0;else{const j=d.indexOf(a.v);if(j>=0)d[j]=0;d[a.i]=a.v}T.draft[w]=d;return null}
+  case'lock':{if(ph!=='guess'||!T)return'It’s not time to guess yet.';if(T.locked)return null;const full=x=>x.every(v=>v>0),icp=S.round>=ICP_FROM;
+    if(!full(T.draft.decode))return'Pick a number for each of your own team’s clues.';if(icp&&!full(T.draft.intercept))return`Pick a number for each of ${TN[OPP[k]]}’s clues.`;
+    T.locked={decode:T.draft.decode.slice(),intercept:icp?T.draft.intercept.slice():null};if(TEAMS.every(t=>S.teams[t].locked))reveal(S);return null}
+  case'unlock':if(ph!=='guess'||!T||!T.locked)return'Nothing to unlock.';T.locked=null;return null;
+  case'next':if(ph!=='reveal')return null;if(S.after==='next')startRound(S);else if(S.after==='tiebreak'){S.phase='tiebreak';for(const t of TEAMS)S.teams[t].tb=null}else S.phase='over';return null;
+  case'tb':{if(ph!=='tiebreak'||!T)return'It’s not tiebreak time.';if(T.tb)return'Your team has already locked in.';
+    const g=Array.isArray(a.words)?a.words.map(x=>clean(x,30)):[];if(g.length!==4||g.every(x=>!x))return'Name at least one of their words.';
+    T.tb={guess:g};if(TEAMS.every(t=>S.teams[t].tb))resolveTb(S);return null}
+  case'chat':{const text=clean(a.text,240);if(!text)return null;const box=a.ch==='team'&&T?T.chat:S.chat;box.push({from:cid,text,ts:Date.now()});if(box.length>CHATMAX)box.splice(0,box.length-CHATMAX);return null}
+  case'reset':{if(!host)return'Only the host can do that.';for(const t of TEAMS){const chat=S.teams[t].chat;S.teams[t]=Object.assign(newTeam(),{chat})}
+    Object.assign(S,{phase:'lobby',round:0,result:null,after:null,winner:null,reason:'',tbResult:null});return null}
+  }
+  return'Unknown action.'}
+function viewFor(S,cid){
+  const p=S.players[cid],my=p?p.team:null,ph=S.phase,live=ph==='clue'||ph==='guess',end=ph==='reveal'||ph==='tiebreak'||ph==='over';
+  const players={};for(const id in S.players){const q=S.players[id];players[id]={name:q.name,team:q.team,online:q.online}}
+  const teams={};
+  for(const k of TEAMS){const T=S.teams[k],mine=k===my;
+    teams[k]={members:members(S,k),enc:T.enc,words:mine||ph==='over'?T.words:null,code:mine&&live&&T.enc===cid?T.code:null,
+      clues:ph==='clue'&&!mine?null:T.clues,sent:!!T.clues,draft:mine?T.draft:null,locked:!!T.locked,myLock:mine?T.locked:null,
+      intercepts:T.intercepts,fumbles:T.fumbles,history:T.history,chat:mine?T.chat:[],tb:mine||ph==='over'?T.tb:null,tbIn:!!T.tb}}
+  return{room:S.room,host:S.host,me:cid,myTeam:my,phase:ph,round:S.round,maxRounds:S.maxRounds,players,teams,chat:S.chat,
+    result:ph==='reveal'?S.result:null,after:ph==='reveal'?S.after:null,winner:end?S.winner:null,reason:end?S.reason:'',tbResult:ph==='over'?S.tbResult:null}}
+// ===== LOGIC END =====
+
+// ===== NETWORK =====
+const PREFIX='crosstalk-v1-',PEER_OPTS={debug:0};
+const SS=(()=>{try{return window.sessionStorage}catch(e){return null}})(),LS=(()=>{try{return window.localStorage}catch(e){return null}})();
+const sget=(s,k)=>{try{return JSON.parse(s.getItem(k))}catch(e){return null}},sset=(s,k,v)=>{try{s.setItem(k,JSON.stringify(v))}catch(e){}},sdel=(s,k)=>{try{s.removeItem(k)}catch(e){}};
+const uid=()=>{try{return crypto.randomUUID().replace(/-/g,'').slice(0,20)}catch(e){return(Math.random().toString(36).slice(2)+Date.now().toString(36)).slice(0,20)}};
+const newCode=()=>Array.from({length:5},()=>'ABCDEFGHJKMNPQRSTUVWXYZ'[rnd(23)]).join('');
+let me=null,S=null,V=null,peer=null,hostConn=null,conns=new Map(),lastHeard=0,pingAt=0,retryT=null,netState='',joinTries=0;
+const L={};
+const saveMe=()=>{sset(SS,'ct-me',me);sset(LS,'ct-last',me);sset(LS,'ct-name',me.name)};
+
+function commit(){if(!S)return;sset(LS,'ct-host-'+S.room,S);
+  for(const [cid,c] of conns){if(c.open)try{c.send({t:'state',v:viewFor(S,cid)})}catch(e){}}
+  V=viewFor(S,me.cid);render()}
+function hostOpen(room,resume){
+  if(resume){const saved=sget(LS,'ct-host-'+room);if(saved&&saved.v===1&&saved.room===room)S=saved}
+  if(!S){S=newGame(room,me.cid);try{for(let i=0;i<LS.length;i++){const k=LS.key(i);if(k&&k.startsWith('ct-host-')){LS.removeItem(k);i--}}}catch(e){}}
+  S.host=me.cid;if(!S.players[me.cid])addPlayer(S,me.cid,me.name);
+  for(const id in S.players)S.players[id].online=id===me.cid;
+  me.room=S.room;me.host=true;saveMe();setHash(S.room);netState='Opening your room…';commit();
+  let tries=0;
+  const open=()=>{
+    peer=new Peer(PREFIX+S.room.toLowerCase(),PEER_OPTS);
+    peer.on('open',()=>{netState='';render()});
+    peer.on('connection',c=>{c.on('data',m=>hostMsg(c,m));c.on('close',()=>drop(c));c.on('error',()=>drop(c))});
+    peer.on('disconnected',()=>{if(peer&&!peer.destroyed){netState='Lost the signal server. Reconnecting…';render();setTimeout(()=>{try{peer&&!peer.destroyed&&peer.disconnected&&peer.reconnect()}catch(e){}},2000)}});
+    peer.on('error',e=>{
+      if(e.type==='unavailable-id'){peer.destroy();
+        if(resume&&tries++<30){netState='Reclaiming your room code…';render();setTimeout(open,3000)}
+        else if(!resume){S.room=newCode();me.room=S.room;saveMe();setHash(S.room);commit();setTimeout(open,200)}
+        else{netState='Couldn’t reclaim this room code. Leave and create a new room.';render()}}
+      else if(['network','server-error','socket-error','socket-closed'].includes(e.type)){netState='Can’t reach the signal server. Retrying…';render()}
+      else console.warn('peer error',e.type,e)});
+  };
+  open();
+}
+function hostMsg(c,m){
+  if(!S||!m||typeof m!=='object')return;
+  if(m.t==='hello'){const cid=clean(m.cid,40);if(!cid||cid===me.cid){try{c.close()}catch(e){}return}
+    const old=conns.get(cid);if(old&&old!==c)try{old.close()}catch(e){}
+    let p=S.players[cid];
+    if(!p){if(Object.keys(S.players).length>=MAXP){try{c.send({t:'err',msg:'This room is full.'})}catch(e){}return}addPlayer(S,cid,m.name);p=S.players[cid]}
+    else{const n=clean(m.name,20);if(n)p.name=n}
+    c.cid=cid;c.seen=Date.now();conns.set(cid,c);p.online=true;commit();return}
+  const cid=c.cid;if(!cid||conns.get(cid)!==c)return;c.seen=Date.now();
+  if(m.t==='ping'){try{c.send({t:'pong'})}catch(e){}return}
+  if(m.t==='act'){if(!S.players[cid]){try{c.send({t:'kicked'})}catch(e){}return}const err=act(S,cid,m.a,WORDS);if(err)try{c.send({t:'err',msg:err})}catch(e){}else afterAct(m.a)}
+}
+function afterAct(a){if(a&&a.type==='kick'){const c=conns.get(String(a.id));if(c){try{c.send({t:'kicked'})}catch(e){}conns.delete(String(a.id));setTimeout(()=>{try{c.close()}catch(e){}},300)}}commit()}
+function drop(c){if(c.cid&&conns.get(c.cid)===c){conns.delete(c.cid);if(S&&S.players[c.cid]){S.players[c.cid].online=false;commit()}}}
+
+function clientOpen(room){
+  me.room=room;me.host=false;saveMe();setHash(room);netState='Connecting to the room…';joinTries=0;render();
+  peer=new Peer(PEER_OPTS);
+  peer.on('open',connectHost);
+  peer.on('error',e=>{
+    if(e.type==='peer-unavailable'){if(V){netState='The host is offline. Retrying…';render();retry(4000)}else fail(`There’s no open room called ${room}. Check the code with your host.`)}
+    else if(['network','server-error','socket-error','socket-closed'].includes(e.type)){if(!V&&++joinTries>3)fail('Can’t reach the connection service. Check your internet and try again.');else{netState='Can’t reach the signal server. Retrying…';render();retry(4000)}}
+    else console.warn('peer error',e.type,e)});
+  peer.on('disconnected',()=>{if(peer&&!peer.destroyed)setTimeout(()=>{try{peer&&!peer.destroyed&&peer.disconnected&&peer.reconnect()}catch(e){}},2000)});
+}
+function connectHost(){
+  clearTimeout(retryT);if(!peer||peer.destroyed||!me||!me.room)return;
+  if(peer.disconnected){retry(3000);return}
+  const c=peer.connect(PREFIX+me.room.toLowerCase(),{reliable:true,serialization:'json'});
+  const to=setTimeout(()=>{if(!c.open){try{c.close()}catch(e){}if(!V&&++joinTries>2)fail('Couldn’t connect to the host. One of your networks may block direct connections; try another network or a phone hotspot.');else{netState='Still trying to reach the host…';render();retry(1000)}}},15000);
+  c.on('open',()=>{clearTimeout(to);hostConn=c;lastHeard=Date.now();pingAt=0;c.send({t:'hello',cid:me.cid,name:me.name})});
+  c.on('data',m=>{lastHeard=Date.now();if(!m||typeof m!=='object')return;
+    if(m.t==='state'&&m.v){V=m.v;netState='';render()}
+    else if(m.t==='err')toast(m.msg)
+    else if(m.t==='kicked'){leave();toast('The host removed you from the room.')}});
+  c.on('close',()=>{clearTimeout(to);if(hostConn===c){hostConn=null;if(me&&me.room){netState='Lost the host. Reconnecting…';render();retry(3000)}}});
+  c.on('error',()=>{});
+}
+function retry(ms){clearTimeout(retryT);retryT=setTimeout(connectHost,ms)}
+function fail(msg){leave();showErr(msg)}
+function leave(){clearTimeout(retryT);try{peer&&peer.destroy()}catch(e){}peer=null;hostConn=null;conns.clear();S=null;V=null;netState='';
+  sdel(SS,'ct-me');sdel(LS,'ct-last');for(const k in L)delete L[k];setHash('');render();showRejoin()}
+function send(a){
+  if(!me)return;
+  if(me.host){if(!S)return;const err=act(S,me.cid,a,WORDS);if(err)toast(err);else afterAct(a)}
+  else if(hostConn&&hostConn.open){try{hostConn.send({t:'act',a})}catch(e){toast('Couldn’t send that. Reconnecting…')}}
+  else toast('Reconnecting to the host…')}
+setInterval(()=>{
+  const now=Date.now();
+  if(me&&me.host&&S){let ch=false;for(const [cid,c] of conns){if(now-(c.seen||0)>150000){conns.delete(cid);try{c.close()}catch(e){}if(S.players[cid]){S.players[cid].online=false;ch=true}}}if(ch)commit()}
+  if(me&&!me.host&&hostConn&&hostConn.open){
+    if(pingAt&&lastHeard<pingAt&&now-pingAt>20000){const c=hostConn;hostConn=null;try{c.close()}catch(e){}netState='Lost the host. Reconnecting…';render();retry(1000)}
+    else if(!pingAt||lastHeard>=pingAt){pingAt=now;try{hostConn.send({t:'ping'})}catch(e){}}}
+},5000);
+
+// ===== UI =====
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const nm=id=>(V&&V.players[id]&&V.players[id].name)||'Someone';
+const pips=(n,c)=>`<span class="pips">${[0,1].map(i=>`<i class="${i<n?c:''}"></i>`).join('')}</span>`;
+const stat=(t,txt,done)=>`<span class="st t${t}${done?' done':''}"><span class="sw"></span>${TN[t]}: ${txt}</span>`;
+const sig=`<span class="sig" aria-hidden="true"><i></i><i></i><i></i><i></i></span>`;
+let toastT=null;
+function toast(msg){const t=$('#toast');t.textContent=msg;t.hidden=false;clearTimeout(toastT);toastT=setTimeout(()=>{t.hidden=true},3800)}
+function showErr(msg){const e=$('#err');e.textContent=msg||'';e.hidden=!msg}
+function setHash(code){try{if(code)history.replaceState(null,'','#'+code);else history.replaceState(null,'',location.pathname+location.search)}catch(e){}}
+function showRejoin(){const last=sget(LS,'ct-last'),b=$('#rejoin');if(last&&last.room&&last.cid){b.textContent=`Rejoin room ${last.room} as ${last.name}`;b.hidden=false}else b.hidden=true}
+
+function ticket(code,words){return`<div class="ticket">${code.map(d=>`<div class="dig"><b>${d}</b>${words?`<span>${esc(words[d-1])}</span>`:''}</div>`).join('')}</div>`}
+function pli(id){const p=V.players[id];if(!p)return'';const isHost=V.host===V.me,t=V.teams[p.team],enc=t&&['clue','guess','reveal'].includes(V.phase)&&t.enc===id;
+  return`<li><i class="dot${p.online?' on':''}" title="${p.online?'Online':'Offline'}"></i><span class="pn">${esc(p.name)}</span>${id===V.me?'<em>you</em>':''}${id===V.host?'<em>host</em>':''}${enc?'<em class="enc">encryptor</em>':''}${p.online?'':'<em>offline</em>'}${isHost&&id!==V.me&&(V.phase==='lobby'||!p.online)?`<button class="x" data-act="kick" data-id="${esc(id)}">Remove</button>`:''}</li>`}
+
+function hdr(){
+  const sc=t=>{const T=V.teams[t];return`<div class="score t${t}${V.myTeam===t?' mine':''}"><span class="sw"></span><b>${TN[t]}${V.myTeam===t?' (you)':''}</b><span class="tok" title="Intercepts: ${T.intercepts} of ${WIN}">${pips(T.intercepts,'i')}<small>intercepts</small></span><span class="tok" title="Fumbles: ${T.fumbles} of ${WIN}">${pips(T.fumbles,'f')}<small>fumbles</small></span></div>`};
+  const r=V.phase==='lobby'?'Waiting room':V.phase==='over'?'Game over':V.phase==='tiebreak'?'Tiebreak':`Round ${V.round} of ${V.maxRounds}`;
+  const armed=L.leaveArm&&Date.now()-L.leaveArm<3000;
+  return`<header class="bar"><span class="brand">Crosstalk</span><div class="scores">${sc('A')}${sc('B')}</div><div class="meta"><span class="round">${r}</span><button class="chip" data-act="copy" title="Copy the invite">Room <b>${esc(V.room)}</b></button><button class="btn ghost sm" data-act="leave">${armed?'Sure? Leave':'Leave'}</button></div><span class="rm">${r}</span></header>${netState?`<div class="net" role="status">${esc(netState)}</div>`:''}`}
+
+function lobby(){
+  const isHost=V.host===V.me,local=location.protocol==='file:';
+  const col=t=>{const m=V.teams[t].members;return`<div class="tcol t${t}"><h3><span class="sw"></span>${TN[t]}<small>${m.length} player${m.length===1?'':'s'}</small></h3><ul class="ppl">${m.map(pli).join('')||'<li class="mute">Nobody yet</li>'}</ul>${V.myTeam===t?`<p class="here">You’re on ${TN[t]}</p>`:`<button class="btn team" data-act="team" data-team="${t}">Join ${TN[t]}</button>`}</div>`};
+  const ready=TEAMS.every(t=>V.teams[t].members.filter(id=>V.players[id]&&V.players[id].online).length>=2);
+  return`<div class="lobby-top"><div style="flex:1 1 280px"><h2>Waiting room</h2><p class="mute">Friends open ${local?'this same file':'this page'}, enter their name and the room code, then pick a team. You need at least two players per team.</p>${isHost?'<p class="mute">Keep this tab open: your browser is running the game for everyone.</p>':''}</div>
+  <div class="codebox"><span>Room code</span><b>${esc(V.room)}</b><button class="btn sm" data-act="copy">${local?'Copy code':'Copy invite link'}</button></div></div>
+  <div class="tcols">${col('A')}${col('B')}</div>
+  <div class="actions">${isHost?`<button class="btn" data-act="start" ${ready?'':'disabled'}>Start game</button><button class="btn ghost" data-act="shuffle">Shuffle teams</button><label class="sel">Rounds <select id="rounds">${[6,8,10].map(n=>`<option value="${n}"${n===V.maxRounds?' selected':''}>${n}</option>`).join('')}</select></label>${ready?'':'<span class="mute">Each team needs two players online.</span>'}`:`<p class="mute">${sig}Waiting for ${esc(nm(V.host))} to start the game.</p>`}</div>`}
+
+function cluePhase(){
+  const k=V.myTeam,o=OPP[k],T=V.teams[k],O=V.teams[o],iEnc=T.enc===V.me;
+  const st=`<p class="status">${stat(k,T.sent?'clues sent':'writing clues',T.sent)}${stat(o,O.sent?'clues sent':'writing clues',O.sent)}</p>`;
+  if(iEnc&&!T.sent&&T.code){const W=T.words;
+    return`<h2>You’re the encryptor this round</h2><p class="mute">Write one clue for each number, in this order. Your team sees only the clues, and so does ${TN[o]}.</p>
+    <div class="encgrid t${k}">${ticket(T.code,W)}<form id="clueform" class="clues" autocomplete="off">${T.code.map((d,i)=>`<label class="field"><span>Clue for <b>${d}</b> · ${esc(W[d-1])}</span><input id="clue${i}" type="text" maxlength="40" value="${esc(L['clue'+i]||'')}" data-keep></label>`).join('')}
+    <div class="actions" style="margin-top:4px"><button class="btn team" type="submit">Send clues</button><button class="btn ghost" type="button" data-act="pass">Pass to a teammate</button></div></form></div>${st}`}
+  if(T.sent){return`<h2>${iEnc?'Clues sent':'Your team’s clues are in'}</h2><p class="mute">${O.sent?'Both teams are ready.':`${sig}Waiting for ${TN[o]}’s encryptor, ${esc(nm(O.enc))}.`}</p>
+    <div class="tx t${k}">${T.clues.map((c,i)=>`<div class="row"><span class="clue">${esc(c)}</span>${iEnc&&T.code?`<span class="mute">for ${T.code[i]}</span>`:''}</div>`).join('')}</div>${st}`}
+  const off=V.players[T.enc]&&!V.players[T.enc].online;
+  return`<h2>${esc(nm(T.enc))} is writing your clues</h2><p class="wait mute">${sig}They’re looking at your team’s secret code. Look over both boards while you wait.</p>
+  ${off?`<div class="actions"><span class="bad">${esc(nm(T.enc))} is offline.</span><button class="btn team t${k}" data-act="takeover">Take over as encryptor</button></div>`:''}${st}`}
+
+function rows(which,clues,draft,editable){
+  return clues.map((c,i)=>`<div class="row"><span class="clue">${esc(c)}</span><div class="pick" role="group" aria-label="Number for clue ${i+1}">${[1,2,3,4].map(v=>{const on=!!draft&&draft[i]===v;
+    return`<button class="d${on?' on':''}" id="pk-${which}-${i}-${v}" ${editable?`data-pick="${which}" data-i="${i}" data-v="${v}"`:'disabled'} aria-pressed="${on}" aria-label="${v}">${v}</button>`}).join('')}</div></div>`).join('')}
+function guessPhase(){
+  const k=V.myTeam,o=OPP[k],T=V.teams[k],O=V.teams[o],iEnc=T.enc===V.me,lk=T.myLock,icp=V.round>=ICP_FROM;
+  const dec=`<div class="tx t${k}"><h3><span class="sw"></span>Decode your team’s clues</h3>${iEnc?`<p class="note">You wrote these, so stay quiet and let your team work it out.</p>`:`<p class="note">Which of your words does each clue point to? Your teammates see your picks live.</p>`}${rows('decode',T.clues,lk?lk.decode:T.draft.decode,!lk&&!iEnc)}</div>`;
+  const ic=`<div class="tx t${o}"><h3><span class="sw"></span>Intercept ${TN[o]}’s code</h3><p class="note">${icp?`Use their clue log below to guess which number each clue is for.`:`No intercepts in round 1: there’s nothing to go on yet. Study their clues for later.`}</p>${rows('intercept',O.clues,icp?(lk?lk.intercept:T.draft.intercept):null,icp&&!lk)}</div>`;
+  const st=`<p class="status">${stat(k,T.locked?'locked in':'thinking',T.locked)}${stat(o,O.locked?'locked in':'thinking',O.locked)}</p>`;
+  return`<h2>${lk?'Locked in':'Crack the codes'}</h2><p class="mute">${lk?`${sig}Waiting for ${TN[o]} to lock in.`:'Talk it over in team chat, then anyone on your team can lock in.'}</p>
+  ${iEnc&&T.code?`<div class="mycode">Your code was ${ticket(T.code)}</div>`:''}${dec}${ic}
+  <div class="actions">${lk?`<button class="btn ghost" data-act="unlock">Unlock to change</button>`:`<button class="btn team t${k}" data-act="lock">Lock in our answers</button>`}</div>${st}`}
+
+function revealPhase(){
+  const R=V.result,k=V.myTeam;
+  const card=t=>{const r=R[t],o=OPP[t],W=V.teams[t].words;return`<div class="res t${t}"><h3>${TN[t]}’s code<small>Clues by ${esc(nm(r.enc))}</small></h3>${ticket(r.code).replace('ticket','ticket sm')}
+    <ul class="rclues">${r.clues.map((c,i)=>`<li><b>${r.code[i]}</b>${esc(c)}${W?` <small>(${esc(W[r.code[i]-1])})</small>`:''}</li>`).join('')}</ul>
+    <p class="${r.decOk?'ok':'bad'}">${r.decOk?`✓ ${TN[t]} decoded it.`:`✗ ${TN[t]} guessed ${r.decode.join('·')}. One fumble.`}</p>
+    <p class="${r.intercept?(r.icpOk?'bad':'ok'):'mute'}">${r.intercept?(r.icpOk?`✗ ${TN[o]} intercepted it! One intercept for ${TN[o]}.`:`✓ ${TN[o]} guessed ${r.intercept.join('·')} and missed.`):`${TN[o]} couldn’t intercept in round 1.`}</p></div>`};
+  const label=V.after==='next'?'Next round':V.after==='tiebreak'?'Go to the tiebreak':'See who won';
+  return`<h2>Round ${V.round} results</h2><div class="results">${card(k)}${card(OPP[k])}</div>${V.reason?`<p class="verdict">${esc(V.reason)}</p>`:''}
+  <div class="actions"><button class="btn" data-act="next">${label}</button><span class="mute">Anyone can move on.</span></div>`}
+
+function tbPhase(){
+  const k=V.myTeam,o=OPP[k],T=V.teams[k],O=V.teams[o];
+  const st=`<p class="status">${stat(k,T.tbIn?'locked in':'thinking',T.tbIn)}${stat(o,O.tbIn?'locked in':'thinking',O.tbIn)}</p>`;
+  if(T.tb)return`<h2>Locked in</h2><p class="mute">${sig}Your guesses for ${TN[o]}’s words: ${T.tb.guess.map((g,i)=>`${i+1}. ${esc(g||'—')}`).join(', ')}. Waiting for ${TN[o]}.</p>${st}`;
+  return`<h2>Tiebreak: name ${TN[o]}’s four words</h2><p class="mute">${esc(V.reason)} Use their clue log below. The team that names more of the other team’s words wins. Plurals count.</p>
+  <form id="tbform" class="tbgrid t${k}" autocomplete="off">${[0,1,2,3].map(i=>`<label class="field"><span>Their word ${i+1}</span><input id="tb${i}" type="text" maxlength="30" value="${esc(L['tb'+i]||'')}" data-keep></label>`).join('')}
+  <div class="actions"><button class="btn team" type="submit">Lock in our guesses</button><span class="mute">Agree in team chat first: one lock-in counts for the whole team.</span></div></form>${st}`}
+
+function overPhase(){
+  const w=V.winner,isHost=V.host===V.me,r=V.tbResult;
+  const tb=r?`<div class="results">${TEAMS.map(t=>{const o=OPP[t],g=(V.teams[t].tb&&V.teams[t].tb.guess)||[];return`<div class="tbres t${t}"><h3>${TN[t]} named ${r[t].n} of 4</h3><ul>${V.teams[o].words.map((x,i)=>`<li class="${r[t].m[i]?'ok':'bad'}">${esc(g[i]||'—')} <span class="mute">(${esc(x)})</span></li>`).join('')}</ul></div>`}).join('')}</div>`:'';
+  return`<div class="banner ${w?'t'+w:''}"><h2>${w?`${TN[w]} wins!`:'It’s a draw'}</h2><p>${esc(V.reason)}</p></div>${tb}
+  <p class="mute" style="margin-top:14px">Both teams’ words are now revealed on the boards below.</p>
+  <div class="actions">${isHost?'<button class="btn" data-act="reset">New game with these players</button>':`<p class="mute">${esc(nm(V.host))} can start a new game.</p>`}</div>`}
+
+function board(t,mine){
+  const T=V.teams[t],cols=[[],[],[],[]];for(const h of T.history)h.code.forEach((d,i)=>cols[d-1].push({r:h.r,c:h.clues[i]}));
+  const title=mine?`Your words <small>${TN[t]}. Only your team can see these.</small>`:`${TN[t]}’s transmissions <small>${T.words?'Their words, revealed.':'Every clue they’ve given, sorted by number.'}</small>`;
+  return`<section class="board t${t}"><h2><span class="sw"></span>${title}</h2><div class="keys">${[0,1,2,3].map(i=>`<div class="key"><div class="cap"><b class="n">${i+1}</b><span class="win">${T.words?esc(T.words[i]):'<span class="q">?</span>'}</span></div><ul class="log">${cols[i].map(x=>`<li><span>${esc(x.c)}</span><small>R${x.r}</small></li>`).join('')||'<li class="none">No clues yet</li>'}</ul></div>`).join('')}</div></section>`}
+
+function chatHTML(){
+  const k=V.myTeam,tab=L.tab==='all'||!k?'all':'team',lists={team:k?V.teams[k].chat:[],all:V.chat};L.seen=L.seen||{};
+  const last=a=>a.length?a[a.length-1].ts:0,unread=x=>x===tab?0:lists[x].filter(m=>m.ts>(L.seen[x]||0)&&m.from!==V.me).length;
+  L.seen[tab]=last(lists[tab]);
+  const tb=(x,label)=>{const u=unread(x);return`<button role="tab" aria-selected="${tab===x}" data-act="tab" data-tab="${x}">${label}${u?`<span class="badge">${u}</span>`:''}</button>`};
+  const msgs=lists[tab];
+  return`<section class="card chat ${k?'t'+k:''}"><div class="tabs" role="tablist">${k?tb('team',`${TN[k]} chat`):''}${tb('all','Everyone')}</div>
+  <div id="chatlog" class="chatlog">${msgs.map(m=>{const p=V.players[m.from];return`<p class="msg"><b class="${p?'t'+p.team:''}">${esc(p?p.name:'Someone')}</b> ${esc(m.text)}</p>`}).join('')||`<p class="mute">${tab==='team'?`Only ${TN[k]} can read this. Talk tactics here.`:'Everyone in the room can read this.'}</p>`}</div>
+  <form id="chatform" class="chatin" autocomplete="off"><input id="chatin" type="text" maxlength="240" aria-label="Message" placeholder="${tab==='team'?'Message your team':'Message everyone'}" value="${esc(L.chatin||'')}" data-keep><button class="btn sm" type="submit">Send</button></form></section>`}
+
+function howto(){return`<section class="card howto"><h3 class="ct">How a round works</h3><ol>
+<li>Each team has four secret words, numbered 1 to 4.</li><li>An encryptor gets a code like 3·1·4 and writes a clue for each of those words, in order.</li>
+<li>Your team guesses your code. From round 2, you also try to guess the other team’s.</li><li>Guess theirs right: one intercept. Miss your own: one fumble.</li>
+<li>Two intercepts wins. Two fumbles loses.</li></ol></section>`}
+
+function render(){
+  if(!V){$('#landing').hidden=false;$('#foot').hidden=false;$('#game').hidden=true;$('#game').innerHTML='';return}
+  $('#landing').hidden=true;$('#foot').hidden=true;$('#game').hidden=false;
+  if(L.round!==V.round){L.round=V.round;for(const x of['clue0','clue1','clue2','tb0','tb1','tb2','tb3'])delete L[x]}
+  const a=document.activeElement,fid=a&&a.id,ss=a&&a.selectionStart,se=a&&a.selectionEnd;
+  const log=$('#chatlog'),atBottom=!log||log.scrollHeight-log.scrollTop-log.clientHeight<60;
+  const ph=V.phase,k=V.myTeam;
+  let main='';
+  if(ph==='lobby')main=lobby();
+  else if(!k)main='<h2>Joining…</h2>';
+  else main=({clue:cluePhase,guess:guessPhase,reveal:revealPhase,tiebreak:tbPhase,over:overPhase}[ph]||(()=>''))();
+  const boards=ph==='lobby'||!k?'':board(k,true)+board(OPP[k],false);
+  const players=ph==='lobby'?howto():`<section class="card"><h3 class="ct">Players</h3>${TEAMS.map(t=>`<div class="pteam t${t}"><h4><span class="sw"></span>${TN[t]}</h4><ul class="ppl">${V.teams[t].members.map(pli).join('')||'<li class="mute">Nobody</li>'}</ul></div>`).join('')}</section>`;
+  $('#game').innerHTML=hdr()+`<main class="wrap"><div class="mainc"><section class="panel ${k?'t'+k:''}" aria-live="polite">${main}</section>${boards}</div><aside class="side">${chatHTML()}${players}</aside></main>`;
+  if(fid){const el=document.getElementById(fid);if(el){el.focus({preventScroll:true});try{if(ss!=null)el.setSelectionRange(ss,se)}catch(e){}}}
+  const l2=$('#chatlog');if(l2&&atBottom)l2.scrollTop=l2.scrollHeight}
+
+function copyInvite(){
+  const local=location.protocol==='file:',txt=local?V.room:`${location.origin}${location.pathname}#${V.room}`;
+  const ok=()=>toast(local?`Copied the room code ${V.room}.`:'Invite link copied. Send it to your friends.');
+  try{navigator.clipboard.writeText(txt).then(ok,()=>toast(`Room code: ${V.room}`))}catch(e){toast(`Room code: ${V.room}`)}}
+function enterName(){const n=clean($('#name').value,20);if(!n){showErr('Type your name first.');$('#name').focus();return null}showErr('');return n}
+function create(){const n=enterName();if(!n)return;if(typeof Peer==='undefined'){showErr('The connection library didn’t load. Check your internet connection and reload.');return}
+  me={cid:uid(),name:n,room:null,host:true};S=null;hostOpen(newCode(),false)}
+function join(){const n=enterName();if(!n)return;const code=$('#code').value.toUpperCase().replace(/[^A-Z]/g,'');
+  if(code.length!==5){showErr('Room codes are five letters.');$('#code').focus();return}
+  if(typeof Peer==='undefined'){showErr('The connection library didn’t load. Check your internet connection and reload.');return}
+  const last=sget(LS,'ct-last');me={cid:last&&last.room===code&&!last.host&&last.cid&&last.name===n?last.cid:uid(),name:n,room:null,host:false};clientOpen(code)}
+
+document.addEventListener('click',e=>{
+  const b=e.target.closest('[data-act],[data-pick]');if(!b||b.disabled)return;
+  if(b.dataset.pick){send({type:'pick',k:b.dataset.pick,i:+b.dataset.i,v:+b.dataset.v});return}
+  const a=b.dataset.act;
+  if(a==='create')create();
+  else if(a==='rejoin'){const last=sget(LS,'ct-last');if(!last||!last.room)return;if(typeof Peer==='undefined'){showErr('The connection library didn’t load. Check your internet connection and reload.');return}me=last;S=null;last.host?hostOpen(last.room,true):clientOpen(last.room)}
+  else if(a==='team')send({type:'team',team:b.dataset.team});
+  else if(a==='kick')send({type:'kick',id:b.dataset.id});
+  else if(['start','shuffle','pass','takeover','lock','unlock','next','reset'].includes(a))send({type:a});
+  else if(a==='copy')copyInvite();
+  else if(a==='tab'){L.tab=b.dataset.tab;render();const i=$('#chatin');i&&i.focus()}
+  else if(a==='leave'){if(L.leaveArm&&Date.now()-L.leaveArm<3000){L.leaveArm=0;leave()}else{L.leaveArm=Date.now();render();setTimeout(()=>{if(V)render()},3100)}}
+});
+document.addEventListener('submit',e=>{e.preventDefault();const f=e.target;
+  if(f.id==='enter')join();
+  else if(f.id==='clueform'){const c=[0,1,2].map(i=>($('#clue'+i).value||'').trim());if(c.some(x=>!x)){toast('Write all three clues.');return}send({type:'clues',clues:c})}
+  else if(f.id==='chatform'){const i=$('#chatin'),t=i.value.trim();if(!t)return;send({type:'chat',ch:L.tab==='all'||!V.myTeam?'all':'team',text:t});L.chatin='';i.value=''}
+  else if(f.id==='tbform')send({type:'tb',words:[0,1,2,3].map(i=>$('#tb'+i).value)})});
+document.addEventListener('input',e=>{if(e.target.matches('[data-keep]'))L[e.target.id]=e.target.value;if(e.target.id==='code'){const c=e.target.selectionStart;e.target.value=e.target.value.toUpperCase();try{e.target.setSelectionRange(c,c)}catch(x){}}});
+document.addEventListener('change',e=>{if(e.target.id==='rounds')send({type:'rounds',n:+e.target.value})});
+
+// boot
+{const n=sget(LS,'ct-name');if(n)$('#name').value=n;
+  const h=location.hash.slice(1).toUpperCase().replace(/[^A-Z]/g,'');if(h.length===5)$('#code').value=h;
+  if(typeof Peer==='undefined')showErr('The connection library didn’t load. Check your internet connection and reload.');
+  const sm=sget(SS,'ct-me');
+  if(sm&&sm.room&&sm.cid&&typeof Peer!=='undefined'){me=sm;sm.host?hostOpen(sm.room,true):clientOpen(sm.room)}
+  else{showRejoin();render();if(h.length===5&&!n)$('#name').focus()}}
+}
+</script>
+</body>
+</html>
