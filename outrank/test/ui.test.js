@@ -3,7 +3,7 @@
 import { test, describe, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { page } from '../../common/testing/dom-stub.js';
-import { newGame, addPlayer, act, viewFor, cellAt, rankName, rankOf, suitOf, SUIT_SYMBOLS } from '../js/rules.js';
+import { newGame, addPlayer, act, viewFor, cellAt, rankName, rankOf, suitOf, expire, SUIT_SYMBOLS, BOT_ID } from '../js/rules.js';
 import { state, render, cleanView, moveText } from '../js/ui.js';
 
 /** Draws the screen as player `id` sees it, through the same cleaning as a view from the network. */
@@ -205,6 +205,100 @@ describe('Outrank screens', () => {
     assert.match(html, /data-act="again">Play again/, 'the host can start it at once');
     assert.match(html, /Bo wants a rematch\./);
     assert.match(draw(S, 'w'), /Bo wants a rematch\./);
+  });
+
+  test('the host picks the rules, the tiebreak and a turn timer; everyone else reads them', () => {
+    const S = lobby();
+    assert.equal(act(S, 'h', { type: 'settings', rules: 'twoace', timer: 60 }), null);
+    const html = draw(S, 'h');
+    assert.match(html, /<select id="rules">[^]*<option value="twoace" selected>A 2 beats an ace/);
+    assert.match(html, /<select id="turnTimer">[^]*<option value="60" selected>60 seconds/);
+    assert.match(html, /<select id="tiebreak">/);
+    const theirs = draw(S, 'b');
+    assert.match(theirs, /<b>Rules:<\/b> A 2 beats an ace: a 2 can be played on an ace/);
+    assert.match(theirs, /<b>Turn timer:<\/b> 60 seconds a turn, then the lowest card in hand is discarded/);
+  });
+
+  test('the turn clock counts down for the player on turn, and a discard it makes says so', () => {
+    const S = lobby();
+    assert.equal(act(S, 'h', { type: 'settings', timer: 30 }), null);
+    const t0 = Date.now();
+    assert.equal(act(S, 'h', { type: 'start' }, { now: t0 }), null);
+    assert.equal(act(S, 'h', { type: 'open', card: S.hands.R[0] }, { now: t0 }), null);
+    assert.equal(act(S, 'b', { type: 'open', card: S.hands.B[0] }, { now: t0 }), null);
+    if (S.phase !== 'play') return; // a tie on the opening cards: covered elsewhere
+    const on = S.turn === 'R' ? 'h' : 'b', off = on === 'h' ? 'b' : 'h';
+    state.turnAt = Date.now() + 20000;
+    assert.match(draw(S, on, t0 + 10000), /data-countdown role="timer">Your turn ends in <b>0:20<\/b>[^]*your lowest card is discarded/);
+    assert.match(draw(S, 'w', t0 + 10000), /turn ends in <b>0:20<\/b>/);
+    assert.equal(expire(S, t0 + 30000), true);
+    state.turnAt = null;
+    assert.match(draw(S, off), new RegExp(`${S.players[on].name} ran out of time and discarded a card\\.`));
+  });
+
+  test('the host can add the practice bot and set its level; others see it, and can take its seat', () => {
+    const S = newGame('ABCDE', 'h');
+    addPlayer(S, 'h', 'Host');
+    let html = draw(S, 'h');
+    assert.match(html, /data-act="bot" data-seat="B">Add the practice bot/);
+    assert.equal(act(S, 'h', { type: 'bot', seat: 'B', level: 'easy' }), null);
+    html = draw(S, 'h');
+    assert.match(html, /<select id="botLevel">[^]*<option value="easy" selected>Easy/);
+    assert.match(html, /data-act="unbot">Remove the bot/);
+    assert.match(html, /Practice games don’t count on the scoreboard/);
+    assert.match(html, /<em>bot · easy<\/em>/);
+    assert.ok(!html.includes('data-act="bot"'), 'only one bot');
+    addPlayer(S, 'w', 'Cy');
+    html = draw(S, 'w');
+    assert.match(html, /Level: Easy\./);
+    assert.match(html, /data-act="seat" data-seat="B">Play Black instead/);
+    assert.ok(!html.includes(`data-act="handoff" data-id="${BOT_ID}"`));
+  });
+
+  test('against the bot, “Play again” starts the next game, and there’s no head-to-head', () => {
+    const S = newGame('ABCDE', 'h');
+    addPlayer(S, 'h', 'Host');
+    addPlayer(S, 'p', 'Pat');
+    assert.equal(act(S, 'h', { type: 'seat', seat: null }), null);
+    assert.equal(act(S, 'p', { type: 'seat', seat: 'R' }), null);
+    assert.equal(act(S, 'h', { type: 'bot', seat: 'B' }), null);
+    Object.assign(S, { phase: 'over', winner: 'B', reason: 'Black holds 9 spaces to Red’s 7.', final: { R: 'p', B: BOT_ID, names: { R: 'Pat', B: 'Practice bot' } } });
+    S.stats.games = 1;
+    const html = draw(S, 'p');
+    assert.match(html, /data-act="rematch" data-want="1">Play again<\/button><span class="mute">The practice bot is always up for another game/);
+    assert.ok(!html.includes('class="h2h"'));
+  });
+
+  test('under “cut-off spaces don’t score”, a cut-off card says it doesn’t count', () => {
+    const S = playing();
+    assert.equal(act(S, 'h', { type: 'reset' }), null);
+    assert.equal(act(S, 'h', { type: 'settings', rules: 'cutoff' }), null);
+    S.phase = 'play';
+    S.turn = 'R';
+    S.board[cellAt(2, 2)] = { card: '9h', seat: 'R', depth: 1, under: [] };
+    assert.match(draw(S, 'w'), /cut off from home, so it doesn’t count/);
+  });
+
+  test('the bot’s moves stay its own after someone takes its seat', () => {
+    const S = newGame('ABCDE', 'h');
+    addPlayer(S, 'h', 'Host');
+    assert.equal(act(S, 'h', { type: 'bot', seat: 'B' }), null);
+    const t0 = Date.now();
+    assert.equal(act(S, 'h', { type: 'start' }, { now: t0 }), null);
+    for (let now = t0; S.phase !== 'play' || S.turn !== 'B'; now += 2000) {
+      if (S.deadline && now >= S.deadline) expire(S, now);
+      else if (S.phase === 'opening' && !S.opening.picks.R) act(S, 'h', { type: 'open', card: S.hands.R[0] }, { now });
+      else if (S.phase === 'play' && S.turn === 'R') act(S, 'h', { type: 'discard', card: S.hands.R[0] }, { now });
+    }
+    expire(S, S.deadline);
+    const mine = S.log.filter((m) => m.seat === 'B');
+    assert.ok(mine.length && mine.every((m) => m.bot), 'its moves are marked');
+    assert.match(draw(S, 'h'), /Practice bot (played|discarded)/);
+    addPlayer(S, 'w', 'Cy');
+    assert.equal(act(S, 'w', { type: 'seat', seat: 'B' }), null);
+    const html = draw(S, 'h');
+    assert.match(html, /The practice bot (played|discarded)/);
+    assert.ok(!/Cy (played|discarded)/.test(html));
   });
 });
 
