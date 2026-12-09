@@ -1,0 +1,9 @@
+{
+  "name": "crosstalk",
+  "private": true,
+  "description": "A team word game for 4 to 16 players, played in the browser.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  }
+}
