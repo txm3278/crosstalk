@@ -393,8 +393,15 @@ const ACTIONS = {
   // After a game, a player says they'd play again ({ want: false } takes it back). Once both do, the next game starts.
   rematch(S, a, { seat, phase }) {
     if (phase !== 'over' || !seat) return 'The players can ask for a rematch after a game.';
-    S.rematch[seat] = a.want !== false;
-    if (SEATS.every((s) => S.rematch[s]) && !seatsProblem(S)) deal(S);
+    const want = a.want !== false;
+    if (want && S.rematch[OTHER[seat]]) {
+      // the second yes starts the game, so it waits until both players are here
+      const no = seatsProblem(S);
+      if (no) return no;
+      deal(S);
+      return;
+    }
+    S.rematch[seat] = want;
   },
 
   // Between games, the host's settings: { tiebreak: true | false }.

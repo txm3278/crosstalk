@@ -609,6 +609,17 @@ describe('rematches', () => {
     refused(S, 'h', { type: 'rematch' });
   });
 
+  test('the second yes waits until both players are online, so nobody is left waiting on a yes already given', () => {
+    const S = ending([['R', 4, 0], ['B', 0, 0], ['B', 0, 1]]);
+    ok(S, 'b', { type: 'rematch' });
+    S.players.b.online = false;
+    assert.match(act(S, 'h', { type: 'rematch' }), /Black needs a player online/);
+    assert.deepEqual(S.rematch, { R: false, B: true });
+    S.players.b.online = true;
+    ok(S, 'h', { type: 'rematch' });
+    assert.equal(S.phase, 'opening');
+  });
+
   test('a change of players at the table starts the asking over', () => {
     const S = ending([['R', 4, 0], ['B', 0, 0], ['B', 0, 1]]);
     ok(S, 'b', { type: 'rematch' });
