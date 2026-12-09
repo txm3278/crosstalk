@@ -3,8 +3,8 @@
 import { test, describe, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { page } from '../../common/testing/dom-stub.js';
-import { newGame, addPlayer, act, viewFor } from '../js/rules.js';
-import { state, render, cleanView } from '../js/ui.js';
+import { newGame, addPlayer, act, viewFor, cellAt, rankName, rankOf, suitOf, SUIT_SYMBOLS } from '../js/rules.js';
+import { state, render, cleanView, moveText } from '../js/ui.js';
 
 /** Draws the screen as player `id` sees it, through the same cleaning as a view from the network. */
 function draw(S, id, now = Date.now(), doctor = (v) => v) {
@@ -158,4 +158,53 @@ describe('Outrank screens', () => {
     assert.ok(!html.includes('<img'), 'no markup from the view');
     assert.ok(html.length > 100);
   });
+
+  test('the move log lists the latest moves, newest first, with the other player’s discards face down', () => {
+    const S = playing();
+    const seat = S.turn, id = seat === 'R' ? 'h' : 'b', other = seat === 'R' ? 'b' : 'h';
+    const card = S.hands[seat][0];
+    assert.equal(act(S, id, { type: 'discard', card }), null);
+    const label = `${rankName(rankOf(card))}${SUIT_SYMBOLS[suitOf(card)]}`;
+    let html = draw(S, id);
+    assert.match(html, /Latest moves/);
+    assert.match(html, new RegExp(`<li><span class="mn">2</span>You discarded the ${label}\\.</li><li><span class="mn">1</span>Opening cards:`));
+    html = draw(S, other);
+    assert.match(html, /discarded a card\./);
+    assert.ok(!html.includes(`discarded the ${label}`));
+  });
+
+  test('a move read aloud names the cards and the space, as it appears on that screen', () => {
+    const S = playing();
+    const view = (id) => /** @type {any} */ (viewFor(S, id));
+    const V = view('b');
+    const m = /** @type {const} */ ({ n: 3, seat: 'R', kind: 'play', card: '7h', cell: cellAt(4, 0), took: '5s' });
+    assert.equal(moveText(V, m, true), 'Host played the 7 of hearts on row 1, column 5, taking your 5 of spades.');
+    assert.equal(moveText(view('w'), m, true), 'Host played the 7 of hearts on row 5, column 1, taking Black’s 5 of spades.');
+    assert.equal(moveText(V, m), 'Host played the 7♥, taking your 5♠.');
+  });
+
+  test('the waiting room shows the tiebreak setting: a choice for the host, a line for everyone else', () => {
+    const S = lobby();
+    assert.match(draw(S, 'h'), /<select id="tiebreak"><option value="1" selected>Break it/);
+    assert.match(draw(S, 'b'), /A tie on spaces:<\/b> more spaces linked to home wins, then fewer discards/);
+  });
+
+  test('after a game: a rematch either player can ask for, the night’s head-to-head, and quick reactions', () => {
+    const S = playing();
+    Object.assign(S, { phase: 'over', winner: 'R', reason: 'Red holds 9 spaces to Black’s 7.', final: { R: 'h', B: 'b', names: { R: 'Host', B: 'Bo' } } });
+    S.stats = { games: 2, draws: 0, players: { h: { name: 'Host', played: 2, won: 2, spaces: 18 }, b: { name: 'Bo', played: 2, won: 0, spaces: 12 } } };
+    let html = draw(S, 'b');
+    assert.match(html, /data-act="rematch" data-want="1">Play again/);
+    assert.match(html, /Tonight: <span class="pn">Host<\/span> <b>2<\/b> · <span class="pn">Bo<\/span> <b>0<\/b>/);
+    assert.match(html, /data-act="react" data-emoji="👏"/);
+    assert.equal(act(S, 'b', { type: 'rematch' }), null);
+    html = draw(S, 'b');
+    assert.match(html, /data-want="0">Not now/);
+    assert.match(html, /Waiting for Host to say yes/);
+    html = draw(S, 'h');
+    assert.match(html, /data-act="again">Play again/, 'the host can start it at once');
+    assert.match(html, /Bo wants a rematch\./);
+    assert.match(draw(S, 'w'), /Bo wants a rematch\./);
+  });
 });
+

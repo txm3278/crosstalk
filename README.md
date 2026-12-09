@@ -49,9 +49,9 @@ The host sets these in the waiting room before starting:
 3. To start, both players secretly place a card in the middle of their home row. The lower card moves first. On a tie, each player places another card on either side of their first one.
 4. On your turn, play one of your three cards on an empty space or on top of a lower card (yours or theirs), or discard one. Then draw back up to three straight away, so you can plan your next move during the other player's turn. Covered cards stay in the pile, and anyone can click a pile to see them.
 5. Every card must link back to your home row through spaces you hold: up, down, left or right, not diagonally.
-6. When both players run out of cards, whoever holds the most spaces wins.
+6. When both players run out of cards, whoever holds the most spaces wins. On a tie, whoever has more spaces still linked to their home row wins, then whoever discarded fewer cards. The host can turn this tiebreak off, so a tie stays a draw.
 
-The first two people in the room play; anyone else watches, and can take over a seat if a player has been gone for 30 seconds (or left on purpose). Between games, anyone can sit in for a player who's offline. The host can end a game that can't go on, swap colors between games, and a scoreboard keeps track of the night.
+The first two people in the room play; anyone else watches, and can take over a seat if a player has been gone for 30 seconds (or left on purpose). Between games, anyone can sit in for a player who's offline. The host can end a game that can't go on, swap colors between games, and a scoreboard keeps track of the night. A list of the latest moves helps anyone watching or coming back catch up, and after a game either player can ask for a rematch: the next game starts once both have.
 
 ## How it's built
 

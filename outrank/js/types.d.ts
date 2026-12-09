@@ -17,11 +17,8 @@ export interface View {
   counts: Record<Seat, { held: number; deck: number; discards: number }>;
   opening: { round: number; cols: number[]; down: Record<Seat, number | null>; mine: Card | null } | null;
   turn: Seat | null;
-  last:
-    | { seat: null; kind: 'open'; cards: Record<Seat, Card> }
-    | { seat: Seat; kind: 'play'; card: Card; cell: number; took: Card | null }
-    | { seat: Seat; kind: 'discard'; card: Card | null }
-    | null;
+  last: Move | null;
+  log: (Move & { n: number })[]; // the game's latest moves, oldest first
   spaces: Record<Seat, number>;
   winner: Seat | 'draw' | null;
   final: { R: string | null; B: string | null; names: Record<Seat, string> } | null;
@@ -29,5 +26,11 @@ export interface View {
   underdog: boolean;
   chat: { from: string; text: string; ts: number; n: number }[];
   stats: { games: number; draws: number; players: Record<string, { name: string; played: number; won: number; spaces: number }> };
+  settings: { tiebreak: boolean };
+  rematch: Record<Seat, boolean> | null; // after a game: which players want to play again
 }
+export type Move =
+  | { seat: null; kind: 'open'; cards: Record<Seat, Card> }
+  | { seat: Seat; kind: 'play'; card: Card; cell: number; took: Card | null }
+  | { seat: Seat; kind: 'discard'; card: Card | null };
 export interface PageState { view: View | null; status: string; viewAt: number; local: Record<string, any> }
