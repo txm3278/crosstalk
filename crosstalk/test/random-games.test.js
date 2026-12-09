@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { page } from '../../common/testing/dom-stub.js';
 import { seeded, pick, stringsIn, kindsIn, shapeProblems, focusClashes } from '../../common/testing/random.js';
 import { act, viewFor, newGame, addPlayer, expire, members, TEAMS, OPP, ROUND_CHOICES, TIMER_CHOICES, CLOCK_FROM, STAKES_CHOICES } from '../js/rules.js';
-import { state, render, cleanView, VIEW_SHAPE } from '../js/ui.js';
+import { state, render, cleanView, VIEW_SHAPE, guessKey } from '../js/ui.js';
 
 const GAMES = 8;
 const STEPS = 500;
@@ -200,10 +200,18 @@ describe('random games', () => {
             if (step % 3 === 0) {
               for (const key of Object.keys(state.local)) delete state.local[key];
               state.view = cleanView(JSON.parse(JSON.stringify(v)));
-              state.viewAt = now;
+              state.viewAt = Date.now(); // the view arrives now, on this device's clock
               assert.doesNotThrow(render, `${where}: the screen broke`);
               assert.ok(page().length > 0);
               assert.deepEqual(focusClashes(page()), [], `${where}: two controls focus can’t tell apart`);
+              // A number key on any clue the screen offers sends something the host accepts. Checked a
+              // second later on the host's clock: the screen counts an encryptor's wait to decode alone
+              // from when the view arrived, so it can't be ahead of the host.
+              for (const [, which, i] of page().matchAll(/data-row="([^"]+)" data-i="(\d)"/g)) {
+                const key = String(1 + ((step + +i) % 4));
+                const a = guessKey(state.view, key, which, +i)?.send;
+                if (a) assert.equal(act(structuredClone(S), id, a, { now: now + 1000 }), null, `${where}: ${key} on ${which} clue ${i}`);
+              }
             }
           }
         });

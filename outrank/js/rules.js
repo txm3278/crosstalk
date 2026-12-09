@@ -32,6 +32,17 @@ export const BOT2_ID = 'bot2'; // a second practice bot, so the host can watch t
 export const MATCH_CHOICES = [1, 3, 5]; // games in a match: 1 is single games, 3 best of 3, 5 best of 5
 export const BOT_DELAY = 1200; // ms the bot takes over a move, so people can follow it
 export const BOT_LEVELS = ['easy', 'medium', 'hard'];
+// With no turn timer, someone waiting can nudge the player keeping the game waiting: once they've had
+// NUDGE_AFTER ms to move, and then at most once every NUDGE_EVERY ms.
+export const NUDGE_AFTER = 30000;
+export const NUDGE_EVERY = 20000;
+// How each move is rated after the game, best first. A move's loss is how far its value falls short of
+// the best move open to the player then, valued as the Hard bot values moves (3 is about one space).
+export const GRADES = ['best', 'excellent', 'good', 'inaccuracy', 'mistake', 'blunder'];
+const GRADE_LOSS = [0.1, 0.9, 2.4, 4.5, 8]; // the most a move may lose and still earn each grade before the last
+// Throwing away a higher card than needed: the value lost per rank above the lowest card in hand. The bot
+// itself always discards its lowest card; this says how much a higher one would have cost.
+const DISCARD_WEIGHT = 0.3;
 export const STATE_VERSION = 1;
 
 const SUITS = { R: ['h', 'd'], B: ['s', 'c'] };
@@ -146,10 +157,13 @@ export function openingCols(board, seat, round) {
 // ---------------------------------------------------------------- state
 
 const newStats = () => ({ games: 0, draws: 0, players: {} });
-// tiebreak: a game level on spaces goes to whoever has more linked to home, then fewer discards.
+// tiebreak: a game level on spaces goes to whoever has more linked to home, then fewer discards. Off to
+// start with, so a tie is a draw unless the host turns it on.
 // rules: one of RULES. timer: seconds per turn, 0 for none. bestOf: one of MATCH_CHOICES.
-const defaultSettings = () => ({ tiebreak: true, rules: 'standard', timer: 0, bestOf: 1 });
+const defaultSettings = () => ({ tiebreak: false, rules: 'standard', timer: 0, bestOf: 1 });
 const noRematch = () => ({ R: false, B: false });
+const noNudge = () => ({ n: 0, by: null, at: null });
+const noOffers = () => ({ R: -9, B: -9 }); // the move count when each seat last offered a draw
 
 export function newGame(room, hostId) {
   return {
@@ -174,6 +188,11 @@ export function newGame(room, hostId) {
     winner: null, // 'R' | 'B' | 'draw'
     final: null, // who played which color in the game that just ended: { R: id, B: id, names: { R, B } }
     reason: '',
+    how: null, // how a game ended early: 'resign' (a player resigned) or 'agreed' (a draw both agreed to); null if played out
+    drawOffer: null, // a draw offered during a game: { seat (who offered), declined }; a declined one shows until the next move
+    offeredAt: noOffers(), // when each seat last offered a draw (S.moves then), so offers can't come every few seconds
+    waitFrom: null, // when the current turn (or round of opening cards) began, host clock, ms: nudges wait from then
+    nudge: noNudge(), // nudges this turn: { n, by (who sent the latest), at (host clock) }
     underdog: false, // the winner's last card on the board was a 2 or a 3
     chat: [],
     stats: newStats(),
@@ -196,7 +215,15 @@ export function normalizeState(S) {
   S.stats = S.stats || newStats();
   S.lastPlayed = S.lastPlayed || { R: null, B: null };
   if (S.final === undefined) S.final = null;
-  S.settings = { ...defaultSettings(), ...(S.settings || {}) };
+  // saved settings win over the defaults; a room saved before the tiebreak could be turned off always used it
+  const saved = S.settings || {};
+  S.settings = { ...defaultSettings(), ...saved };
+  if (typeof saved.tiebreak !== 'boolean') S.settings.tiebreak = true;
+  if (S.how === undefined) S.how = null;
+  if (S.drawOffer === undefined) S.drawOffer = null;
+  if (!S.offeredAt) S.offeredAt = noOffers();
+  if (S.waitFrom === undefined) S.waitFrom = null;
+  if (!S.nudge || typeof S.nudge !== 'object') S.nudge = noNudge();
   if (!S.rematch) S.rematch = noRematch();
   for (const k of ['turnEnds', 'botAt', 'deadline']) if (S[k] === undefined) S[k] = null;
   if (typeof S.clockKey !== 'string') S.clockKey = '';
@@ -222,7 +249,8 @@ export function normalizeState(S) {
 /** Moves the game's timestamps onto another browser's clock (after a host hand-off). */
 export function shiftClock(S, ms) {
   for (const m of S.chat) m.ts += ms;
-  for (const k of ['turnEnds', 'botAt', 'deadline']) if (S[k]) S[k] += ms;
+  for (const k of ['turnEnds', 'botAt', 'deadline', 'waitFrom']) if (S[k]) S[k] += ms;
+  if (S.nudge?.at) S.nudge.at += ms;
 }
 
 /** Whether an offline player can be dropped to make room: anyone between games, or someone who was watching. */
@@ -255,6 +283,9 @@ function schedule(S, now) {
   const key = `${S.phase}:${S.moves}:${S.turn}`;
   const fresh = S.clockKey !== key;
   S.clockKey = key;
+  // a new turn: its wait starts now, with no nudges yet
+  if (fresh || S.waitFrom == null) S.waitFrom = now;
+  if (fresh) S.nudge = noNudge();
   if ((S.phase === 'play' || S.phase === 'opening') && S.settings.timer > 0) {
     if (fresh || !S.turnEnds) S.turnEnds = now + S.settings.timer * 1000;
   } else S.turnEnds = null;
@@ -264,6 +295,27 @@ function schedule(S, now) {
   const times = [S.turnEnds, S.botAt].filter(Boolean);
   S.deadline = times.length ? Math.min(...times) : null;
 }
+
+/**
+ * The seat whose player is keeping the game waiting and can be nudged, or
+ * null: with no turn timer, the player whose turn it is, or the one player
+ * still to choose an opening card. Never a bot, or someone offline (they can
+ * be taken over instead).
+ */
+function nudgeTarget(S) {
+  if (S.settings.timer) return null;
+  let seat = null;
+  if (S.phase === 'play') seat = S.turn;
+  else if (S.phase === 'opening' && S.opening) {
+    const waiting = SEATS.filter((s) => !S.opening.picks[s] && S.hands[s].length);
+    if (waiting.length === 1) seat = waiting[0];
+  }
+  const id = seat && seated(S, seat);
+  return id && !S.players[id].bot && S.players[id].online ? seat : null;
+}
+
+/** Ms until the player keeping the game waiting may be nudged (again), counted from their turn's start and the last nudge. */
+const nudgeWait = (S, now) => Math.max(0, (S.waitFrom ?? now) + NUDGE_AFTER - now, S.nudge.at != null ? S.nudge.at + NUDGE_EVERY - now : 0);
 
 /**
  * The host calls this once S.deadline has passed: the bot makes its move, or
@@ -312,15 +364,42 @@ export function addPlayer(S, id, name) {
   if (S.phase === 'lobby' || S.phase === 'over') seat = SEATS.find((s) => !seated(S, s)) || null;
   S.players[id] = { name: clean(name, 20) || 'Player', seat, online: true, seq: ++S.seq };
   claimStatsRow(S.stats.players, S.players, id); // someone back as a new player keeps their row
+  claimMatchPlace(S, id); // and their place in a match
+}
+
+const nameKey = (name) => String(name || '').trim().toLowerCase();
+
+/**
+ * Someone back as a new player (after leaving between games of a match, say)
+ * takes over their old place in the match, wins and all, the way the
+ * scoreboard keeps their row: a match player with the same name, case aside,
+ * who isn't online any more becomes this player.
+ */
+function claimMatchPlace(S, id) {
+  const m = S.match;
+  if (!m || m.ids.includes(id)) return;
+  const key = nameKey(S.players[id].name);
+  const old = m.ids.find((k) => nameKey(m.names[k]) === key && !(has(S.players, k) && S.players[k].online));
+  if (!old) return;
+  const swap = (x) => (x === old ? id : x);
+  m.ids = m.ids.map(swap);
+  m.wins[id] = m.wins[old] || 0;
+  m.names[id] = S.players[id].name;
+  delete m.wins[old];
+  delete m.names[old];
+  if (m.last) m.last = { R: swap(m.last.R), B: swap(m.last.B) };
+  if (m.champ === old) m.champ = id;
 }
 
 const cardsLeft = (S, seat) => S.hands[seat].length + S.decks[seat].length;
 
 /** Why a game can't start with the seats as they are, or null. */
-/** The card a player can best spare: the lowest, though under 'twoace' a 2 is worth keeping for an ace. */
+/** What a card is worth keeping, by rank, though under 'twoace' a 2 is worth keeping for an ace. */
+const worth = (c, rules) => (rules === 'twoace' && rankOf(c) === 2 ? 9 : rankOf(c));
+
+/** The card a player can best spare: the lowest by worth. */
 function lowest(hand, rules) {
-  const worth = (c) => (rules === 'twoace' && rankOf(c) === 2 ? 9 : rankOf(c));
-  return hand.reduce((a, b) => (worth(b) < worth(a) ? b : a));
+  return hand.reduce((a, b) => (worth(b, rules) < worth(a, rules) ? b : a));
 }
 
 /** The card the clock places for someone who didn't choose an opening card in time: the middle one by rank (the lower of two). */
@@ -329,12 +408,15 @@ function middleCard(hand) {
   return byRank[Math.floor((byRank.length - 1) / 2)];
 }
 
-/** A discard, face down. `late`: the turn clock ran out, so the game discarded for them. */
-function discardCard(S, seat, card, late = false) {
+/**
+ * A discard, face down. `late`: the turn clock ran out, so the game discarded for them. `rate`: how the
+ * move rates (see rateMove), or null for one the player didn't choose.
+ */
+function discardCard(S, seat, card, late = false, rate = null) {
   const slot = S.hands[seat].indexOf(card);
   S.hands[seat].splice(slot, 1);
   S.discards[seat]++;
-  logMove(S, late ? { seat, kind: 'discard', card, late } : { seat, kind: 'discard', card });
+  logMove(S, late ? { seat, kind: 'discard', card, late } : { seat, kind: 'discard', card }, rate);
   S.lastPlayed[seat] = null; // an underdog finish needs the 2 or 3 to be the winner's very last move
   endTurn(S, seat, slot);
 }
@@ -374,13 +456,17 @@ function deal(S) {
   }
   S.phase = 'opening';
   S.opening = { round: 0, picks: { R: null, B: null } };
-  Object.assign(S, { turn: null, last: null, log: [], history: [], moves: 0, lastPlayed: { R: null, B: null }, winner: null, final: null, reason: '', underdog: false, recorded: false, rematch: noRematch() });
+  Object.assign(S, { turn: null, last: null, log: [], history: [], moves: 0, lastPlayed: { R: null, B: null }, winner: null, final: null, reason: '', underdog: false, recorded: false, rematch: noRematch(),
+    how: null, drawOffer: null, offeredAt: noOffers() });
   S.gameId = Math.random().toString(36).slice(2, 10).padEnd(8, '0');
   // a game that starts against the bot stays a practice game, even if someone takes the bot's seat part way
   S.practice = anyBot(S);
 }
 
 const winsNeeded = (of) => Math.floor(of / 2) + 1; // 2 of a best of 3, 3 of a best of 5
+
+/** A match with at least one game played and nobody yet the winner: changing its length would throw it away. */
+const matchUnderWay = (S) => !!S.match && !S.match.champ && S.match.games > 0;
 
 /**
  * Before a deal: a match goes on, starts, or is dropped. It goes on while the
@@ -449,15 +535,28 @@ function placeOpening(S, seat, card, col) {
   if (SEATS.every((s) => S.opening.picks[s])) resolveOpening(S);
 }
 
-/** Records a move as the latest one, and in the move log. */
-function logMove(S, move) {
+/**
+ * Records a move as the latest one, in the move log, and in the whole game's
+ * history. `rate` (how the move rates, see rateMove) goes on the history's
+ * entry only, which players see once the game is over.
+ */
+function logMove(S, move, rate = null) {
   // the bot's moves say so, even after someone takes its seat (the list otherwise names whoever plays the seat now)
   if (move.seat && botIn(S, move.seat)) move = { ...move, bot: true };
+  if (move.seat) drawAfterMove(S, move.seat);
   S.last = move;
   const entry = { n: ++S.moves, ...move };
   S.log.push(entry);
   if (S.log.length > LOG_MAX) S.log.splice(0, S.log.length - LOG_MAX);
-  S.history.push(entry);
+  S.history.push(rate ? { ...entry, rate } : entry);
+}
+
+/** A move made with a draw on offer: playing on turns the offer down, and one already turned down goes. */
+function drawAfterMove(S, seat) {
+  const o = S.drawOffer;
+  if (!o) return;
+  if (o.declined) S.drawOffer = null;
+  else if (o.seat !== seat) o.declined = true;
 }
 
 /**
@@ -500,19 +599,29 @@ function endTurn(S, seat, slot = null) {
   else finish(S);
 }
 
-function finish(S) {
+/**
+ * The game is over: played out, or ended early by `early` ({ winner, reason,
+ * how }: a resignation, or a draw both players agreed to). Either way it
+ * counts on the scoreboard and in a match.
+ */
+function finish(S, early = null) {
   S.phase = 'over';
   S.turn = null;
+  S.opening = null;
+  S.drawOffer = null;
   const ids = { R: seated(S, 'R'), B: seated(S, 'B') };
   S.final = { ...ids, names: { R: ids.R ? S.players[ids.R].name : '', B: ids.B ? S.players[ids.B].name : '' } };
   const n = score(S.board, S.settings.rules);
-  const { winner, reason } = n.R !== n.B ? bySpaces(n, S.settings.rules) : S.settings.tiebreak ? tiebreak(S, n.R) : { winner: 'draw', reason: `Both players hold ${n.R} spaces.` };
+  const { winner, reason } = early || (n.R !== n.B ? bySpaces(n, S.settings.rules) : S.settings.tiebreak ? tiebreak(S, n.R) : { winner: 'draw', reason: `Both players hold ${n.R} spaces.` });
   S.winner = winner;
   S.reason = reason;
-  S.underdog = winner !== 'draw' && !!S.lastPlayed[winner] && rankOf(S.lastPlayed[winner]) <= 3;
+  S.how = early ? early.how : null;
+  S.underdog = !early && winner !== 'draw' && !!S.lastPlayed[winner] && rankOf(S.lastPlayed[winner]) <= 3;
   recordGame(S);
   matchAfterGame(S);
 }
+
+const AGREED = { winner: 'draw', reason: 'Both players agreed to a draw.', how: 'agreed' };
 
 function bySpaces(n, rules) {
   const w = n.R > n.B ? 'R' : 'B';
@@ -582,6 +691,7 @@ const ACTIONS = {
       // someone watching takes over from the bot, mid-game, with its hand
       delete S.players[holder];
       p.seat = target;
+      S.drawOffer = null; // an offer was between the two who were playing
       return;
     }
     if (h && h.online) return `${h.name} is still playing ${SEAT_NAMES[target]}.`;
@@ -591,6 +701,7 @@ const ACTIONS = {
     }
     if (h) h.seat = null;
     p.seat = target;
+    S.drawOffer = null;
   },
 
   swap(S, a, { isHost, phase }) {
@@ -646,7 +757,8 @@ const ACTIONS = {
   },
 
   // Between games, the host's settings: any of { tiebreak: true | false, rules: one of RULES, timer: one of
-  // TIMER_CHOICES, bestOf: one of MATCH_CHOICES }. A new match length starts a new match.
+  // TIMER_CHOICES, bestOf: one of MATCH_CHOICES }. A new match length starts a new match: while one is under
+  // way, that takes { endMatch: true } as well, so a score isn't wiped without the host saying so.
   settings(S, a, { isHost, phase }) {
     if (!isHost) return 'Only the host can change the settings.';
     if (phase !== 'lobby' && phase !== 'over') return 'Change the settings between games.';
@@ -654,7 +766,10 @@ const ACTIONS = {
     if (a.rules !== undefined && !RULES.includes(a.rules)) return 'Unknown rules.';
     if (a.timer !== undefined && !TIMER_CHOICES.includes(a.timer)) return 'Pick no turn timer, or 30, 60 or 90 seconds.';
     if (a.bestOf !== undefined && !MATCH_CHOICES.includes(a.bestOf)) return 'Pick single games, best of 3 or best of 5.';
-    if (a.bestOf !== undefined && a.bestOf !== S.settings.bestOf) S.match = null;
+    if (a.bestOf !== undefined && a.bestOf !== S.settings.bestOf) {
+      if (matchUnderWay(S) && a.endMatch !== true) return 'A match is under way. End it first, or keep its length.';
+      S.match = null;
+    }
     for (const k of ['tiebreak', 'rules', 'timer', 'bestOf']) if (a[k] !== undefined) S.settings[k] = a[k];
   },
 
@@ -700,7 +815,7 @@ const ACTIONS = {
     placeOpening(S, seat, a.card, col);
   },
 
-  play(S, a, { seat, phase }) {
+  play(S, a, { id, seat, phase, now }) {
     if (phase !== 'play' || !seat) return 'It’s not time to play.';
     if (S.turn !== seat) return 'It’s not your turn.';
     const i = S.hands[seat].indexOf(a.card);
@@ -712,20 +827,63 @@ const ACTIONS = {
     if (top && rankOf(top.card) === rankOf(a.card)) return 'A card can’t go on one of the same rank.';
     if (top && !beats(rankOf(a.card), rankOf(top.card), rules)) return `A ${rankName(rankOf(a.card))} can’t beat a ${rankName(rankOf(top.card))}.`;
     if (!legalCells(S.board, seat, rankOf(a.card), rules).includes(cell)) return 'That space doesn’t link back to your home row.';
+    const rate = rateMove(S, id, a.card, cell, now);
     S.hands[seat].splice(i, 1);
     // the covered cards stay in the pile, face up, so anyone can see what's underneath (newest first)
     const under = top ? [{ card: top.card, seat: top.seat }, ...(top.under || [])] : [];
     S.board[cell] = { card: a.card, seat, depth: (top?.depth || 0) + 1, under };
-    logMove(S, { seat, kind: 'play', card: a.card, cell, took: top && top.seat !== seat ? top.card : null });
+    logMove(S, { seat, kind: 'play', card: a.card, cell, took: top && top.seat !== seat ? top.card : null }, rate);
     S.lastPlayed[seat] = a.card;
     endTurn(S, seat, i);
   },
 
-  discard(S, a, { seat, phase }) {
+  discard(S, a, { id, seat, phase, now }) {
     if (phase !== 'play' || !seat) return 'It’s not time to play.';
     if (S.turn !== seat) return 'It’s not your turn.';
     if (!S.hands[seat].includes(a.card)) return 'That card isn’t in your hand.';
-    discardCard(S, seat, a.card);
+    discardCard(S, seat, a.card, false, rateMove(S, id, a.card, null, now));
+  },
+
+  // A player gives the game up, during it: the other player wins, on the scoreboard and in a match.
+  resign(S, a, { seat, phase }) {
+    if ((phase !== 'opening' && phase !== 'play') || !seat) return 'Only a player can resign, during a game.';
+    finish(S, { winner: OTHER[seat], reason: `${SEAT_NAMES[seat]} resigned.`, how: 'resign' });
+  },
+
+  // Draws by agreement, during a game: {} offers one, and the other player answers { accept: true | false }.
+  // Making a move turns an offer down too. Against the practice bot, it answers at once: it takes a draw
+  // only when it holds fewer spaces than you.
+  draw(S, a, { seat, phase }) {
+    if ((phase !== 'opening' && phase !== 'play') || !seat) return 'Only a player can offer a draw, during a game.';
+    const o = S.drawOffer;
+    if (a.accept !== undefined) {
+      if (!o || o.declined || o.seat === seat) return 'There’s no draw offer to answer.';
+      if (a.accept === true) return finish(S, AGREED);
+      o.declined = true;
+      return;
+    }
+    if (o && !o.declined) return o.seat === seat ? 'You’ve offered a draw: waiting for an answer.' : 'They’ve offered you a draw: accept it or play on.';
+    if (S.moves - S.offeredAt[seat] < 2) return 'You can offer a draw again once you’ve both moved.';
+    S.offeredAt[seat] = S.moves;
+    S.drawOffer = { seat, declined: false };
+    const other = OTHER[seat];
+    if (botIn(S, other)) {
+      const n = score(S.board, S.settings.rules);
+      if (n[other] < n[seat]) finish(S, AGREED);
+      else S.drawOffer.declined = true;
+    }
+  },
+
+  // With no turn timer, anyone can remind the player keeping the game waiting that it's their move, once
+  // that player has had NUDGE_AFTER to move, and then once every NUDGE_EVERY.
+  nudge(S, a, { id, now }) {
+    const to = nudgeTarget(S);
+    if (!to) return S.settings.timer && (S.phase === 'play' || S.phase === 'opening') ? 'The turn timer keeps the game moving.' : 'Nobody is keeping the game waiting.';
+    const target = seated(S, to);
+    if (target === id) return 'It’s your move: there’s nobody to nudge.';
+    const left = nudgeWait(S, now);
+    if (left > 0) return S.nudge.n ? `${S.players[target].name} got a nudge a moment ago.` : `Give ${S.players[target].name} a little longer.`;
+    S.nudge = { n: S.nudge.n + 1, by: id, at: now };
   },
 
   chat(S, a, { id, now }) {
@@ -738,7 +896,8 @@ const ACTIONS = {
   reset(S, a, { isHost }) {
     if (!isHost) return 'Only the host can do that.';
     // a match carries on: the game ended here is played again, in the same colors
-    Object.assign(S, { phase: 'lobby', board: Array(SIZE * SIZE).fill(null), opening: null, turn: null, last: null, log: [], history: [], moves: 0, winner: null, final: null, reason: '', underdog: false, rematch: noRematch() });
+    Object.assign(S, { phase: 'lobby', board: Array(SIZE * SIZE).fill(null), opening: null, turn: null, last: null, log: [], history: [], moves: 0, winner: null, final: null, reason: '', underdog: false, rematch: noRematch(),
+      how: null, drawOffer: null });
     for (const s of SEATS) {
       S.decks[s] = [];
       S.hands[s] = [];
@@ -799,8 +958,12 @@ export function viewFor(S, id, now = Date.now()) {
   }
   const counts = {};
   for (const s of SEATS) counts[s] = { held: S.hands[s].length, deck: S.decks[s].length, discards: S.discards[s] };
-  // a discard stays face down: only the player who threw it away sees which card it was
-  const seen = (m) => (m && m.kind === 'discard' && m.seat !== mine ? { ...m, card: null } : m);
+  const over = S.phase === 'over';
+  // a discard stays face down: only the player who threw it away sees which card it was. After a game that's
+  // whoever played the color, even once they've moved to the other seat for the next game.
+  const knows = over && S.final ? SEATS.find((s) => S.final[s] === id) ?? null : mine;
+  const seen = (m) => (m && m.kind === 'discard' && m.seat !== knows ? { ...m, card: null } : m);
+  const nudgeTo = midGame ? nudgeTarget(S) : null;
   return {
     room: S.room,
     host: S.host,
@@ -811,7 +974,8 @@ export function viewFor(S, id, now = Date.now()) {
     seats: { R: seated(S, 'R'), B: seated(S, 'B') },
     watchers: watchers(S),
     board: S.board,
-    hand: mine ? S.hands[mine] : null,
+    // a game that ended early leaves cards in hand: they stay with the game, out of sight of whoever sits down next
+    hand: mine ? (midGame ? S.hands[mine] : []) : null,
     counts,
     opening: S.opening && {
       round: S.opening.round,
@@ -822,8 +986,9 @@ export function viewFor(S, id, now = Date.now()) {
     turn: S.turn,
     last: seen(S.last),
     log: S.log.map(seen),
-    // the whole game, once it's over, for stepping through it (discards still face down, as in the log)
-    history: S.phase === 'over' ? S.history.map(seen) : null,
+    // the whole game so far, for stepping back through it, with discards still face down as in the log. Each
+    // move's rating only once the game is over, since it hints at what else was in a hand (see ratedFor)
+    history: over ? S.history.map((m) => seen(ratedFor(S, m, id))) : midGame ? S.history.map((m) => seen(unrated(m))) : null,
     gameId: S.gameId,
     practice: S.practice,
     match: matchView(S),
@@ -833,12 +998,44 @@ export function viewFor(S, id, now = Date.now()) {
     winner: S.winner,
     final: S.phase === 'over' ? S.final : null,
     reason: S.reason,
+    how: over ? S.how : null,
     underdog: S.underdog,
+    drawOffer: midGame && S.drawOffer ? { seat: S.drawOffer.seat, declined: !!S.drawOffer.declined } : null,
+    // whether this player may offer a draw now: not with one already waiting, nor again until both have moved
+    mayOffer: !!mine && midGame && !(S.drawOffer && !S.drawOffer.declined) && S.moves - S.offeredAt[mine] >= 2,
+    // nudges this turn, who sent the latest, the seat that can be nudged (null: nobody, as with a turn timer),
+    // and ms until it can be (0: now)
+    nudges: midGame ? S.nudge.n : 0,
+    nudgeBy: midGame ? S.nudge.by : null,
+    nudgeTo,
+    nudgeIn: nudgeTo ? nudgeWait(S, now) : null,
     chat: S.chat,
     stats: S.stats,
     settings: S.settings,
     rematch: S.phase === 'over' ? S.rematch : null,
   };
+}
+
+/** A history entry without its rating. */
+function unrated(m) {
+  if (!m.rate) return m;
+  const rest = { ...m };
+  delete rest.rate;
+  return rest;
+}
+
+/**
+ * A history entry after the game, as one player sees it: everyone sees its
+ * grade and loss, but only the player who made the move, and still played
+ * that color at the end, sees what would have been better (it can name cards
+ * they discarded later, which stay face down to everyone else). Nobody sees
+ * the bot's.
+ */
+function ratedFor(S, m, id) {
+  if (!m.rate) return m;
+  const out = { ...unrated(m), grade: m.rate.g, loss: m.rate.loss };
+  if (m.rate.better && m.rate.by === id && S.final?.[m.seat] === id) out.better = m.rate.better;
+  return out;
 }
 
 /** The match for the screen: its length, the wins each player needs and has, and who won it. */
@@ -953,13 +1150,15 @@ function expectedReply(board, seat, card, cell, rules, threats, holds) {
   const other = OTHER[seat];
   const after = boardAfter(board, seat, card, cell);
   const base = score(after, rules);
+  // what taking each space would swing their way, whatever card does it (rank 15 reaches every space they can)
+  const swing = legalCells(after, other, 15, rules).map((c) => {
+    const n = score(boardAfter(after, other, '2s', c), rules);
+    return { c, top: after[c] && rankOf(after[c].card), d: n[other] - base[other] + base[seat] - n[seat] };
+  });
   const damage = new Map();
   for (const x of new Set(threats)) {
     let worst = 0;
-    for (const c of legalCells(after, other, x, rules)) {
-      const n = score(boardAfter(after, other, x + 's', c), rules);
-      worst = Math.max(worst, n[other] - base[other] + base[seat] - n[seat]);
-    }
+    for (const s of swing) if (s.d > worst && (!s.top || beats(x, s.top, rules))) worst = s.d;
     damage.set(x, worst);
   }
   // their best card among `holds` drawn from n: the i-th most damaging (0-based) is the best with chance C(n-1-i, holds-1) / C(n, holds)
@@ -992,3 +1191,114 @@ function moveValue(board, seat, card, cell, rules, style = BOT_STYLE.medium, thr
   return v - (r - 2) * style.save; // and keep high cards for later
 }
 
+
+// ---------------------------------------------------------------- rating moves, and saying why
+
+/**
+ * Every move open to the player whose view this is, on their turn, valued as
+ * the Hard bot values moves, from what it would know in their seat (the
+ * board, their hand, and which of the other player's cards have been seen):
+ * each card on each space it can go, and each discard. [{ card, cell, value }]
+ * with cell null for a discard; empty when it isn't their turn.
+ * @param {any} V a view, from viewFor
+ */
+export function moveOptions(V) {
+  const seat = V?.mySeat, hand = V?.hand || [];
+  if (!seat || V.phase !== 'play' || V.turn !== seat || !hand.length) return [];
+  const rules = V.settings.rules, style = BOT_STYLE.hard, other = OTHER[seat];
+  const threats = threatRanks(V, other, style.counting);
+  const holds = Math.max(1, V.counts[other].held);
+  const low = worth(lowest(hand, rules), rules);
+  const out = [];
+  for (const card of hand) {
+    for (const cell of legalCells(V.board, seat, rankOf(card), rules)) {
+      const value = moveValue(V.board, seat, card, cell, rules, style, threats) - style.reply * expectedReply(V.board, seat, card, cell, rules, threats, holds);
+      out.push({ card, cell, value });
+    }
+    // the bot always discards its lowest card: a higher one throws more away
+    out.push({ card, cell: null, value: -(worth(card, rules) - low) * DISCARD_WEIGHT });
+  }
+  return out;
+}
+
+/** The grade (one of GRADES) for a move that fell `loss` short of the best one open then. */
+export function gradeOf(loss) {
+  const i = GRADE_LOSS.findIndex((most) => loss <= most);
+  return GRADES[i < 0 ? GRADES.length - 1 : i];
+}
+
+/**
+ * How close a player's moves came to the best ones, as a percentage: each
+ * move scores 100 if it was one of the best, less the further it fell short
+ * (about 76 for a Good move, 56 for an Inaccuracy, 37 for a Mistake and under
+ * 20 for a Blunder), and this is their average. Null with no rated moves.
+ * @param {number[]} losses
+ */
+export function accuracyOf(losses) {
+  const ok = losses.filter((x) => Number.isFinite(x) && x >= 0);
+  if (!ok.length) return null;
+  return Math.round(ok.reduce((sum, x) => sum + 100 * Math.exp(-x / 6), 0) / ok.length);
+}
+
+/**
+ * How a move rates, worked out on the host as it's made, from what the player
+ * could know then (their own view): { g: one of GRADES, loss, by: who made it,
+ * better? }. `better` is the best move open then, { card, cell (null for a
+ * discard), why }, when theirs wasn't one of the best. Null for a move with
+ * no choice to it: one card, with nowhere to go.
+ */
+function rateMove(S, id, card, cell, now) {
+  const V = viewFor(S, id, now);
+  const options = moveOptions(V);
+  const chosen = options.find((o) => o.card === card && o.cell === cell);
+  if (options.length < 2 || !chosen) return null;
+  const best = options.reduce((a, b) => (b.value > a.value ? b : a));
+  const loss = Math.max(0, best.value - chosen.value);
+  const rate = { g: gradeOf(loss), loss: Math.round(loss * 10) / 10, by: id };
+  if (rate.g !== 'best') rate.better = { card: best.card, cell: best.cell, why: whyMove(V, best.card, best.cell) };
+  return rate;
+}
+
+const COUNT_WORDS = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+const countWord = (n) => COUNT_WORDS[n] ?? String(n);
+const andList = (parts) => (parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`);
+
+/**
+ * Why a move is worth making, in a few plain words, from the view of the
+ * player making it, for a hint or the replay's "better" line. A card on a
+ * space: what it does, as in "takes a space and cuts two of theirs off from
+ * home" (to follow "It"). A discard (cell null): why nothing is worth playing,
+ * as in "none of your cards has anywhere to go".
+ * @param {any} V @param {string} card @param {number | null} cell
+ */
+export function whyMove(V, card, cell) {
+  const seat = V.mySeat, other = OTHER[seat], rules = V.settings.rules, board = V.board;
+  if (cell == null) return whyDiscard(V, card);
+  const top = board[cell];
+  const after = boardAfter(board, seat, card, cell);
+  const parts = [!top ? 'takes a space' : top.seat === seat ? `covers your own ${cardLabel(top.card)}` : `takes their ${cardLabel(top.card)}`];
+  const theirs = linked(after, other);
+  const cut = [...linked(board, other)].filter((c) => c !== cell && !theirs.has(c)).length;
+  if (cut) parts.push(`cuts ${countWord(cut)} of theirs off from home`);
+  const before = linked(board, seat);
+  const back = [...linked(after, seat)].filter((c) => c !== cell && !before.has(c)).length;
+  if (back) parts.push(`links ${countWord(back)} of yours back to home`);
+  // safe: no card they may still hold beats it, or they can't reach the space
+  const threats = threatRanks(V, other, true);
+  const safe = !threats.some((x) => beats(x, rankOf(card), rules)) || !legalCells(after, other, 15, rules).includes(cell);
+  return andList(parts) + (safe ? ', and they can’t take it back' : '');
+}
+
+/** Why a discard is the move: nothing is worth playing, and why not. */
+function whyDiscard(V, card) {
+  const seat = V.mySeat, other = OTHER[seat], rules = V.settings.rules, hand = V.hand || [];
+  const plays = hand.flatMap((c) => legalCells(V.board, seat, rankOf(c), rules).map((cell) => ({ c, cell })));
+  const spare = hand.length > 1 && card === lowest(hand, rules) ? ', and it’s the one you can best spare' : '';
+  if (!plays.length) return `none of your cards has anywhere to go${spare}`;
+  const useful = plays.filter(({ cell }) => V.board[cell]?.seat !== seat);
+  if (!useful.length) return `your cards could only cover your own${spare}`;
+  const threats = threatRanks(V, other, true);
+  const exposed = ({ c, cell }) => threats.some((x) => beats(x, rankOf(c), rules)) && legalCells(boardAfter(V.board, seat, c, cell), other, 15, rules).includes(cell);
+  if (useful.every(exposed)) return `anything you could play would likely be taken straight back${spare}`;
+  return `nothing you could play is worth giving up a card for${spare}`;
+}

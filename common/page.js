@@ -4,27 +4,35 @@
 // the winners' confetti. Nothing here touches the network, so each game's
 // ui.js can use it in Node tests.
 import { esc } from './dom.js';
-import { recentRoom } from './storage.js';
+import { roomToOffer } from './storage.js';
 import { qrSvg } from './qr.js';
 
 /** @type {(s: string) => any} */
 const $ = (s) => document.querySelector(s);
 
 let toastTimer = null;
-/** Shows a short message for a few seconds: longer ones stay up longer, so there's time to read them. */
+/**
+ * Shows a short message for a few seconds: longer ones stay up longer, so there's time to read them.
+ * On a phone it can cover the header (and its Leave button), so tapping it closes it at once.
+ */
 export function toast(msg) {
   const t = $('#toast');
   t.textContent = msg;
   t.hidden = false;
   t.classList.remove('out');
+  t.onclick = () => closeToast(t);
   clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => closeToast(t), Math.max(3800, String(msg).length * 60));
+}
+
+/** Fades the toast out (base.css), then hides it. */
+function closeToast(t) {
+  clearTimeout(toastTimer);
+  t.classList.add('out');
   toastTimer = setTimeout(() => {
-    t.classList.add('out'); // fades out (base.css), then goes
-    toastTimer = setTimeout(() => {
-      t.hidden = true;
-      t.classList.remove('out');
-    }, 200);
-  }, Math.max(3800, String(msg).length * 60));
+    t.hidden = true;
+    t.classList.remove('out');
+  }, 200);
 }
 
 /** Copies text to the clipboard, then says `done`, or `failed` if the browser won't allow it. */
@@ -53,9 +61,12 @@ export function setHash(code) {
   }
 }
 
-/** Shows the landing page's Rejoin button for the room this browser was in, if it was in the last 12 hours. */
+/**
+ * Shows the landing page's Rejoin button for the room this browser was in, if it was in the last 12
+ * hours, and didn't go on from it to another game with everyone else.
+ */
 export function showRejoin(keys) {
-  const last = recentRoom(keys);
+  const last = roomToOffer(keys);
   const b = $('#rejoin');
   if (last) {
     b.textContent = `Rejoin room ${last.room} as ${last.name}`;

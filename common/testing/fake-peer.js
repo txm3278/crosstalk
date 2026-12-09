@@ -46,6 +46,22 @@ export const dropNext = (t) => {
   drop = t;
 };
 
+/** The peer registered under this id (a room's host, say), if any. */
+export const findPeer = (id) => registry.get(id);
+
+/**
+ * Lets every connection of `peer` die without a word, as a phone's can while it sleeps: nothing
+ * sent either way arrives, and neither end hears that it closed.
+ */
+export const goQuiet = (peer) => {
+  for (const c of peer.conns) c.quiet = true;
+};
+
+/** `peer` loses the signal server without hearing so yet, as a page the phone put to sleep does. */
+export const loseSignal = (peer) => {
+  peer.disconnected = true;
+};
+
 export function resetNetwork() {
   registry.clear();
   drop = null;
@@ -73,9 +89,11 @@ class Conn extends Emitter {
     super();
     this.open = false;
     this.other = null;
+    this.quiet = false; // see goQuiet
   }
   send(data) {
     if (!this.open) throw new Error('closed');
+    if (this.quiet || this.other.quiet) return;
     const m = JSON.parse(JSON.stringify(data));
     if (drop && m && m.t === drop) {
       drop = null;
@@ -100,6 +118,7 @@ export class Peer extends Emitter {
     this.id = typeof id === 'string' ? id : 'anon-' + ++anon;
     this.destroyed = false;
     this.disconnected = false;
+    this.reconnects = 0;
     this.conns = [];
     setTimeout(() => {
       if (this.destroyed) return;
@@ -138,7 +157,13 @@ export class Peer extends Emitter {
     }, 2);
     return mine;
   }
-  reconnect() {}
+  /** Gets back onto the signal server, which says open again, as PeerJS's does. */
+  reconnect() {
+    this.reconnects++;
+    if (this.destroyed || !this.disconnected) return;
+    this.disconnected = false;
+    setTimeout(() => !this.destroyed && this.emit('open', this.id), 1);
+  }
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;

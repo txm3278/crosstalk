@@ -3,13 +3,13 @@
 // countdown and sound cues.
 import * as net from '../../common/net.js';
 import * as rules from './rules.js';
-import { state, render, clockText, clueWarning, cleanView, recapText, chatTab, pageTitle, resultRecord } from './ui.js';
+import { state, render, clockText, clueWarning, cleanView, recapText, chatTab, pageTitle, resultRecord, resultAgain, pickAction, guessKey } from './ui.js';
 import { clean, clueProblem, TIMEOUT_CLUE } from './rules.js';
 import { toast, copyText } from '../../common/page.js';
 import { startPage } from '../../common/setup.js';
 import { announceMessage } from '../../common/dom.js';
 import { getAttention, setTitle } from '../../common/attention.js';
-import { newMessages, isReaction } from '../../common/chat.js';
+import { newMessages } from '../../common/chat.js';
 import { noteResult, sawItEnd } from '../../common/records.js';
 import { play } from '../../common/sound.js';
 import { load, save } from '../../common/storage.js';
@@ -39,13 +39,28 @@ const { confirmThen } = startPage({
     readOutChat(before, v);
     nudged(before, v);
     rememberSettings(v);
-    if (sawItEnd(before, v)) noteResult(resultRecord(v)); // this browser's past games: the ones this tab saw end
+    keepResult(before, v);
     setTitle(pageTitle(v));
     // the team unlocked its tiebreak guesses: everyone's form starts again from them, not from what each had typed
     const k = v?.myTeam;
     if (k && v.phase === 'tiebreak' && before?.teams[k]?.tb && !v.teams[k].tb) for (const i of [0, 1, 2, 3]) delete state.local['tb' + i];
   },
 });
+
+// ---------------------------------------------------------------- past games
+
+let noted = null; // the finished game this tab saw end and noted, as noted last
+
+/**
+ * This browser's past games: the ones this tab saw end. While the result is up, the best-clue vote
+ * can change the game's highlight for the night's summary, so the same game is noted again then.
+ */
+function keepResult(before, v) {
+  const r = sawItEnd(before, v) ? resultRecord(v) : resultAgain(noted, v);
+  if (!r) return;
+  noted = r;
+  noteResult(r);
+}
 
 /** After the host changes a setting, this browser keeps the settings for their next room. */
 function rememberSettings(v) {
@@ -171,16 +186,9 @@ document.addEventListener('click', (e) => {
   const b = /** @type {HTMLButtonElement | null} */ (/** @type {Element} */ (e.target).closest('[data-act],[data-pick]'));
   if (!b || b.disabled) return;
   if (b.dataset.pick) {
-    // Send the number to set (0 clears), so two teammates tapping the same one agree.
-    const V = state.view, i = +b.dataset.i, v = +b.dataset.v;
-    const pred = /^pred([AB])$/.exec(b.dataset.pick); // someone watching, guessing a team's code for fun
-    if (pred) {
-      const now = V?.myPred?.[pred[1]]?.[i];
-      net.send({ type: 'predict', team: pred[1], i, v: now === v ? 0 : v });
-      return;
-    }
-    const now = V?.myTeam ? V.teams[V.myTeam].draft?.[b.dataset.pick]?.[i] : null;
-    net.send({ type: 'pick', k: b.dataset.pick, i, v: now === v ? 0 : v });
+    // a number for a clue: your team's pick, or someone watching guessing a team's code for fun
+    const send = state.view && pickAction(state.view, b.dataset.pick, +b.dataset.i, +b.dataset.v, true);
+    if (send) net.send(send);
     return;
   }
   const a = b.dataset.act;
@@ -212,11 +220,6 @@ document.addEventListener('click', (e) => {
     render();
     $('#chatin')?.focus();
     $('#chatlog')?.scrollIntoView({ block: 'nearest' });
-  } else if (a === 'react' && isReaction(b.dataset.emoji) && state.view) {
-    // a quick reaction goes to whichever chat is open, like a typed message
-    const toTeam = chatTab(state.view, state.local) === 'team';
-    net.send({ type: 'chat', ch: toTeam ? 'team' : 'all', text: b.dataset.emoji });
-    if (toTeam) markTeamRead();
   } else if (a === 'vote' && state.view) {
     // the best-clue vote: tapping your own vote again takes it back
     const clue = b.dataset.clue;
@@ -268,6 +271,28 @@ document.addEventListener('keydown', (e) => {
   if (!m) return;
   e.preventDefault();
   $('#clue' + (+m[1] + 1))?.focus();
+});
+
+// Guessing on a keyboard: with a clue row focused (click its clue, or Tab to one of its numbers), 1 to 4
+// sets that clue's number and moves on to the next clue, so a code goes in as it's typed, and Enter on
+// a clue locks in once every clue has a number (guessKey in ui.js). Keys typed into chat or the notes
+// are left alone, and so is Enter on one of the number buttons, which presses it as usual.
+document.addEventListener('keydown', (e) => {
+  const V = state.view;
+  if (!V || e.defaultPrevented || e.isComposing || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+  const t = /** @type {HTMLElement} */ (e.target);
+  if (t?.closest?.('input, textarea, select, [contenteditable]')) return;
+  const row = /** @type {HTMLElement | null} */ (t?.closest?.('#game [data-row]'));
+  if (!row || (e.key === 'Enter' && t !== row)) return;
+  const r = guessKey(V, e.key, row.dataset.row, +row.dataset.i);
+  if (!r) return;
+  e.preventDefault();
+  if (r.say) return toast(r.say);
+  // Find the next clue before sending: in the host's own tab, sending redraws the screen straight away.
+  const rows = [...document.querySelectorAll('#game [data-row]')];
+  const next = r.next ? rows[rows.indexOf(row) + 1]?.id : null;
+  if (r.send) net.send(r.send);
+  if (next) document.getElementById(next)?.focus();
 });
 
 document.addEventListener('input', (e) => {

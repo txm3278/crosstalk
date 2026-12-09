@@ -190,3 +190,39 @@ button.cell{cursor:pointer}
 .hcard.hinted{position:relative}
 .cell.hinted::before,.hcard.hinted::after{content:"★";position:absolute;z-index:3;top:-6px;right:-4px;font-size:20px;line-height:1;color:var(--sun);text-shadow:0 1px 3px rgba(0,0,0,.6);pointer-events:none}
 .cell.hinted::before{top:1px;right:3px;font-size:17px}
+/* move ratings after a game: a mark and a color for each grade, as chess analysis shows them */
+.grade{display:inline-flex;align-items:baseline;gap:3px;padding:1px 8px;border-radius:99px;font-size:13px;font-weight:700;line-height:1.5;white-space:nowrap;
+  background:var(--g);color:var(--gink,#fff);vertical-align:1px}
+.grade b{font-weight:800}
+.g-best{--g:#128a47}.g-excellent{--g:#2e7d32}.g-good{--g:#557a12}
+.g-inaccuracy{--g:#f2c230;--gink:#1b1526}.g-mistake{--g:#f08a24;--gink:#1b1526}.g-blunder{--g:#d42a37}
+.replaytexts{display:grid;gap:2px}
+.betterline{margin:0 -6px;padding:2px 6px;font-size:15px}
+/* where the better move would have gone */
+.cell.better{outline:3px dashed #3ddc84;outline-offset:-3px}
+.tally{margin-top:14px}
+.tally h3{margin:0 0 6px;font-size:17px}
+.tally ul{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.tally li{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
+.tally .pn{font-weight:700}
+.tally .acc{font-weight:700;font-variant-numeric:tabular-nums}
+.tally .gcounts{display:inline-flex;flex-wrap:wrap;gap:4px}
+.tally p{margin:6px 0 0;font-size:14px}
+.or-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+/* replay controls: Play stays the same width as it turns to Pause */
+#replayplay{min-width:84px}
+/* looking back during a game, from the move log */
+.movelog #catchup{margin-top:10px}
+/* a draw offered, and nudges (as in Crosstalk) */
+.drawask{margin:12px 0 0;padding:10px 14px;border-radius:14px;background:color-mix(in srgb,var(--sun) 30%,transparent)}
+.drawask p{margin:0}
+.drawask .actions{margin-top:8px}
+.drawline{margin:10px 0 0}
+.nudged{margin:12px 0 0!important;padding:8px 14px;border-radius:12px;background:var(--sun);color:#1b1526;font-weight:700}
+.nudgebar{margin-top:10px}
+/* confirm moves: Discard pressed once, waiting for the second press */
+.handbar .btn.pending{outline:3px dashed var(--sun);outline-offset:2px}
+/* the host changed the match length part way through a match */
+.setrows .ask{flex-basis:100%;padding:10px 14px;border-radius:14px;background:color-mix(in srgb,var(--sun) 30%,transparent)}
+.setrows .ask p{margin:0}
+.setrows .ask .actions{margin-top:8px}

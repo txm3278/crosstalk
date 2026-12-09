@@ -1,6 +1,7 @@
 // This browser's record of the games it saw finish, kept across nights and rooms, for the home
-// page's card of past games and its export. Each game's page notes a result when the view of a
-// finished game arrives; noting the same game again changes nothing.
+// page's card of past games, its export, and the summary of tonight's games. Each game's page notes
+// a result when the view of a finished game arrives; noting the same game again only updates who
+// won and its highlight (see noteResult).
 import { local, load, save } from './storage.js';
 
 const KEY = 'gn-results';
@@ -16,6 +17,16 @@ export const MAX_RESULTS = 500; // the oldest go past this
  * @property {string} summary one plain line about how it ended, such as "Red 13, Black 9"
  * @property {string[]} players the names of everyone who played, this browser's player included
  * @property {number} [at] when it finished, on this browser's clock (noteResult fills it in)
+ * @property {boolean} [practice] a game against the practice bot: tallied apart from games against people
+ * @property {string[]} [winners] the names of whoever won ([] for a draw), for the night's summary
+ * @property {Highlight} [highlight] the game's moment worth retelling, for the night's summary
+ */
+
+/**
+ * @typedef {object} Highlight
+ * @property {'clue' | 'comeback'} kind a clue to remember (Crosstalk), or a game won from behind (Outrank)
+ * @property {string} text one plain line, such as "“orbit” by Cy, for railway" or "Ana came back from 5 spaces down"
+ * @property {number} size how big a moment it is, to pick the night's best: a clue's votes, the spaces made up
  */
 
 const OUTCOMES = ['won', 'lost', 'draw', 'watched'];
@@ -36,36 +47,81 @@ export function results() {
 export const sawItEnd = (before, after) =>
   !!before && !!after && before.room === after.room && before.phase !== 'lobby' && before.phase !== 'over' && after.phase === 'over';
 
+const HIGHLIGHT_KINDS = ['clue', 'comeback'];
+
+/** A highlight as it's kept, or null if it isn't a whole one. @returns {Highlight | null} */
+function cleanHighlight(h) {
+  if (!h || typeof h !== 'object' || !HIGHLIGHT_KINDS.includes(h.kind) || typeof h.text !== 'string' || !h.text.trim()) return null;
+  return { kind: h.kind, text: h.text.trim().slice(0, 200), size: Number.isFinite(h.size) ? h.size : 0 };
+}
+
 /**
- * Keeps a finished game's result, unless this browser already has it.
+ * `kept` with what `r` says about who won and the game's highlight. A result without winners or a
+ * highlight leaves the ones kept alone; `highlight: null` takes the kept one away.
+ */
+function withDetails(kept, r) {
+  const next = { ...kept };
+  if (Array.isArray(r.winners)) next.winners = r.winners.map(String);
+  if (r.highlight !== undefined) {
+    const h = cleanHighlight(r.highlight);
+    if (h) next.highlight = h;
+    else delete next.highlight;
+  }
+  return next;
+}
+
+/**
+ * Keeps a finished game's result. If this browser already has it, only who won and its highlight
+ * can change (Crosstalk's best clue moves as the votes come in); when it ended and how it went for
+ * this browser's player stay as they were first noted.
  * @param {Result} r @param {number} [now] @returns {boolean} whether it was new
  */
 export function noteResult(r, now = Date.now()) {
   if (!valid(r)) return false;
   const list = results();
-  if (list.some((x) => x.game === r.game && x.key === r.key)) return false;
-  const kept = {
+  const i = list.findIndex((x) => x.game === r.game && x.key === r.key);
+  if (i >= 0) {
+    const next = withDetails(list[i], r);
+    if (JSON.stringify(next) !== JSON.stringify(list[i])) {
+      list[i] = next;
+      save(local, KEY, list);
+    }
+    return false;
+  }
+  const kept = withDetails({
     game: r.game, key: r.key, room: String(r.room || ''), outcome: r.outcome,
     summary: String(r.summary || ''), players: (r.players || []).map(String), at: r.at ?? now,
-  };
+    ...(r.practice === true ? { practice: true } : {}),
+  }, r);
   save(local, KEY, [kept, ...list].slice(0, MAX_RESULTS));
   return true;
 }
 
 /**
- * Counts for each game in `list`, in the order the games first appear (newest first):
- * played counts games this browser's player was in; watched ones are counted apart.
- * @param {Result[]} list @returns {{ game: string, played: number, won: number, lost: number, draw: number, watched: number }[]}
+ * Whether a result is a game against the practice bot. Results noted before games said so in
+ * `practice` have " (practice)" at the end of their summary instead.
+ * @param {Result} r
+ */
+export const isPractice = (r) => r.practice === true || / \(practice\)$/.test(r.summary || '');
+
+/**
+ * Counts for each game in `list`, in the order the games first appear (newest first): played counts
+ * games this browser's player was in; watched ones are counted apart. Games against the practice bot
+ * get a count of their own (practice: true), after the same game's games against people.
+ * @param {Result[]} list
+ * @returns {{ game: string, practice: boolean, played: number, won: number, lost: number, draw: number, watched: number }[]}
  */
 export function resultsSummary(list) {
-  const by = new Map();
+  const by = new Map(); // game → [against people, against the bot]
   for (const r of list) {
-    if (!by.has(r.game)) by.set(r.game, { game: r.game, played: 0, won: 0, lost: 0, draw: 0, watched: 0 });
-    const s = by.get(r.game);
+    if (!by.has(r.game)) by.set(r.game, [null, null]);
+    const practice = isPractice(r);
+    const pair = by.get(r.game);
+    const s = (pair[+practice] ??= { game: r.game, practice, played: 0, won: 0, lost: 0, draw: 0, watched: 0 });
     s[r.outcome]++;
     if (r.outcome !== 'watched') s.played++;
   }
-  return [...by.values()];
+  return [...by.values()].flat().filter(Boolean);
 }
 
 // A spreadsheet treats a cell that starts with one of these as a formula. Player names come from other
@@ -82,9 +138,68 @@ const cell = (v) => {
  * @param {Result[]} list @param {(game: string) => string} [titleOf] the game's name from its folder
  */
 export function resultsCsv(list, titleOf = (g) => g) {
-  const rows = [['Date', 'Game', 'Room', 'Outcome', 'Summary', 'Players']];
+  const rows = [['Date', 'Game', 'Room', 'Outcome', 'Practice', 'Summary', 'Players', 'Winners']];
   for (const r of list) {
-    rows.push([new Date(r.at).toISOString(), titleOf(r.game), r.room, r.outcome, r.summary, (r.players || []).join('; ')]);
+    rows.push([
+      new Date(r.at).toISOString(), titleOf(r.game), r.room, r.outcome, isPractice(r) ? 'yes' : '', r.summary,
+      (r.players || []).join('; '), (r.winners || []).join('; '),
+    ]);
   }
   return rows.map((row) => row.map(cell).join(',')).join('\r\n') + '\r\n';
+}
+
+// ---------------------------------------------------------------- tonight
+
+// A night is a run of games with no long break: a break of more than NIGHT_GAP between two games
+// starts a new one. Tonight is the latest night, while its last game ended less than NIGHT_OVER ago.
+// Games against the practice bot aren't part of it: the summary is for the group.
+export const NIGHT_GAP = 4 * 3600 * 1000;
+export const NIGHT_OVER = 12 * 3600 * 1000;
+
+/**
+ * Tonight's games against people, newest first, from `list` (newest first, as results() gives it).
+ * Empty when there were none lately.
+ * @param {Result[]} list @param {number} [now] @returns {Result[]}
+ */
+export function tonight(list, now = Date.now()) {
+  const games = list.filter((r) => !isPractice(r) && Number.isFinite(r.at));
+  if (!games.length || now - games[0].at > NIGHT_OVER) return [];
+  const night = [games[0]];
+  for (let i = 1; i < games.length && night[night.length - 1].at - games[i].at <= NIGHT_GAP; i++) night.push(games[i]);
+  return night;
+}
+
+const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+
+/** Whether a game ended in a draw: nobody won it, or, for results from before they said who won, it was a draw for this browser's player. */
+const drawn = (r) => (Array.isArray(r.winners) ? !r.winners.length : r.outcome === 'draw');
+
+/**
+ * The night in a few plain lines, to copy into a group chat: a heading with the date, then for each
+ * game (in the order they were first played) how many were played and who won how many, then the
+ * best clue and the biggest comeback (the highlights with the greatest size). Null for no games.
+ * @param {Result[]} night tonight()'s games @param {(game: string) => string} [titleOf] the game's name from its folder
+ * @returns {{ heading: string, lines: string[], text: string } | null}
+ */
+export function nightSummary(night, titleOf = (g) => g) {
+  if (!night.length) return null;
+  const oldestFirst = [...night].reverse();
+  const date = new Date(oldestFirst[0].at).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+  const heading = `Game night, ${date}`;
+  const lines = [];
+  for (const game of new Set(oldestFirst.map((r) => r.game))) {
+    const games = oldestFirst.filter((r) => r.game === game);
+    const wins = new Map();
+    for (const r of games) for (const name of new Set(r.winners || [])) wins.set(name, (wins.get(name) || 0) + 1);
+    const draws = games.filter(drawn).length;
+    const tally = [...wins].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([name, n]) => `${name} ${n}`);
+    lines.push(`${titleOf(game)}: ${plural(games.length, 'game')}${draws ? `, ${draws} drawn` : ''}${tally.length ? `. Wins: ${tally.join(', ')}` : ''}`);
+  }
+  // the biggest of each kind; between two the same size, the later one
+  const best = (kind) =>
+    night.filter((r) => r.highlight?.kind === kind).reduce((a, r) => (!a || r.highlight.size > a.highlight.size ? r : a), null)?.highlight;
+  const clue = best('clue'), comeback = best('comeback');
+  if (clue) lines.push(`Best clue: ${clue.text}`);
+  if (comeback) lines.push(`Biggest comeback: ${comeback.text}`);
+  return { heading, lines, text: [heading, ...lines].join('\n') };
 }

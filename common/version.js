@@ -7,4 +7,4 @@
 // common/scoreboard.js or a game's js/rules.js. The pull-request check fails
 // if you forget.
 // Pages from before build numbers send none, which counts as 1.
-export const BUILD = 10;
+export const BUILD = 11;

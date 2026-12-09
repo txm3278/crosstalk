@@ -23,3 +23,10 @@ export const MARK_NAMES = {
   '🦊': 'Fox', '🐙': 'Octopus', '🦉': 'Owl', '🐢': 'Turtle', '🦄': 'Unicorn', '🐝': 'Bee', '🌵': 'Cactus', '🍄': 'Mushroom',
   '🌙': 'Moon', '⭐': 'Star', '🔥': 'Fire', '🍀': 'Clover', '🎲': 'Die', '🎯': 'Target', '🎈': 'Balloon', '👾': 'Space invader',
 };
+
+/**
+ * The button beside your own name in a game's player list that lets you change your symbol without
+ * leaving (setup.js opens the picker). Shows your symbol, or a plain one to pick with if you have none.
+ */
+export const myMarkButton = (m) =>
+  `<button class="markbtn" id="mymark" type="button" data-act="mymark" aria-label="Change your symbol" title="Change your symbol">${cleanMark(m) || '☺'}</button>`;

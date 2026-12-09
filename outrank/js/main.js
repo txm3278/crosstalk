@@ -3,13 +3,13 @@
 import * as net from '../../common/net.js';
 import * as rules from './rules.js';
 import {
-  state, render, cleanView, moveText, clockText, pageTitle, confirmOn, setConfirm, hintFor, keyTargets, keysLive, screenPlace, replayStep, resultFor,
+  state, render, cleanView, moveText, clockText, pageTitle, confirmOn, setConfirm, hintFor, keyTargets, keysLive, screenPlace, replayStep, resultFor, matchUnderWay,
 } from './ui.js';
 import { toast } from '../../common/page.js';
 import { startPage } from '../../common/setup.js';
 import { announceMessage } from '../../common/dom.js';
 import { getAttention, setTitle } from '../../common/attention.js';
-import { newMessages, isReaction } from '../../common/chat.js';
+import { newMessages } from '../../common/chat.js';
 import { noteResult, sawItEnd } from '../../common/records.js';
 import { play } from '../../common/sound.js';
 import { KEYS } from './keys.js';
@@ -31,10 +31,13 @@ const { confirmThen } = startPage({
   onView(before, v) {
     // Each device counts the turn clock down on its own clock, from "ms left" in the view.
     state.turnAt = v && v.turnIn != null ? Date.now() + v.turnIn : null;
-    // A seat someone watching may take once a wait is over: redraw then, since the host sends nothing.
-    const waits = v ? Object.values(v.players).map((p) => p.wait).filter((w) => w > 0) : [];
+    // A seat someone watching may take once a wait is over, or a Nudge button that's due: redraw then, since
+    // the host sends nothing.
+    const waits = v ? [...Object.values(v.players).map((p) => p.wait), v.nudgeIn].filter((w) => w > 0) : [];
     if (waits.length) setTimeout(() => state.view === v && render(), Math.min(...waits) + 50);
     soundsFor(before, v);
+    nudged(before, v);
+    drawOffered(before, v);
     readOutChat(before, v);
     readOutMoves(before, v);
     setTitle(pageTitle(v));
@@ -92,6 +95,26 @@ function rematchAsked(before, after) {
   getAttention('● Rematch?');
 }
 
+/** Tells a player someone nudged them: a sound, a message, and a flashing tab title if they're elsewhere (as in Crosstalk). */
+function nudged(before, after) {
+  if (!before || !after || before.room !== after.room || !after.nudgeTo || after.seats[after.nudgeTo] !== after.me) return;
+  const was = before.phase === after.phase && before.turn === after.turn ? before.nudges || 0 : 0; // nudges start again each turn
+  if (after.nudges <= was) return;
+  play('turn');
+  toast(`${after.players[after.nudgeBy]?.name || 'Someone'} sent a nudge: everyone is waiting for your move.`);
+  getAttention('● Everyone is waiting for your move', { buzz: true });
+}
+
+/** When the other player offers a draw: a cue, and the tab's title flashes, since it waits on an answer. */
+function drawOffered(before, after) {
+  const o = after?.drawOffer;
+  if (!before || !o || o.declined || !after.mySeat || o.seat !== OTHER[after.mySeat]) return;
+  const b = before.drawOffer;
+  if (b && !b.declined && b.seat === o.seat) return;
+  play('turn');
+  getAttention('● A draw is offered');
+}
+
 /** Reads the other player's moves (and both opening cards) out to screen readers; someone watching hears every move. */
 function readOutMoves(before, after) {
   if (!before || !after || before.room !== after.room) return;
@@ -146,7 +169,7 @@ document.addEventListener('click', (e) => {
     if (b.dataset.spot && !secondTap(+b.dataset.spot)) return;
     net.send({ type: 'open', card: L.selected, col: +b.dataset.col });
   } else if (a === 'discard') {
-    if (L.selected) net.send({ type: 'discard', card: L.selected });
+    if (L.selected && secondPress()) net.send({ type: 'discard', card: L.selected });
   } else if (a === 'again') net.send({ type: 'start' });
   else if (a === 'swapagain') net.send({ type: 'start', swap: true });
   else if (a === 'endgame') confirmThen('endgame', () => net.send({ type: 'reset' }));
@@ -154,6 +177,19 @@ document.addEventListener('click', (e) => {
   else if (a === 'bot') net.send({ type: 'bot', seat: b.dataset.seat });
   else if (a === 'unbot') net.send({ type: 'kick', id: b.dataset.id || rules.BOT_ID });
   else if (a === 'endmatch') confirmThen('endmatch', () => net.send({ type: 'endMatch' }));
+  else if (a === 'resign') confirmThen('resign', () => net.send({ type: 'resign' }));
+  else if (a === 'draw') net.send(b.dataset.v === 'offer' ? { type: 'draw' } : { type: 'draw', accept: b.dataset.v === 'yes' });
+  else if (a === 'nudge') net.send({ type: 'nudge' });
+  else if (a === 'autoplay') toggleAutoplay();
+  else if (a === 'catchup') lookBack(b.dataset.v !== 'off');
+  else if (a === 'matchlen') {
+    // the answer to "End the current match?" (see matchAsk in ui.js)
+    const of = L.matchAsk;
+    L.matchAsk = null;
+    if (b.dataset.v === 'end' && of != null) net.send({ type: 'settings', bestOf: of, endMatch: true });
+    render();
+    $('#bestOf')?.focus();
+  }
   else if (a === 'hint') {
     // what the bot would do in your seat, from your own view: the card is picked, and focus moves to the
     // starred space (or Discard), so Enter plays it there like any other space, not Hint again
@@ -163,13 +199,29 @@ document.addEventListener('click', (e) => {
     render();
     $(h.cell == null ? '#game [data-act="discard"]' : `#game [data-cell="${h.cell}"], #game [data-spot="${h.cell}"]`)?.focus();
   } else if (a === 'replay') stepReplay(b.dataset.v);
-  else if (a === 'react' && isReaction(b.dataset.emoji)) net.send({ type: 'chat', text: b.dataset.emoji });
   else if (a === 'confirm') {
     setConfirm(!confirmOn());
     L.pending = null;
     render();
   }
 });
+
+/**
+ * With confirm moves on, Discard (the button or the D key) needs pressing
+ * twice, like placing a card: the first press only asks (false), the second
+ * discards (true).
+ */
+function secondPress() {
+  const L = state.local;
+  if (!confirmOn()) return true;
+  if (L.pending?.discard && L.pending.card === L.selected) {
+    L.pending = null;
+    return true;
+  }
+  L.pending = { card: L.selected, discard: true };
+  render();
+  return false;
+}
 
 /**
  * With confirm moves on, the first tap on a space only shows the card there
@@ -192,7 +244,13 @@ document.addEventListener('change', (e) => {
   if (el.id === 'tiebreak') net.send({ type: 'settings', tiebreak: el.value === '1' });
   else if (el.id === 'rules') net.send({ type: 'settings', rules: el.value });
   else if (el.id === 'turnTimer') net.send({ type: 'settings', timer: +el.value });
-  else if (el.id === 'bestOf') net.send({ type: 'settings', bestOf: +el.value });
+  else if (el.id === 'bestOf') {
+    // part way through a match, a new length would end it: ask first (see matchAsk in ui.js)
+    if (state.view && matchUnderWay(state.view)) {
+      state.local.matchAsk = +el.value;
+      render();
+    } else net.send({ type: 'settings', bestOf: +el.value });
+  }
   else if (el.id.startsWith('botLevel')) net.send({ type: 'bot', id: el.dataset.id, level: el.value });
 });
 
@@ -235,18 +293,71 @@ document.addEventListener('submit', (e) => {
 
 // ---------------------------------------------------------------- the replay
 
-/** Steps the replay after a game: 'first', 'prev', 'next' or 'last'. Returns whether it moved. */
-function stepReplay(v) {
-  const V = state.view;
-  if (!V || V.phase !== 'over' || !document.querySelector('#game .replay')) return false;
+/**
+ * Steps the replay after a game, or the look back during one: 'first',
+ * 'prev', 'next' or 'last'. A step by hand pauses the replay playing itself.
+ * Returns whether it moved.
+ */
+function stepReplay(v, auto = false) {
+  const V = state.view, L = state.local;
+  if (!V || !document.querySelector('#game .replay')) return false;
+  const over = V.phase === 'over';
+  if (!over && L.catchup == null) return false;
   const n = V.history.length;
   const k = replayStep(V);
   const to = v === 'first' ? 1 : v === 'last' ? n : v === 'prev' ? k - 1 : v === 'next' ? k + 1 : k;
   if (to < 1 || to > n || to === k) return false;
-  state.local.replay = to;
+  if (!auto) stopAutoplay();
+  if (over) L.replay = to;
+  else L.catchup = to;
   render();
-  announceMessage($('#game .replaytext')?.textContent);
+  announceMessage([...document.querySelectorAll('#game .replaytexts p')].map((p) => p.textContent).join(' '));
   return true;
+}
+
+const AUTOPLAY_EVERY = 1700; // ms each move stays on screen while the replay plays itself: long enough to read the line
+let autoTimer = null;
+
+/** Play: the replay steps through the game by itself, from the start if it's at the end. Pause stops it. */
+function toggleAutoplay() {
+  const V = state.view, L = state.local;
+  if (!V || V.phase !== 'over' || !V.history?.length) return;
+  if (L.autoplay) {
+    stopAutoplay();
+    render();
+    return;
+  }
+  stopAutoplay();
+  if (replayStep(V) >= V.history.length) L.replay = 1;
+  L.autoplay = true;
+  render();
+  autoTimer = setInterval(() => {
+    const W = state.view;
+    if (!state.local.autoplay || !W || W.phase !== 'over' || !stepReplay('next', true)) {
+      stopAutoplay();
+      if (state.view) render();
+    }
+  }, AUTOPLAY_EVERY);
+}
+
+function stopAutoplay() {
+  clearInterval(autoTimer);
+  autoTimer = null;
+  state.local.autoplay = false;
+}
+
+/** During a game, opens the look back through the moves so far (at the latest one), or goes back to the game. */
+function lookBack(open) {
+  const V = state.view, L = state.local;
+  if (open && V?.phase === 'play' && V.history?.length) {
+    L.catchup = V.history.length;
+    render();
+    $('#game .replay [data-v="prev"]')?.focus();
+  } else if (!open && L.catchup != null) {
+    L.catchup = null;
+    render();
+    $('#catchup')?.focus();
+  }
 }
 
 // ---------------------------------------------------------------- keyboard play
@@ -287,13 +398,20 @@ function playAt(cell) {
 }
 
 // On your turn, and while you choose an opening card: 1, 2 and 3 pick a card, the arrow keys move
-// between the glowing spaces, Enter plays, D discards and Escape lets go of the card. After a game,
-// ← and → step through the replay. Nothing here fires while typing in chat or choosing in a dropdown.
+// between the glowing spaces, Enter plays, D discards (twice, with confirm moves on) and Escape lets go
+// of the card. After a game, and looking back during one, ← and → step through the moves. Nothing here
+// fires while typing in chat or choosing in a dropdown.
 document.addEventListener('keydown', (e) => {
   const V = state.view, L = state.local;
   if (!V || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
   const t = /** @type {Element} */ (e.target);
   if (t?.closest?.('input, textarea, select, [contenteditable]')) return;
+  // looking back during a game: ← and → step, Escape goes back to the game
+  if (L.catchup != null && V.phase === 'play') {
+    if (e.key === 'Escape') lookBack(false);
+    else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && stepReplay(e.key === 'ArrowLeft' ? 'prev' : 'next')) e.preventDefault();
+    return;
+  }
   if (e.key === 'Escape') {
     if (L.selected || L.pending || L.hint) {
       Object.assign(L, { selected: null, pending: null, hint: null, keyCell: null });
@@ -315,7 +433,7 @@ document.addEventListener('keydown', (e) => {
   } else if (e.key === 'd' || e.key === 'D') {
     if (V.phase !== 'play' || !L.selected) return;
     e.preventDefault();
-    net.send({ type: 'discard', card: L.selected });
+    if (secondPress()) net.send({ type: 'discard', card: L.selected }); // with confirm moves on, D twice
   } else if (ARROWS[e.key]) {
     const cells = keyTargets(V);
     if (!cells.length) return;
