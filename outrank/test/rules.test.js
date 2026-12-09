@@ -3,7 +3,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   act, viewFor, newGame, addPlayer, normalizeState, deckFor, legalCells, linked, spaces, cellAt, rankOf, seated, openingCols,
-  shiftClock, removable, expire, botChoice, score, OTHER, HOME, SIZE, TAKEOVER_AFTER, LOG_MAX, BOT_ID, BOT_DELAY, SEATS,
+  shiftClock, removable, expire, botChoice, score, boardAfterMoves, OTHER, HOME, SIZE, TAKEOVER_AFTER, LOG_MAX, BOT_ID, BOT2_ID, BOT_DELAY, SEATS,
 } from '../js/rules.js';
 import { seeded } from '../../common/testing/random.js';
 
@@ -971,3 +971,225 @@ describe('the scoreboard', () => {
   });
 });
 
+/**
+ * Plays the game out: `winner` (a player id) plays their first legal move each turn and the other
+ * player only discards, so `winner` wins. With no winner both only discard, which is a draw.
+ * Bots move when they're due, on the host's clock.
+ */
+function finishGame(S, winner = null, now = 1_000_000) {
+  for (let step = 0; step < 400 && S.phase !== 'over'; step++) {
+    now += BOT_DELAY;
+    if (S.deadline && now >= S.deadline && S.botAt) {
+      expire(S, now);
+      continue;
+    }
+    if (S.phase === 'opening') {
+      for (const seat of SEATS) {
+        const id = seated(S, seat);
+        if (S.phase === 'opening' && !S.opening.picks[seat] && S.hands[seat].length && !S.players[id].bot) {
+          assert.equal(act(S, id, { type: 'open', card: S.hands[seat][0], col: openingCols(S.board, seat, S.opening.round)[0] }, { now }), null);
+        }
+      }
+    } else if (S.phase === 'play') {
+      const seat = S.turn, id = seated(S, seat);
+      if (S.players[id].bot) continue;
+      const card = id === winner && S.hands[seat].find((c) => legalCells(S.board, seat, rankOf(c), S.settings.rules).length);
+      act(S, id, card ? { type: 'play', card, cell: legalCells(S.board, seat, rankOf(card), S.settings.rules)[0] } : { type: 'discard', card: S.hands[seat][0] }, { now });
+    }
+  }
+  assert.equal(S.phase, 'over');
+  return now;
+}
+
+const seatsOf = (S) => ({ R: seated(S, 'R'), B: seated(S, 'B') });
+
+describe('a match', () => {
+  test('only the host picks single games, best of 3 or best of 5, between games', () => {
+    const S = lobby();
+    refused(S, 'b', { type: 'settings', bestOf: 3 });
+    refused(S, 'h', { type: 'settings', bestOf: 2 });
+    refused(S, 'h', { type: 'settings', bestOf: '3' });
+    ok(S, 'h', { type: 'settings', bestOf: 5 });
+    assert.equal(viewFor(S, 'w').settings.bestOf, 5);
+    ok(S, 'h', { type: 'start' });
+    refused(S, 'h', { type: 'settings', bestOf: 3 });
+    refused(S, 'h', { type: 'endMatch' });
+  });
+
+  test('colors swap each game, a draw doesn’t count, and the first to 2 wins takes a best of 3', () => {
+    const S = lobby();
+    ok(S, 'h', { type: 'settings', bestOf: 3 });
+    ok(S, 'h', { type: 'start' });
+    assert.deepEqual(S.match.ids, ['h', 'b']);
+    finishGame(S); // both only discard: a draw
+    assert.equal(S.winner, 'draw');
+    let m = viewFor(S, 'w').match;
+    assert.deepEqual([m.of, m.need, m.games, m.draws, m.champ], [3, 2, 1, 1, null]);
+    assert.deepEqual(m.who.map((w) => [w.id, w.won]), [['h', 0], ['b', 0]]);
+    ok(S, 'h', { type: 'start' });
+    assert.deepEqual(seatsOf(S), { R: 'b', B: 'h' }, 'the colors swap by themselves');
+    finishGame(S, 'h');
+    assert.equal(S.final.B, 'h');
+    assert.equal(S.match.wins.h, 1);
+    ok(S, 'h', { type: 'start', swap: true }); // swapping as well changes nothing: a match decides the colors
+    assert.deepEqual(seatsOf(S), { R: 'h', B: 'b' });
+    finishGame(S, 'h');
+    m = viewFor(S, 'b').match;
+    assert.equal(m.champ, 'h');
+    assert.deepEqual(m.who.map((w) => w.won), [2, 0]);
+    assert.equal(S.stats.games, 3, 'each game still counts on the scoreboard');
+    ok(S, 'h', { type: 'start' });
+    assert.deepEqual([S.match.champ, S.match.games, S.match.wins.h], [null, 0, 0], 'the next game starts a new match');
+    assert.deepEqual(seatsOf(S), { R: 'h', B: 'b' }, 'in the colors as they are');
+  });
+
+  test('works with a rematch, against the practice bot, and never counts on the scoreboard', () => {
+    const S = newGame('ABCDE', 'h');
+    addPlayer(S, 'h', 'Ana');
+    ok(S, 'h', { type: 'bot', seat: 'B', level: 'easy' });
+    ok(S, 'h', { type: 'settings', bestOf: 3 });
+    let now = 1_000_000;
+    act(S, 'h', { type: 'start' }, { now });
+    for (let game = 1; game <= 12 && !S.match.champ; game++) {
+      const colors = seatsOf(S);
+      now = finishGame(S, 'h', now);
+      assert.equal(S.match.games, game);
+      assert.equal(S.match.wins.h + S.match.wins[BOT_ID] + S.match.draws, game);
+      if (S.match.champ) break;
+      assert.equal(act(S, 'h', { type: 'rematch' }, { now }), null); // the bot is always up for another game
+      assert.deepEqual(seatsOf(S), { R: colors.B, B: colors.R }, 'colors swap each game');
+    }
+    assert.ok(S.match.champ, 'someone won it');
+    assert.equal(S.match.wins[S.match.champ], 2);
+    assert.equal(S.stats.games, 0);
+  });
+
+  test('back in the waiting room it carries on; the host can end it; a new length starts a new one', () => {
+    const S = lobby();
+    ok(S, 'h', { type: 'settings', bestOf: 3 });
+    ok(S, 'h', { type: 'start' });
+    finishGame(S, 'b');
+    ok(S, 'h', { type: 'start' });
+    ok(S, 'h', { type: 'reset' }); // the game is called off part way
+    assert.equal(S.match.wins.b, 1);
+    ok(S, 'h', { type: 'start' });
+    assert.deepEqual(seatsOf(S), { R: 'b', B: 'h' }, 'still swapped from the game that finished');
+    ok(S, 'h', { type: 'reset' });
+    refused(S, 'b', { type: 'endMatch' });
+    ok(S, 'h', { type: 'endMatch' });
+    assert.equal(S.match, null);
+    ok(S, 'h', { type: 'start' });
+    assert.equal(S.match.wins.b, 0);
+    finishGame(S, 'b');
+    ok(S, 'h', { type: 'settings', bestOf: 5 });
+    assert.equal(S.match, null);
+  });
+
+  test('a new player at the table starts a new match, and one who takes over part way calls it off', () => {
+    const S = lobby();
+    ok(S, 'h', { type: 'settings', bestOf: 3 });
+    ok(S, 'h', { type: 'start' });
+    finishGame(S, 'h');
+    S.players.b.online = false;
+    ok(S, 'w', { type: 'seat', seat: 'B' });
+    ok(S, 'h', { type: 'start' });
+    assert.deepEqual(S.match.ids, ['h', 'w']);
+    assert.deepEqual(S.match.wins, { h: 0, w: 0 });
+    // mid-game, Cy leaves and Bo takes over: the game finishes, but the match can't be decided by it
+    S.players.b.online = true;
+    S.players.w.online = false;
+    S.players.w.offlineAt = 0;
+    ok(S, 'b', { type: 'seat', seat: 'B' });
+    finishGame(S, 'h');
+    assert.equal(S.match, null);
+  });
+
+  test('games saved before matches load as single games', () => {
+    const S = opened();
+    delete S.match;
+    delete S.history;
+    delete S.gameId;
+    S.settings = /** @type {any} */ ({ tiebreak: true, rules: 'standard', timer: 0 }); // as saved before matches
+    normalizeState(S);
+    assert.equal(S.match, null);
+    assert.equal(S.settings.bestOf, 1);
+    assert.deepEqual(S.history, S.log, 'only the moves the log kept');
+    assert.equal(S.gameId, '');
+  });
+});
+
+describe('the whole game, kept for a replay', () => {
+  test('every move is kept, and replaying them rebuilds the board', () => {
+    for (let g = 0; g < 10; g++) {
+      const S = lobby();
+      ok(S, 'h', { type: 'start' });
+      const id = S.gameId;
+      assert.match(id, /^[a-z0-9]{8}$/);
+      finishGame(S, g % 2 ? 'h' : 'b');
+      assert.equal(S.history.length, S.moves);
+      assert.ok(S.history.length > LOG_MAX && S.log.length === LOG_MAX, 'the log keeps only the latest');
+      assert.deepEqual(S.history.map((m) => m.n), S.history.map((m, i) => i + 1));
+      assert.equal(S.history[0].kind, 'open');
+      assert.deepEqual(boardAfterMoves(S.history), S.board);
+      assert.deepEqual(boardAfterMoves(S.history, 1).filter(Boolean).length, 2, 'after the first step, just the opening cards');
+      ok(S, 'h', { type: 'start' });
+      assert.deepEqual(S.history, []);
+      assert.notEqual(S.gameId, id, 'each game has its own id');
+    }
+  });
+
+  test('is sent only once the game is over, with the other player’s discards still face down', () => {
+    const S = opened();
+    assert.equal(viewFor(S, 'h').history, null);
+    while (S.phase === 'play') autoMove(S);
+    for (const [id, seat] of [['h', 'R'], ['b', 'B'], ['w', null]]) {
+      const v = viewFor(S, id);
+      assert.equal(v.history.length, S.history.length);
+      for (const m of v.history.filter((x) => x.kind === 'discard')) assert.equal(m.card === null, m.seat !== seat, `${id}: move ${m.n}`);
+    }
+    ok(S, 'h', { type: 'reset' });
+    assert.deepEqual(S.history, []);
+    assert.equal(viewFor(S, 'h').history, null);
+  });
+});
+
+describe('two practice bots', () => {
+  test('the host can watch the bot play itself; the game doesn’t count', () => {
+    const S = lobby();
+    ok(S, 'h', { type: 'seat', seat: null });
+    S.players.b.online = false;
+    ok(S, 'h', { type: 'bot', seat: 'R', level: 'easy' });
+    ok(S, 'h', { type: 'bot', seat: 'B', level: 'hard' });
+    assert.equal(S.players[BOT2_ID].seat, 'B');
+    assert.equal(S.players[BOT2_ID].name, 'Practice bot 2');
+    ok(S, 'h', { type: 'bot', id: BOT2_ID, level: 'medium' });
+    assert.equal(S.players[BOT2_ID].level, 'medium');
+    ok(S, 'h', { type: 'bot', seat: 'B', level: 'easy' }); // a bot is already there: only its level changes
+    assert.equal(S.players[BOT2_ID].level, 'easy');
+    refused(S, 'h', { type: 'bot', id: 'b', level: 'easy' });
+    let now = 1_000_000;
+    act(S, 'h', { type: 'start' }, { now });
+    assert.equal(S.practice, true);
+    for (let i = 0; i < 400 && S.phase !== 'over'; i++) {
+      now += BOT_DELAY;
+      if (S.deadline && now >= S.deadline) expire(S, now);
+    }
+    assert.equal(S.phase, 'over', 'they play it out by themselves');
+    assert.ok(S.log.every((m) => !m.seat || m.bot), 'every move was a bot’s');
+    assert.equal(S.stats.games, 0);
+    ok(S, 'h', { type: 'kick', id: BOT2_ID });
+    assert.ok(!S.players[BOT2_ID]);
+  });
+});
+
+describe('players’ symbols', () => {
+  test('each player’s symbol is in the view; bots and players without one have none', () => {
+    const S = newGame('ABCDE', 'h');
+    addPlayer(S, 'h', 'Ana');
+    S.players.h.mark = '🦊';
+    ok(S, 'h', { type: 'bot', seat: 'B' });
+    const v = viewFor(S, 'h');
+    assert.equal(v.players.h.mark, '🦊');
+    assert.equal(v.players[BOT_ID].mark, null);
+  });
+});

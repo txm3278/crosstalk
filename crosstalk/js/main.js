@@ -3,13 +3,14 @@
 // countdown and sound cues.
 import * as net from '../../common/net.js';
 import * as rules from './rules.js';
-import { state, render, clockText, clueWarning, cleanView, recapText, chatTab, pageTitle } from './ui.js';
+import { state, render, clockText, clueWarning, cleanView, recapText, chatTab, pageTitle, resultRecord } from './ui.js';
 import { clean, clueProblem, TIMEOUT_CLUE } from './rules.js';
 import { toast, copyText } from '../../common/page.js';
 import { startPage } from '../../common/setup.js';
 import { announceMessage } from '../../common/dom.js';
 import { getAttention, setTitle } from '../../common/attention.js';
-import { newMessages } from '../../common/chat.js';
+import { newMessages, isReaction } from '../../common/chat.js';
+import { noteResult, sawItEnd } from '../../common/records.js';
 import { play } from '../../common/sound.js';
 import { load, save } from '../../common/storage.js';
 import { KEYS, PREFS_KEY } from './keys.js';
@@ -38,6 +39,7 @@ const { confirmThen } = startPage({
     readOutChat(before, v);
     nudged(before, v);
     rememberSettings(v);
+    if (sawItEnd(before, v)) noteResult(resultRecord(v)); // this browser's past games: the ones this tab saw end
     setTitle(pageTitle(v));
     // the team unlocked its tiebreak guesses: everyone's form starts again from them, not from what each had typed
     const k = v?.myTeam;
@@ -50,7 +52,7 @@ function rememberSettings(v) {
   if (!state.local.settingsChanged || !v || v.host !== v.me || v.phase !== 'lobby' || !v.settings.custom) return;
   state.local.settingsChanged = false;
   const S = v.settings;
-  save(localStorage, PREFS_KEY, { packs: S.packs, custom: S.custom, timer: S.timer, clockFrom: S.clockFrom, pause: S.pause, rounds: v.maxRounds });
+  save(localStorage, PREFS_KEY, { packs: S.packs, custom: S.custom, timer: S.timer, clockFrom: S.clockFrom, pause: S.pause, stakes: S.stakes, rounds: v.maxRounds });
 }
 
 // ---------------------------------------------------------------- sound cues
@@ -171,6 +173,12 @@ document.addEventListener('click', (e) => {
   if (b.dataset.pick) {
     // Send the number to set (0 clears), so two teammates tapping the same one agree.
     const V = state.view, i = +b.dataset.i, v = +b.dataset.v;
+    const pred = /^pred([AB])$/.exec(b.dataset.pick); // someone watching, guessing a team's code for fun
+    if (pred) {
+      const now = V?.myPred?.[pred[1]]?.[i];
+      net.send({ type: 'predict', team: pred[1], i, v: now === v ? 0 : v });
+      return;
+    }
     const now = V?.myTeam ? V.teams[V.myTeam].draft?.[b.dataset.pick]?.[i] : null;
     net.send({ type: 'pick', k: b.dataset.pick, i, v: now === v ? 0 : v });
     return;
@@ -197,8 +205,31 @@ document.addEventListener('click', (e) => {
     state.local.tab = b.dataset.tab;
     render();
     $('#chatin')?.focus();
+  } else if (a === 'tochat') {
+    // the phone lock bar's chat button: team chat, scrolled into view, its messages read
+    state.local.tab = 'team';
+    markTeamRead();
+    render();
+    $('#chatin')?.focus();
+    $('#chatlog')?.scrollIntoView({ block: 'nearest' });
+  } else if (a === 'react' && isReaction(b.dataset.emoji) && state.view) {
+    // a quick reaction goes to whichever chat is open, like a typed message
+    const toTeam = chatTab(state.view, state.local) === 'team';
+    net.send({ type: 'chat', ch: toTeam ? 'team' : 'all', text: b.dataset.emoji });
+    if (toTeam) markTeamRead();
+  } else if (a === 'vote' && state.view) {
+    // the best-clue vote: tapping your own vote again takes it back
+    const clue = b.dataset.clue;
+    net.send({ type: 'vote', clue: state.view.myVote === clue ? null : clue });
   }
 });
+
+/** The team messages so far count as read, for the phone lock bar's badge (teamUnread in ui.js). */
+function markTeamRead() {
+  const V = state.view;
+  const list = V?.myTeam ? V.teams[V.myTeam].chat : [];
+  state.local.teamRead = list.length ? list[list.length - 1].n || 0 : 0;
+}
 
 document.addEventListener('submit', (e) => {
   const f = /** @type {HTMLFormElement} */ (e.target);
@@ -222,6 +253,7 @@ document.addEventListener('submit', (e) => {
     if (!text) return;
     const toTeam = chatTab(state.view, state.local) === 'team';
     net.send({ type: 'chat', ch: toTeam ? 'team' : 'all', text });
+    if (toTeam) markTeamRead();
     state.local.chatin = '';
     input.value = '';
   } else if (f.id === 'tbform') {
@@ -256,8 +288,9 @@ document.addEventListener('input', (e) => {
 document.addEventListener('change', (e) => {
   const el = /** @type {HTMLInputElement} */ (e.target);
   if (el.dataset.note) return sendNote(el, true);
-  if (['rounds', 'timer', 'clockFrom', 'pause', 'customWords'].includes(el.id) || el.dataset.pack) state.local.settingsChanged = true;
+  if (['rounds', 'timer', 'clockFrom', 'pause', 'stakes', 'customWords'].includes(el.id) || el.dataset.pack) state.local.settingsChanged = true;
   if (el.id === 'rounds') net.send({ type: 'rounds', n: +el.value });
+  else if (el.id === 'stakes') net.send({ type: 'settings', stakes: +el.value });
   else if (el.id === 'timer') net.send({ type: 'settings', timer: +el.value });
   else if (el.id === 'clockFrom') net.send({ type: 'settings', clockFrom: el.value });
   else if (el.id === 'pause') net.send({ type: 'settings', pause: el.value === '1' });

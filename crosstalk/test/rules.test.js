@@ -1,7 +1,7 @@
 // Tests for the game rules. Run with: node --test
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { act, viewFor, newGame, addPlayer, members, wordsMatch, typoOf, clueProblem, expire, normalizeState, parseCustomWords, wordPool, shiftClock, removable, useSavedSettings, CODES, OPP, TIMEOUT_CLUE, TAKEOVER_AFTER, NUDGE_EVERY, ADD_TIME } from '../js/rules.js';
+import { act, viewFor, newGame, addPlayer, members, wordsMatch, typoOf, clueProblem, expire, normalizeState, parseCustomWords, wordPool, shiftClock, removable, useSavedSettings, findClue, CODES, OPP, TIMEOUT_CLUE, TAKEOVER_AFTER, NUDGE_EVERY, ADD_TIME } from '../js/rules.js';
 import { WORDS, PACKS } from '../js/words.js';
 
 /** A lobby with a host (h) and three friends: h and p3 on Coral (A), p2 and p4 on Cobalt (B). */
@@ -1177,8 +1177,9 @@ describe('seeing everything', () => {
 
 describe('the host’s saved settings', () => {
   test('a new room starts with them, leaving out any that no longer work', () => {
-    const S = useSavedSettings(newGame('ABCDE', 'h'), { packs: ['classic', 'gone'], custom: ['Alpha', 'Beta'], timer: 60, clockFrom: 'start', pause: false, rounds: 8 });
-    assert.deepEqual(S.settings, { packs: ['classic'], custom: ['Alpha', 'Beta'], timer: 60, clockFrom: 'start', pause: false });
+    const S = useSavedSettings(newGame('ABCDE', 'h'), { packs: ['classic', 'gone'], custom: ['Alpha', 'Beta'], timer: 60, clockFrom: 'start', pause: false, stakes: 3, rounds: 8 });
+    assert.deepEqual(S.settings, { packs: ['classic'], custom: ['Alpha', 'Beta'], timer: 60, clockFrom: 'start', pause: false, stakes: 3 });
+    assert.equal(useSavedSettings(newGame('F', 'h'), { stakes: 5 }).settings.stakes, 2, 'stakes that aren’t offered fall back to 2');
     assert.equal(S.maxRounds, 8);
     const own = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
     assert.deepEqual(useSavedSettings(newGame('B', 'h'), { packs: [], custom: own }).settings.packs, [], 'only their own words');
@@ -1202,3 +1203,235 @@ describe('the scoreboard rows', () => {
   });
 });
 
+describe('stakes', () => {
+  test('the host can play to three intercepts or fumbles; everyone sees it', () => {
+    const S = lobby();
+    assert.equal(S.settings.stakes, 2, 'two, as usual, unless the host changes it');
+    refused(S, 'p2', { type: 'settings', stakes: 3 });
+    refused(S, 'h', { type: 'settings', stakes: 4 });
+    refused(S, 'h', { type: 'settings', stakes: '3' });
+    ok(S, 'h', { type: 'settings', stakes: 3 });
+    assert.equal(viewFor(S, 'p2').settings.stakes, 3);
+    ok(S, 'h', { type: 'start' });
+    refused(S, 'h', { type: 'settings', stakes: 2 }); // not during a game
+  });
+
+  test('playing to three, two intercepts don’t win yet; the third does', () => {
+    const S = lobby();
+    ok(S, 'h', { type: 'settings', stakes: 3 });
+    ok(S, 'h', { type: 'start' });
+    playRound(S);
+    moveOn(S);
+    for (let i = 0; i < 2; i++) {
+      playRound(S, { intercept: { A: true, B: false } });
+      assert.equal(S.after, 'next', `${i + 1} intercepts`);
+      moveOn(S);
+    }
+    playRound(S, { intercept: { A: true, B: false } });
+    assert.equal(S.winner, 'A');
+    assert.equal(S.reason, 'Coral intercepted three codes.');
+  });
+
+  test('playing to three, the third fumble loses', () => {
+    const S = lobby();
+    ok(S, 'h', { type: 'settings', stakes: 3 });
+    ok(S, 'h', { type: 'start' });
+    for (let i = 0; i < 2; i++) {
+      playRound(S, { decode: { A: true, B: false } });
+      moveOn(S);
+    }
+    playRound(S, { decode: { A: true, B: false } });
+    assert.equal(S.reason, 'Cobalt fumbled three of its own codes.');
+  });
+
+  test('older saves play to two', () => {
+    const S = started();
+    delete S.settings.stakes;
+    assert.equal(normalizeState(S).settings.stakes, 2);
+  });
+});
+
+describe('no repeats tonight', () => {
+  /** A lobby whose only words are sixteen of the host's own. */
+  function sixteen() {
+    const S = lobby();
+    ok(S, 'h', { type: 'settings', packs: [], custom: Array.from({ length: 16 }, (_, i) => 'word' + String.fromCharCode(97 + i)).join(',') });
+    return S;
+  }
+  const dealt = (S) => [...S.teams.A.words, ...S.teams.B.words];
+
+  test('the next game deals words not dealt yet, and the list starts over when they run out', () => {
+    const S = sixteen();
+    ok(S, 'h', { type: 'start' });
+    const first = dealt(S);
+    assert.equal(viewFor(S, 'h').settings.unused, 8);
+    ok(S, 'h', { type: 'reset' });
+    ok(S, 'h', { type: 'start' });
+    const second = dealt(S);
+    assert.ok(!second.some((w) => first.includes(w)), 'none of the first game’s words');
+    assert.equal(viewFor(S, 'h').settings.unused, 0);
+    ok(S, 'h', { type: 'reset' });
+    ok(S, 'h', { type: 'start' });
+    assert.equal(dealt(S).length, 8, 'all words dealt: the whole pool is back');
+    assert.equal(viewFor(S, 'h').settings.unused, 8);
+  });
+
+  test('playing again counts too, and nobody is sent the list', () => {
+    const S = sixteen();
+    ok(S, 'h', { type: 'start' });
+    const first = dealt(S);
+    Object.assign(S, { phase: 'over' });
+    ok(S, 'h', { type: 'again' });
+    assert.ok(!dealt(S).some((w) => first.includes(w)));
+    for (const id of ['h', 'p2']) assert.ok(!JSON.stringify(viewFor(S, id)).includes('"dealt"'));
+  });
+
+  test('an older save part way through a game counts its words as dealt', () => {
+    const S = sixteen();
+    ok(S, 'h', { type: 'start' });
+    const words = dealt(S);
+    delete S.dealt;
+    normalizeState(S);
+    assert.deepEqual(S.dealt.slice().sort(), words.map((w) => w.toLowerCase()).sort());
+  });
+});
+
+describe('best-clue vote', () => {
+  /** A game Coral won in three rounds: Host wrote Coral's clues in round 1, Sam in round 2. */
+  function finished() {
+    const S = started();
+    playRound(S);
+    moveOn(S);
+    playRound(S, { intercept: { A: true, B: false } });
+    moveOn(S);
+    playRound(S, { intercept: { A: true, B: false } });
+    moveOn(S);
+    assert.equal(S.phase, 'over');
+    return S;
+  }
+
+  test('opens when the game ends: one vote each, which moves, or can be taken back', () => {
+    const S = started();
+    refused(S, 'p2', { type: 'vote', clue: 'A:1:0' }); // not yet
+    const G = finished();
+    const mine = G.teams.A.history[0].enc;
+    const other = members(G, 'B')[0];
+    refused(G, mine, { type: 'vote', clue: 'A:1:0' }); // their own clue
+    ok(G, other, { type: 'vote', clue: 'A:1:0' });
+    ok(G, 'p4', { type: 'vote', clue: 'A:1:0' });
+    assert.deepEqual(viewFor(G, mine).votes, [{ clue: 'A:1:0', n: 2 }]);
+    assert.equal(viewFor(G, other).myVote, 'A:1:0');
+    assert.equal(viewFor(G, mine).myVote, null);
+    ok(G, other, { type: 'vote', clue: 'B:2:1' });
+    assert.deepEqual(viewFor(G, mine).votes, [{ clue: 'A:1:0', n: 1 }, { clue: 'B:2:1', n: 1 }]);
+    ok(G, other, { type: 'vote', clue: null });
+    assert.deepEqual(viewFor(G, mine).votes, [{ clue: 'A:1:0', n: 1 }]);
+  });
+
+  test('only this game’s clues, and not a blank left when time ran out', () => {
+    const G = finished();
+    for (const clue of ['A:9:0', 'A:1:3', 'C:1:0', 'A:1', 7, undefined, '__proto__']) refused(G, 'p2', { type: 'vote', clue });
+    G.teams.B.history[0].clues[2] = TIMEOUT_CLUE;
+    refused(G, 'h', { type: 'vote', clue: 'B:1:2' });
+    assert.deepEqual(findClue(G, 'B:1:1'), { text: 'zqb', enc: G.teams.B.history[0].enc, team: 'B', r: 1, i: 1 });
+  });
+
+  test('the vote of someone who has left the room no longer counts, so coming back as someone new can’t vote twice', () => {
+    const G = finished();
+    const other = members(G, 'B')[0];
+    G.players.w = { name: 'Wat', team: null, online: true };
+    ok(G, 'w', { type: 'vote', clue: 'A:1:0' });
+    ok(G, other, { type: 'vote', clue: 'A:1:0' });
+    assert.deepEqual(viewFor(G, other).votes, [{ clue: 'A:1:0', n: 2 }]);
+    delete G.players.w; // a watcher who leaves is dropped from the room
+    assert.deepEqual(viewFor(G, other).votes, [{ clue: 'A:1:0', n: 1 }]);
+  });
+
+  test('a new game starts without votes', () => {
+    const G = finished();
+    ok(G, 'p2', { type: 'vote', clue: 'A:1:0' });
+    ok(G, 'h', { type: 'again' });
+    assert.deepEqual(G.votes, {});
+    assert.equal(viewFor(G, 'p2').votes, null);
+  });
+});
+
+describe('watchers guessing the codes', () => {
+  function watching() {
+    const S = lobby();
+    addPlayer(S, 'w', 'Wren');
+    addPlayer(S, 'v', 'Vi');
+    ok(S, 'w', { type: 'team', team: null });
+    ok(S, 'v', { type: 'team', team: null });
+    ok(S, 'h', { type: 'start' });
+    for (const k of ['A', 'B']) ok(S, S.teams[k].enc, { type: 'clues', clues: ['zqa', 'zqb', 'zqc'] });
+    return S;
+  }
+  const guess = (S, id, team, code) => code.forEach((v, i) => ok(S, id, { type: 'predict', team, i, v }));
+
+  test('only people watching guess, once the clues are in, and nobody else sees their guesses', () => {
+    const S = watching();
+    refused(S, 'p2', { type: 'predict', team: 'A', i: 0, v: 1 }); // a player
+    refused(S, 'w', { type: 'predict', team: 'C', i: 0, v: 1 });
+    refused(S, 'w', { type: 'predict', team: 'A', i: 3, v: 1 });
+    guess(S, 'w', 'A', S.teams.A.code);
+    assert.deepEqual(viewFor(S, 'w').myPred.A, S.teams.A.code);
+    assert.deepEqual(viewFor(S, 'w').myPred.B, [0, 0, 0]);
+    for (const id of ['h', 'p2', 'v']) assert.equal(viewFor(S, id).myPred, null, `${id} doesn’t see Wren’s guesses`);
+    const T = lobby();
+    addPlayer(T, 'w', 'Wren');
+    ok(T, 'w', { type: 'team', team: null });
+    ok(T, 'h', { type: 'start' });
+    refused(T, 'w', { type: 'predict', team: 'A', i: 0, v: 1 }); // still writing clues
+  });
+
+  test('someone the host lets see everything has nothing to guess', () => {
+    const S = watching();
+    guess(S, 'w', 'A', [1, 2, 3]);
+    ok(S, 'h', { type: 'seer', id: 'w' });
+    refused(S, 'w', { type: 'predict', team: 'A', i: 0, v: 1 });
+    assert.equal(viewFor(S, 'w').myPred, null);
+  });
+
+  test('the results say who got which code right, and the game keeps a tally', () => {
+    const S = watching();
+    guess(S, 'w', 'A', S.teams.A.code);
+    guess(S, 'w', 'B', wrong(S.teams.B.code));
+    guess(S, 'v', 'B', S.teams.B.code);
+    for (const k of ['A', 'B']) {
+      S.teams[k].code.forEach((v, i) => ok(S, guesser(S, k), { type: 'pick', k: 'decode', i, v }));
+      ok(S, guesser(S, k), { type: 'lock' });
+    }
+    assert.equal(S.phase, 'reveal');
+    const v = viewFor(S, 'p2');
+    assert.deepEqual(v.predRound, [{ id: 'w', okA: true, okB: false }, { id: 'v', okA: null, okB: true }]);
+    assert.deepEqual(v.predTally, [{ id: 'w', name: 'Wren', right: 1, tried: 2 }, { id: 'v', name: 'Vi', right: 1, tried: 1 }]);
+    moveOn(S);
+    assert.equal(viewFor(S, 'w').myPred, null, 'guesses start again each round');
+    assert.equal(viewFor(S, 'p2').predRound, null);
+    assert.equal(viewFor(S, 'p2').predTally.length, 2, 'the tally lasts the game');
+    ok(S, 'h', { type: 'reset' });
+    assert.deepEqual(S.predTally, {});
+  });
+
+  test('someone let onto a team before the results doesn’t count', () => {
+    const S = watching();
+    guess(S, 'w', 'A', S.teams.A.code);
+    ok(S, 'w', { type: 'team', team: 'A' });
+    ok(S, 'h', { type: 'letin', id: 'w', ok: true });
+    for (const k of ['A', 'B']) {
+      S.teams[k].code.forEach((v, i) => ok(S, guesser(S, k), { type: 'pick', k: 'decode', i, v }));
+      ok(S, guesser(S, k), { type: 'lock' });
+    }
+    assert.deepEqual(viewFor(S, 'h').predRound, []);
+  });
+});
+
+describe('player marks', () => {
+  test('a player’s symbol goes to everyone with their name', () => {
+    const S = lobby();
+    S.players.p2.mark = '🦊';
+    assert.equal(viewFor(S, 'h').players.p2.mark, '🦊');
+    assert.equal(viewFor(S, 'h').players.p3.mark, '');
+  });
+});

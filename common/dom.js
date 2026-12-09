@@ -5,7 +5,9 @@
 // is still composing a word.
 
 // The data attributes that tell one control from another, in the order they're matched.
-const KEY_ATTRS = ['act', 'id', 'seat', 'team', 'card', 'cell', 'col', 'pile', 'pick', 'i', 'v', 'tab', 'pack', 'note'];
+// The random-game tests check that no two controls on any screen share all of these (focusClashes).
+export const KEY_ATTRS = ['act', 'id', 'seat', 'team', 'card', 'cell', 'col', 'spot', 'pile', 'pick', 'i', 'v', 'tab', 'pack', 'note',
+  'op', 'ok', 'ready', 'force', 'shuffle', 'want', 'game', 'emoji', 'clue'];
 
 /** A selector that finds the same control again after the screen is rebuilt, or null. */
 export function focusKey(el) {

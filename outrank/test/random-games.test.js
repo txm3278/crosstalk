@@ -7,9 +7,10 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { page } from '../../common/testing/dom-stub.js';
-import { seeded, pick, stringsIn, kindsIn, shapeProblems } from '../../common/testing/random.js';
-import { act, viewFor, newGame, addPlayer, legalCells, openingCols, rankOf, seated, expire, SEATS, RULES, TIMER_CHOICES, BOT_LEVELS, BOT_ID } from '../js/rules.js';
+import { seeded, pick, stringsIn, kindsIn, shapeProblems, focusClashes } from '../../common/testing/random.js';
+import { act, viewFor, newGame, addPlayer, legalCells, openingCols, rankOf, seated, expire, SEATS, RULES, TIMER_CHOICES, MATCH_CHOICES, BOT_LEVELS, BOT_ID, BOT2_ID } from '../js/rules.js';
 import { state, render, cleanView, VIEW_SHAPE } from '../js/ui.js';
+import { MARKS } from '../../common/profile.js';
 
 const GAMES = 8;
 const STEPS = 400;
@@ -17,9 +18,9 @@ const STEPS = 400;
 /** Nonsense a doctored page might send. */
 function junk(rng) {
   const values = [null, 0, -1, 99, 'x', '5h', '__proto__', [], {}, true, 1e9];
-  const types = ['play', 'discard', 'open', 'seat', 'start', 'reset', 'kick', 'swap', 'chat', 'handoff', 'rematch', 'settings', 'bot', 'nope'];
+  const types = ['play', 'discard', 'open', 'seat', 'start', 'reset', 'kick', 'swap', 'chat', 'handoff', 'rematch', 'settings', 'bot', 'endMatch', 'nope'];
   return { type: pick(rng, types), card: pick(rng, values), cell: pick(rng, values), col: pick(rng, values), seat: pick(rng, values), id: pick(rng, values), text: pick(rng, values), swap: pick(rng, values),
-    want: pick(rng, values), tiebreak: pick(rng, values), rules: pick(rng, values), timer: pick(rng, values), level: pick(rng, values) };
+    want: pick(rng, values), tiebreak: pick(rng, values), rules: pick(rng, values), timer: pick(rng, values), level: pick(rng, values), bestOf: pick(rng, values) };
 }
 
 /**
@@ -32,6 +33,9 @@ function play(rng, check) {
   const S = newGame('ABCDE', 'h');
   const ids = ['h', 'b', 'w'];
   ids.forEach((id, i) => addPlayer(S, id, 'Pl' + i));
+  // the symbols people picked (the network code drops anything else before the rules see it)
+  S.players.h.mark = pick(rng, MARKS);
+  S.players.w.mark = pick(rng, MARKS);
   let discarded = { R: [], B: [] };
   let joiners = 0;
   const run = (id, a) => {
@@ -71,15 +75,16 @@ function play(rng, check) {
       if (watcher) run(watcher, { type: 'seat', seat: pick(rng, [...SEATS, null]) });
     } else if (S.phase === 'lobby' || S.phase === 'over') {
       const r2 = rng();
-      if (r2 < 0.1) run(S.host, { type: 'settings', tiebreak: rng() < 0.7, rules: pick(rng, RULES), timer: pick(rng, TIMER_CHOICES) });
-      else if (r2 < 0.18) run(S.host, rng() < 0.7 ? { type: 'bot', seat: pick(rng, SEATS), level: pick(rng, BOT_LEVELS) } : { type: 'kick', id: BOT_ID });
+      if (r2 < 0.1) run(S.host, { type: 'settings', tiebreak: rng() < 0.7, rules: pick(rng, RULES), timer: pick(rng, TIMER_CHOICES), bestOf: pick(rng, MATCH_CHOICES) });
+      else if (r2 < 0.18) run(S.host, rng() < 0.7 ? { type: 'bot', seat: pick(rng, SEATS), level: pick(rng, BOT_LEVELS) } : { type: 'kick', id: pick(rng, [BOT_ID, BOT2_ID]) });
+      else if (r2 < 0.2) run(S.host, rng() < 0.5 ? { type: 'seat', seat: null } : { type: 'endMatch' }); // the host watches (two bots, say)
       else if (r2 < 0.25) run(S.host, { type: 'reset' });
       else if (r2 < 0.55 && S.phase === 'over') run(seated(S, pick(rng, SEATS)) || S.host, { type: 'rematch', want: rng() < 0.85 });
       else run(S.host, { type: 'start', swap: rng() < 0.5 });
     } else if (S.phase === 'opening') {
       for (const seat of SEATS) {
         const id = seated(S, seat);
-        if (!id || id === BOT_ID || S.opening.picks[seat] || !S.hands[seat].length) continue;
+        if (!id || S.players[id].bot || S.opening.picks[seat] || !S.hands[seat].length) continue;
         const cols = openingCols(S.board, seat, S.opening.round);
         run(id, { type: 'open', card: pick(rng, S.hands[seat]), col: cols.length ? pick(rng, cols) : 0 });
         break;
@@ -87,7 +92,7 @@ function play(rng, check) {
     } else if (S.phase === 'play') {
       const seat = S.turn;
       const id = seated(S, seat);
-      if (id && id !== BOT_ID) {
+      if (id && !S.players[id].bot) {
         const card = pick(rng, S.hands[seat]);
         const cells = card ? legalCells(S.board, seat, rankOf(card)) : [];
         if (cells.length && rng() < 0.85) run(id, { type: 'play', card, cell: pick(rng, cells) });
@@ -141,6 +146,7 @@ describe('random games', () => {
             state.viewAt = now;
             assert.doesNotThrow(render, `seed ${g}, step ${step}: the screen broke for ${id} in phase ${S.phase}`);
             assert.ok(page().length > 0);
+            assert.deepEqual(focusClashes(page()), [], `seed ${g}, step ${step}: two controls focus can’t tell apart`);
           }
         }
         });

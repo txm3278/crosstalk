@@ -3,9 +3,13 @@
 // they give encryptors lots of angles for clues.
 //
 // To add a pack, add an entry here: it shows up in the lobby automatically.
+// `level` is how hard its words are to clue without giving them away: easy
+// packs are everyday things with lots of angles; hard ones are narrower, so a
+// clue that works for your team tends to work for the other team too.
 export const PACKS = {
   classic: {
     name: 'Classic',
+    level: 'medium',
     words: [
       'anchor', 'apple', 'arrow', 'attic', 'avalanche', 'bakery', 'balloon', 'bamboo', 'bandage', 'banjo',
       'barrel', 'basket', 'battery', 'beach', 'beard', 'bee', 'bell', 'bicycle', 'blanket', 'blizzard',
@@ -38,6 +42,7 @@ export const PACKS = {
   },
   food: {
     name: 'Food & drink',
+    level: 'easy',
     words: [
       'avocado', 'bacon', 'bagel', 'banana', 'barbecue', 'biscuit', 'blueberry', 'broccoli', 'brownie', 'burrito',
       'butter', 'cabbage', 'caramel', 'cereal', 'cheese', 'chili', 'cinnamon', 'croissant', 'cucumber', 'cupcake',
@@ -51,6 +56,7 @@ export const PACKS = {
   },
   nature: {
     name: 'Animals & nature',
+    level: 'easy',
     words: [
       'alligator', 'antelope', 'badger', 'beaver', 'bison', 'buffalo', 'canary', 'caterpillar', 'cheetah', 'chameleon',
       'coyote', 'crab', 'crow', 'daisy', 'deer', 'dragonfly', 'duck', 'eel', 'falcon', 'ferret',
@@ -64,6 +70,7 @@ export const PACKS = {
   },
   places: {
     name: 'Places',
+    level: 'medium',
     words: [
       'airport', 'alley', 'aquarium', 'arcade', 'balcony', 'bank', 'barn', 'basement', 'boardwalk', 'bookstore',
       'cabin', 'cafe', 'campsite', 'casino', 'cellar', 'chapel', 'cinema', 'classroom', 'courthouse', 'dock',
@@ -75,6 +82,7 @@ export const PACKS = {
   },
   science: {
     name: 'Science & space',
+    level: 'hard',
     words: [
       'acid', 'antenna', 'asteroid', 'atom', 'bacteria', 'beaker', 'cell', 'chemistry', 'circuit', 'constellation',
       'crater', 'electron', 'element', 'experiment', 'fossil', 'formula', 'fuse', 'gear', 'gene', 'gravity',
@@ -86,6 +94,7 @@ export const PACKS = {
   },
   myth: {
     name: 'Myths & monsters',
+    level: 'medium',
     words: [
       'banshee', 'cauldron', 'cemetery', 'cobweb', 'coffin', 'crypt', 'curse', 'demon', 'dungeon', 'elf',
       'fairy', 'fang', 'genie', 'ghoul', 'goblin', 'gargoyle', 'golem', 'graveyard', 'griffin', 'hex',

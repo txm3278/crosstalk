@@ -1,13 +1,11 @@
-// The home page's Rejoin card: the rooms this browser was in during the last
+// The home page: the Rejoin card (the rooms this browser was in during the last
 // 12 hours, newest first, each a link back in, and a Forget button for a room
-// that's over. The link's ?rejoin tells the game page to go straight back in
-// (see setup.js).
-import { keysFor, recentRoom, local, remove } from './storage.js';
-
-const GAMES = [
-  { path: 'crosstalk/', title: 'Crosstalk', keys: keysFor('ct-') },
-  { path: 'outrank/', title: 'Outrank', keys: keysFor('or-') },
-];
+// that's over; the link's ?rejoin tells the game page to go straight back in,
+// see setup.js), the box for joining with just a room code, and the card of
+// this browser's past games with its export.
+import { recentRoom, local, remove } from './storage.js';
+import { GAMES } from './games.js';
+import { results, resultsSummary, resultsCsv } from './records.js';
 
 /** The rooms to offer, newest first: [{ path, title, room, name, at }]. */
 export function roomsToRejoin(now = Date.now()) {
@@ -50,5 +48,133 @@ export function showRooms(box = document.getElementById('back')) {
     li.append(a, forget);
     list.append(li);
   }
+  box.hidden = false;
+}
+
+// ---------------------------------------------------------------- joining with a room code
+
+const titleOf = (path) => GAMES.find((g) => g.path === path)?.title || path;
+
+/**
+ * Sets up the code box (a form with id "joincode"): a code typed there is looked up in every game,
+ * and this page goes to the one whose room it is, where joining takes over. The connection library
+ * and the lookup load only when someone asks (probe.js).
+ */
+export function setUpJoinByCode(form = document.getElementById('joincode')) {
+  if (!form) return;
+  const input = /** @type {HTMLInputElement} */ (form.querySelector('input'));
+  const button = /** @type {HTMLButtonElement} */ (form.querySelector('button'));
+  const msg = form.querySelector('[role=status]');
+  const say = (text, links = []) => {
+    msg.textContent = text;
+    for (const path of links) {
+      const a = document.createElement('a');
+      a.className = 'btn ghost sm';
+      a.href = `${path}#${input.value}`;
+      a.textContent = titleOf(path);
+      msg.append(' ', a);
+    }
+  };
+  input.addEventListener('input', () => {
+    const caret = input.selectionStart;
+    input.value = input.value.toUpperCase();
+    try {
+      input.setSelectionRange(caret, caret);
+    } catch {
+      // ignore
+    }
+  });
+  // Back from the room's page can bring this page back as it was left: "Opening it…", the button greyed out
+  addEventListener('pageshow', (e) => {
+    if (!e.persisted) return;
+    button.disabled = false;
+    say('');
+  });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const code = input.value.toUpperCase().replace(/[^A-Z]/g, '');
+    input.value = code;
+    if (code.length !== 5) {
+      say('Room codes are five letters.');
+      input.focus();
+      return;
+    }
+    button.disabled = true;
+    say(`Looking for room ${code}…`);
+    try {
+      const { findRoom, loadPeerLibrary } = await import('./probe.js');
+      await loadPeerLibrary();
+      const { found, trouble } = await findRoom(code);
+      if (found.length === 1) {
+        say(`Found it: room ${code} is a ${titleOf(found[0])} room. Opening it…`);
+        location.assign(`${found[0]}#${code}`);
+        return;
+      }
+      if (found.length > 1) say(`Room ${code} is open in more than one game. Which one?`, found);
+      else if (trouble) say('Couldn’t reach the connection service. Check your internet and try again.');
+      else say(`There’s no open room called ${code}. Check the code with whoever sent it: they may need to open their game again.`);
+    } catch {
+      say('The connection library didn’t load. Check your internet and try again.');
+    }
+    button.disabled = false;
+  });
+}
+
+// ---------------------------------------------------------------- past games
+
+const OUTCOME_WORDS = { won: 'Won', lost: 'Lost', draw: 'Draw', watched: 'Watched' };
+const LATEST = 10; // results listed; the export has them all
+
+/** "3 played · 2 won · 1 lost", leaving out what's 0, plus games watched. */
+export function tallyText(t) {
+  const parts = [`${t.played} played`];
+  if (t.won) parts.push(`${t.won} won`);
+  if (t.lost) parts.push(`${t.lost} lost`);
+  if (t.draw) parts.push(`${t.draw} drawn`);
+  if (t.watched) parts.push(`${t.watched} watched`);
+  return parts.join(' · ');
+}
+
+/**
+ * Fills in the card of past games (the element with id "past"), or leaves it hidden when this browser
+ * has none. Built with text nodes: names and summaries came from other players.
+ */
+export function showResults(box = document.getElementById('past'), list = results()) {
+  if (!box || !list.length) return;
+  const tallies = box.querySelector('.tallies');
+  for (const t of resultsSummary(list)) {
+    const li = document.createElement('li');
+    const b = document.createElement('b');
+    b.textContent = titleOf(t.game);
+    li.append(b, ` ${tallyText(t)}`);
+    tallies.append(li);
+  }
+  const latest = box.querySelector('.latest');
+  for (const r of list.slice(0, LATEST)) {
+    const li = document.createElement('li');
+    const outcome = document.createElement('span');
+    outcome.className = `out ${r.outcome}`;
+    outcome.textContent = OUTCOME_WORDS[r.outcome];
+    const when = document.createElement('span');
+    when.className = 'mute';
+    when.textContent = `${titleOf(r.game)} · ${new Date(r.at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`;
+    const what = document.createElement('span');
+    what.className = 'what';
+    const others = r.players.length ? ` · ${r.players.join(', ')}` : '';
+    what.textContent = `${r.summary}${others}`;
+    li.append(outcome, ' ', when, what);
+    latest.append(li);
+  }
+  const exp = box.querySelector('[data-act=export]');
+  exp.addEventListener('click', () => {
+    const blob = new Blob([resultsCsv(results(), titleOf)], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `game-night-results-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
   box.hidden = false;
 }

@@ -19,15 +19,17 @@ export const SIZE = 5; // the board is SIZE × SIZE
 export const HAND = 3; // cards in hand at the start of each turn
 export const HOME = { R: SIZE - 1, B: 0 }; // each player's home row (Red's is row 4, Black's row 0)
 export const OPENING_COL = 2; // the first opening card goes in the middle of the home row
-export const MAX_PLAYERS = 12; // two players; everyone else watches
+export const MAX_PLAYERS = 16; // two players; everyone else watches. As many as Crosstalk holds, so a room can move here whole
 export const TAKEOVER_AFTER = 30000; // ms a player must be gone before someone watching can take their seat mid-game
 export const CHAT_MAX = 60;
-export const LOG_MAX = 12; // moves kept in the move log
+export const LOG_MAX = 12; // moves kept in the move log (the whole game is kept too, for the replay after it)
 // Rule presets the host picks between games: the standard game, one where only spaces linked to home
 // count at the end, and one where a 2 beats an ace (and an ace still beats a 2).
 export const RULES = ['standard', 'cutoff', 'twoace'];
 export const TIMER_CHOICES = [0, 30, 60, 90]; // seconds per turn; 0 = no turn timer
 export const BOT_ID = 'bot'; // the practice bot's player id
+export const BOT2_ID = 'bot2'; // a second practice bot, so the host can watch the bot play itself
+export const MATCH_CHOICES = [1, 3, 5]; // games in a match: 1 is single games, 3 best of 3, 5 best of 5
 export const BOT_DELAY = 1200; // ms the bot takes over a move, so people can follow it
 export const BOT_LEVELS = ['easy', 'medium', 'hard'];
 export const STATE_VERSION = 1;
@@ -144,10 +146,9 @@ export function openingCols(board, seat, round) {
 // ---------------------------------------------------------------- state
 
 const newStats = () => ({ games: 0, draws: 0, players: {} });
-// tiebreak: a game level on spaces goes to whoever has more spaces linked to home, then fewer discards.
 // tiebreak: a game level on spaces goes to whoever has more linked to home, then fewer discards.
-// rules: one of RULES. timer: seconds per turn, 0 for none.
-const defaultSettings = () => ({ tiebreak: true, rules: 'standard', timer: 0 });
+// rules: one of RULES. timer: seconds per turn, 0 for none. bestOf: one of MATCH_CHOICES.
+const defaultSettings = () => ({ tiebreak: true, rules: 'standard', timer: 0, bestOf: 1 });
 const noRematch = () => ({ R: false, B: false });
 
 export function newGame(room, hostId) {
@@ -166,6 +167,8 @@ export function newGame(room, hostId) {
     turn: null, // whose turn it is during play
     last: null, // the latest move, for highlighting: { seat, kind: 'open' | 'play' | 'discard', card, cell?, took? }
     log: [], // the game's latest moves, oldest first: like `last`, each numbered n
+    history: [], // every move of the game, as in the log, for stepping through it afterwards
+    gameId: '', // a new one each deal, so a browser keeping results can tell one game from the next
     moves: 0, // moves made this game, for numbering the log
     lastPlayed: { R: null, B: null }, // each player's latest card put on the board
     winner: null, // 'R' | 'B' | 'draw'
@@ -176,6 +179,10 @@ export function newGame(room, hostId) {
     stats: newStats(),
     recorded: false,
     practice: false, // this game started against the practice bot, so it doesn't count on the scoreboard
+    // a best-of-3 or best-of-5 match under way, or just won: { of, ids, names, wins, draws, games, champ, last }
+    // (ids: the two players, who swap colors each game; wins by player id; champ: who won it; last: who played
+    // which color in its latest game)
+    match: null,
     settings: defaultSettings(),
     rematch: noRematch(), // after a game: which seats' players want to play again
     turnEnds: null, // when the turn clock runs out (host clock, ms), or null
@@ -195,6 +202,10 @@ export function normalizeState(S) {
   if (typeof S.clockKey !== 'string') S.clockKey = '';
   if (typeof S.practice !== 'boolean') S.practice = false;
   if (!Array.isArray(S.log)) S.log = [];
+  // saves from before the whole game was kept have only the latest moves: too few to replay, which the page sees
+  if (!Array.isArray(S.history)) S.history = S.log.slice();
+  if (typeof S.gameId !== 'string') S.gameId = '';
+  if (S.match === undefined) S.match = null;
   if (typeof S.moves !== 'number') S.moves = S.log.length;
   for (const m of S.chat) if (!m.n) m.n = ++S.seq; // saves from before chat was numbered
   if (S.opening) {
@@ -217,15 +228,21 @@ export function shiftClock(S, ms) {
 /** Whether an offline player can be dropped to make room: anyone between games, or someone who was watching. */
 export const removable = (S, id) => S.phase === 'lobby' || S.phase === 'over' || !S.players[id].seat;
 
-/** The practice bot's seat, or null. */
-const botSeat = (S) => (has(S.players, BOT_ID) ? S.players[BOT_ID].seat : null);
+/** Whether a practice bot sits in this seat. */
+const botIn = (S, seat) => {
+  const id = seat && seated(S, seat);
+  return !!id && !!S.players[id].bot;
+};
+const anyBot = (S) => SEATS.some((s) => botIn(S, s));
 
-/** Whether the bot has a move to make now: its opening card, or its turn. */
+/** The bot with a move to make now (its opening card, or its turn), or null. With two bots, one at a time. */
 function botDue(S) {
-  const seat = botSeat(S);
-  if (!seat) return false;
-  if (S.phase === 'opening') return !S.opening.picks[seat] && S.hands[seat].length > 0;
-  return S.phase === 'play' && S.turn === seat;
+  for (const seat of SEATS) {
+    if (!botIn(S, seat)) continue;
+    if (S.phase === 'opening' && !S.opening.picks[seat] && S.hands[seat].length > 0) return seated(S, seat);
+    if (S.phase === 'play' && S.turn === seat) return seated(S, seat);
+  }
+  return null;
 }
 
 /**
@@ -256,12 +273,13 @@ function schedule(S, now) {
  */
 export function expire(S, now = Date.now()) {
   if (!S.deadline || now < S.deadline) return false;
-  if (S.botAt && now >= S.botAt) {
+  const bot = S.botAt && now >= S.botAt ? botDue(S) : null;
+  if (bot) {
     S.botAt = null;
-    const a = botChoice(viewFor(S, BOT_ID, now), Math.random, S.players[BOT_ID].level);
+    const a = botChoice(viewFor(S, bot, now), Math.random, S.players[bot].level);
     // the bot only ever sends a move its view allows; if the rules still refuse it, it discards
-    if (!a || act(S, BOT_ID, a, { now })) {
-      const seat = botSeat(S);
+    if (!a || act(S, bot, a, { now })) {
+      const seat = S.players[bot].seat;
       if (S.phase === 'play' && S.turn === seat) discardCard(S, seat, lowest(S.hands[seat], S.settings.rules));
     }
   } else if (S.turnEnds && now >= S.turnEnds && S.phase === 'play') {
@@ -346,6 +364,7 @@ function draw(S, seat, slot = null) {
 }
 
 function deal(S) {
+  matchBeforeDeal(S);
   S.board = Array(SIZE * SIZE).fill(null);
   for (const s of SEATS) {
     S.decks[s] = shuffled(deckFor(s));
@@ -355,9 +374,66 @@ function deal(S) {
   }
   S.phase = 'opening';
   S.opening = { round: 0, picks: { R: null, B: null } };
-  Object.assign(S, { turn: null, last: null, log: [], moves: 0, lastPlayed: { R: null, B: null }, winner: null, final: null, reason: '', underdog: false, recorded: false, rematch: noRematch() });
+  Object.assign(S, { turn: null, last: null, log: [], history: [], moves: 0, lastPlayed: { R: null, B: null }, winner: null, final: null, reason: '', underdog: false, recorded: false, rematch: noRematch() });
+  S.gameId = Math.random().toString(36).slice(2, 10).padEnd(8, '0');
   // a game that starts against the bot stays a practice game, even if someone takes the bot's seat part way
-  S.practice = !!botSeat(S);
+  S.practice = anyBot(S);
+}
+
+const winsNeeded = (of) => Math.floor(of / 2) + 1; // 2 of a best of 3, 3 of a best of 5
+
+/**
+ * Before a deal: a match goes on, starts, or is dropped. It goes on while the
+ * two people who began it are the two sitting down, and isn't won yet; each
+ * game they swap colors, whatever the seats were. Anyone else at the table, a
+ * won match, or a change to its length starts a new one. With single games
+ * there's none.
+ */
+function matchBeforeDeal(S) {
+  const of = S.settings.bestOf;
+  if (!(of > 1)) {
+    S.match = null;
+    return;
+  }
+  const ids = SEATS.map((s) => seated(S, s));
+  const m = S.match;
+  if (m && !m.champ && m.of === of && ids.every((id) => m.ids.includes(id))) {
+    const last = m.last;
+    if (last && ids.includes(last.R) && ids.includes(last.B)) {
+      S.players[last.R].seat = 'B';
+      S.players[last.B].seat = 'R';
+    }
+    return;
+  }
+  S.match = { of, ids, names: {}, wins: {}, draws: 0, games: 0, champ: null, last: null };
+  for (const id of ids) {
+    S.match.names[id] = S.players[id].name;
+    S.match.wins[id] = 0;
+  }
+}
+
+/**
+ * After a game, the match counts it. A drawn game doesn't count: the match
+ * goes on until someone has won enough games. A game finished by someone else
+ * (who took over a seat part way) calls the match off.
+ */
+function matchAfterGame(S) {
+  const m = S.match;
+  if (!m || m.champ) return;
+  const f = S.final;
+  if (!f || !m.ids.includes(f.R) || !m.ids.includes(f.B) || f.R === f.B) {
+    S.match = null;
+    return;
+  }
+  m.games++;
+  m.last = { R: f.R, B: f.B };
+  for (const id of m.ids) if (has(S.players, id)) m.names[id] = S.players[id].name;
+  if (S.winner === 'draw') m.draws++;
+  else {
+    const id = f[S.winner];
+    m.wins[id]++;
+    if (m.wins[id] >= winsNeeded(m.of)) m.champ = id;
+  }
 }
 
 /**
@@ -376,10 +452,12 @@ function placeOpening(S, seat, card, col) {
 /** Records a move as the latest one, and in the move log. */
 function logMove(S, move) {
   // the bot's moves say so, even after someone takes its seat (the list otherwise names whoever plays the seat now)
-  if (move.seat && botSeat(S) === move.seat) move = { ...move, bot: true };
+  if (move.seat && botIn(S, move.seat)) move = { ...move, bot: true };
   S.last = move;
-  S.log.push({ n: ++S.moves, ...move });
+  const entry = { n: ++S.moves, ...move };
+  S.log.push(entry);
   if (S.log.length > LOG_MAX) S.log.splice(0, S.log.length - LOG_MAX);
+  S.history.push(entry);
 }
 
 /**
@@ -390,7 +468,8 @@ function logMove(S, move) {
 function resolveOpening(S) {
   const { round, picks } = S.opening;
   for (const s of SEATS) S.board[cellAt(HOME[s], picks[s].col)] = { card: picks[s].card, seat: s, depth: 1, under: [] };
-  logMove(S, { seat: null, kind: 'open', cards: { R: picks.R.card, B: picks.B.card } });
+  // cells: where each went (Red's, then Black's), so the game can be replayed afterwards
+  logMove(S, { seat: null, kind: 'open', cards: { R: picks.R.card, B: picks.B.card }, cells: SEATS.map((s) => cellAt(HOME[s], picks[s].col)) });
   const r = rankOf(picks.R.card), b = rankOf(picks.B.card);
   if (r === b && SEATS.every((s) => cardsLeft(S, s) && openingCols(S.board, s, round + 1).length)) {
     S.opening = { round: round + 1, picks: { R: null, B: null } };
@@ -432,6 +511,7 @@ function finish(S) {
   S.reason = reason;
   S.underdog = winner !== 'draw' && !!S.lastPlayed[winner] && rankOf(S.lastPlayed[winner]) <= 3;
   recordGame(S);
+  matchAfterGame(S);
 }
 
 function bySpaces(n, rules) {
@@ -460,7 +540,7 @@ function tiebreak(S, held) {
 function recordGame(S) {
   if (S.recorded) return;
   S.recorded = true;
-  if (S.practice || botSeat(S)) return; // practice games against the bot don't count
+  if (S.practice || anyBot(S)) return; // practice games against the bot don't count
   S.stats.games++;
   if (S.winner === 'draw') S.stats.draws++;
   const n = score(S.board, S.settings.rules);
@@ -532,7 +612,8 @@ const ACTIONS = {
     S.rematch = noRematch();
   },
 
-  // Starts a game; { swap: true } swaps colors first. Nothing changes unless the game can start.
+  // Starts a game; { swap: true } swaps colors first (in a match they swap by themselves anyway). Nothing
+  // changes unless the game can start.
   start(S, a, { isHost, phase }) {
     if (!isHost) return 'Only the host can start the game.';
     if (phase !== 'lobby' && phase !== 'over') return 'The game has already started.';
@@ -542,12 +623,19 @@ const ACTIONS = {
     deal(S);
   },
 
+  // Between games, the host ends a match part way, so the next game starts a new one.
+  endMatch(S, a, { isHost, phase }) {
+    if (!isHost) return 'Only the host can end the match.';
+    if (phase !== 'lobby' && phase !== 'over') return 'End the match between games.';
+    S.match = null;
+  },
+
   // After a game, a player says they'd play again ({ want: false } takes it back). Once both do, the next game
   // starts. The bot is always up for another game.
   rematch(S, a, { seat, phase }) {
     if (phase !== 'over' || !seat) return 'The players can ask for a rematch after a game.';
     const want = a.want !== false;
-    if (want && (S.rematch[OTHER[seat]] || botSeat(S) === OTHER[seat])) {
+    if (want && (S.rematch[OTHER[seat]] || botIn(S, OTHER[seat]))) {
       // the second yes starts the game, so it waits until both players are here
       const no = seatsProblem(S);
       if (no) return no;
@@ -557,34 +645,44 @@ const ACTIONS = {
     S.rematch[seat] = want;
   },
 
-  // Between games, the host's settings: any of { tiebreak: true | false, rules: one of RULES, timer: one of TIMER_CHOICES }.
+  // Between games, the host's settings: any of { tiebreak: true | false, rules: one of RULES, timer: one of
+  // TIMER_CHOICES, bestOf: one of MATCH_CHOICES }. A new match length starts a new match.
   settings(S, a, { isHost, phase }) {
     if (!isHost) return 'Only the host can change the settings.';
     if (phase !== 'lobby' && phase !== 'over') return 'Change the settings between games.';
     if (a.tiebreak !== undefined && typeof a.tiebreak !== 'boolean') return 'Unknown setting.';
     if (a.rules !== undefined && !RULES.includes(a.rules)) return 'Unknown rules.';
     if (a.timer !== undefined && !TIMER_CHOICES.includes(a.timer)) return 'Pick no turn timer, or 30, 60 or 90 seconds.';
-    for (const k of ['tiebreak', 'rules', 'timer']) if (a[k] !== undefined) S.settings[k] = a[k];
+    if (a.bestOf !== undefined && !MATCH_CHOICES.includes(a.bestOf)) return 'Pick single games, best of 3 or best of 5.';
+    if (a.bestOf !== undefined && a.bestOf !== S.settings.bestOf) S.match = null;
+    for (const k of ['tiebreak', 'rules', 'timer', 'bestOf']) if (a[k] !== undefined) S.settings[k] = a[k];
   },
 
   // Between games, the host puts the practice bot in an empty seat, or one whose player is offline:
-  // { seat, level? } (level: one of BOT_LEVELS, medium if left out). With the bot already here, { level }
-  // changes how well it plays. Games against it don't count on the scoreboard; removing it is a kick,
-  // and anyone can take its seat.
+  // { seat, level? } (level: one of BOT_LEVELS, medium if left out). A second one can go in the other
+  // seat, to watch the bot play itself. { level, id? } changes how well a bot plays (id: BOT_ID if left
+  // out). Games against it don't count on the scoreboard; removing it is a kick, and anyone can take its seat.
   bot(S, a, { isHost, phase }) {
     if (!isHost) return 'Only the host can add the practice bot.';
     if (phase !== 'lobby' && phase !== 'over') return 'Add the bot between games.';
     if (a.level !== undefined && !BOT_LEVELS.includes(a.level)) return 'Pick easy, medium or hard.';
-    if (has(S.players, BOT_ID)) {
-      if (a.seat !== undefined && a.seat !== S.players[BOT_ID].seat) return 'The practice bot is already here.';
-      if (a.level !== undefined) S.players[BOT_ID].level = a.level;
+    if (a.seat === undefined) {
+      const id = a.id ?? BOT_ID;
+      if (typeof id !== 'string' || !has(S.players, id) || !S.players[id].bot) return 'The practice bot isn’t here.';
+      if (a.level !== undefined) S.players[id].level = a.level;
       return;
     }
     if (!SEATS.includes(a.seat)) return 'Unknown seat.';
     const holder = seated(S, a.seat);
+    if (holder && S.players[holder].bot) {
+      if (a.level !== undefined) S.players[holder].level = a.level; // it's already there
+      return;
+    }
     if (holder && S.players[holder].online) return `${S.players[holder].name} is playing ${SEAT_NAMES[a.seat]}.`;
+    const id = [BOT_ID, BOT2_ID].find((b) => !has(S.players, b));
+    if (!id) return 'Both practice bots are already playing.';
     if (holder) S.players[holder].seat = null;
-    S.players[BOT_ID] = { name: 'Practice bot', seat: a.seat, online: true, seq: ++S.seq, bot: true, level: a.level ?? 'medium' };
+    S.players[id] = { name: id === BOT_ID ? 'Practice bot' : 'Practice bot 2', seat: a.seat, online: true, seq: ++S.seq, bot: true, level: a.level ?? 'medium' };
     S.rematch = noRematch();
   },
 
@@ -639,7 +737,8 @@ const ACTIONS = {
 
   reset(S, a, { isHost }) {
     if (!isHost) return 'Only the host can do that.';
-    Object.assign(S, { phase: 'lobby', board: Array(SIZE * SIZE).fill(null), opening: null, turn: null, last: null, log: [], moves: 0, winner: null, final: null, reason: '', underdog: false, rematch: noRematch() });
+    // a match carries on: the game ended here is played again, in the same colors
+    Object.assign(S, { phase: 'lobby', board: Array(SIZE * SIZE).fill(null), opening: null, turn: null, last: null, log: [], history: [], moves: 0, winner: null, final: null, reason: '', underdog: false, rematch: noRematch() });
     for (const s of SEATS) {
       S.decks[s] = [];
       S.hands[s] = [];
@@ -688,6 +787,7 @@ export function viewFor(S, id, now = Date.now()) {
     const q = S.players[pid];
     players[pid] = {
       name: q.name,
+      mark: typeof q.mark === 'string' ? q.mark : null, // the symbol they picked (checked by the host), shown by their name
       seat: q.seat,
       online: q.online,
       bot: !!q.bot,
@@ -722,6 +822,11 @@ export function viewFor(S, id, now = Date.now()) {
     turn: S.turn,
     last: seen(S.last),
     log: S.log.map(seen),
+    // the whole game, once it's over, for stepping through it (discards still face down, as in the log)
+    history: S.phase === 'over' ? S.history.map(seen) : null,
+    gameId: S.gameId,
+    practice: S.practice,
+    match: matchView(S),
     spaces: score(S.board, S.settings.rules), // the spaces that count under the rules in play
     // ms left on the turn clock (while choosing opening cards, the clock both players are on)
     turnIn: (S.phase === 'play' || S.phase === 'opening') && S.turnEnds ? Math.max(0, S.turnEnds - now) : null,
@@ -734,6 +839,41 @@ export function viewFor(S, id, now = Date.now()) {
     settings: S.settings,
     rematch: S.phase === 'over' ? S.rematch : null,
   };
+}
+
+/** The match for the screen: its length, the wins each player needs and has, and who won it. */
+function matchView(S) {
+  const m = S.match;
+  if (!m) return null;
+  return {
+    of: m.of,
+    need: winsNeeded(m.of),
+    games: m.games,
+    draws: m.draws,
+    champ: m.champ,
+    who: m.ids.map((id) => ({ id, name: (has(S.players, id) && S.players[id].name) || m.names[id] || '', won: m.wins[id] || 0 })),
+  };
+}
+
+/**
+ * The board after the first `k` moves of a game's history, starting from an
+ * empty board: for replaying a finished game. Opening cards go where `cells`
+ * says; discards change nothing. Moves it can't place are skipped.
+ */
+export function boardAfterMoves(history, k = history.length) {
+  const board = Array(SIZE * SIZE).fill(null);
+  const onBoard = (c) => Number.isInteger(c) && c >= 0 && c < SIZE * SIZE;
+  for (const m of history.slice(0, k)) {
+    if (m.kind === 'open' && Array.isArray(m.cells)) {
+      SEATS.forEach((s, i) => {
+        if (onBoard(m.cells[i]) && m.cards?.[s]) board[m.cells[i]] = { card: m.cards[s], seat: s, depth: 1, under: [] };
+      });
+    } else if (m.kind === 'play' && onBoard(m.cell) && m.card) {
+      const top = board[m.cell];
+      board[m.cell] = { card: m.card, seat: m.seat, depth: (top?.depth || 0) + 1, under: top ? [{ card: top.card, seat: top.seat }, ...top.under] : [] };
+    }
+  }
+  return board;
 }
 
 // ---------------------------------------------------------------- the practice bot
