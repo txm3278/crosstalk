@@ -8,6 +8,7 @@ import { clean, clueProblem, TIMEOUT_CLUE } from './rules.js';
 import { toast } from '../../common/page.js';
 import { startPage } from '../../common/setup.js';
 import { announceMessage } from '../../common/dom.js';
+import { getAttention } from '../../common/attention.js';
 import { newMessages } from '../../common/chat.js';
 import { play } from '../../common/sound.js';
 import { KEYS } from './keys.js';
@@ -33,6 +34,7 @@ const { confirmThen } = startPage({
     if (solo > 0) setTimeout(() => state.view === v && render(), solo + 50);
     soundsFor(before, v);
     readOutChat(before, v);
+    nudged(before, v);
   },
 });
 
@@ -43,7 +45,10 @@ function soundsFor(before, after) {
   if (!before || !after || before.room !== after.room) return;
   const k = after.myTeam;
   if (before.phase !== after.phase || before.round !== after.round) {
-    if (after.phase === 'clue' && k && after.teams[k].enc === after.me) play('turn');
+    if (after.phase === 'clue' && k && after.teams[k].enc === after.me) {
+      play('turn');
+      getAttention('● Your turn to write clues');
+    }
     else if (after.phase === 'guess') play('clues');
     else if (after.phase === 'reveal') {
       const mine = k && after.result[k];
@@ -61,6 +66,17 @@ function freshChat(before, after) {
   const team = k && before.myTeam === k ? newMessages(before.teams[k].chat, after.teams[k].chat) : [];
   return [...newMessages(before.chat, after.chat).map((m) => ({ m, team: false })), ...team.map((m) => ({ m, team: true }))]
     .filter(({ m }) => m.from !== after.me);
+}
+
+/** Tells an encryptor that someone nudged them: a sound, a message, and a flashing tab title if they're elsewhere. */
+function nudged(before, after) {
+  const k = after?.myTeam;
+  if (!before || !k || before.room !== after.room || after.phase !== 'clue' || before.round !== after.round) return;
+  const T = after.teams[k];
+  if (T.enc !== after.me || T.sent || T.nudges <= (before.teams[k].nudges || 0)) return;
+  play('turn');
+  toast(`${after.players[T.nudgeBy]?.name || 'Someone'} sent a nudge: everyone is waiting for your clues.`);
+  getAttention('● Everyone is waiting for your clues', { buzz: true });
 }
 
 /** Reads new chat messages from other people out to screen readers. */
@@ -120,7 +136,8 @@ function sendNote(el, now) {
 // ---------------------------------------------------------------- events
 
 // Buttons that send an action with no extra data.
-const SIMPLE_ACTIONS = ['start', 'shuffle', 'pass', 'takeover', 'lock', 'unlock', 'next', 'reset', 'clearStats'];
+const SIMPLE_ACTIONS = ['start', 'shuffle', 'pass', 'takeover', 'lock', 'unlock', 'reset', 'clearStats'];
+const CLOCK_OPS = { pause: { pause: true }, resume: { pause: false }, add: { add: true } };
 
 document.addEventListener('click', (e) => {
   const b = /** @type {HTMLButtonElement | null} */ (/** @type {Element} */ (e.target).closest('[data-act],[data-pick]'));
@@ -137,6 +154,14 @@ document.addEventListener('click', (e) => {
   else if (a === 'team') net.send({ type: 'team', team: b.dataset.team });
   else if (a === 'watch') net.send({ type: 'team', team: null });
   else if (a === 'letin') net.send({ type: 'letin', id: b.dataset.id, ok: b.dataset.ok === '1' });
+  else if (a === 'next') {
+    // after a round's results: say your team is ready (or not yet), or as the host, move everyone on
+    net.send(b.dataset.force ? { type: 'next', force: true } : { type: 'next', ready: b.dataset.ready !== '0' });
+  } else if (a === 'again') net.send({ type: 'again', shuffle: !!b.dataset.shuffle });
+  else if (a === 'clock' && CLOCK_OPS[b.dataset.op]) net.send({ type: 'clock', ...CLOCK_OPS[b.dataset.op] });
+  else if (a === 'nudge') net.send({ type: 'nudge', team: b.dataset.team });
+  else if (a === 'encryptor') confirmThen('encryptor:' + b.dataset.id, () => net.send({ type: 'encryptor', id: b.dataset.id }));
+  else if (a === 'endgame') confirmThen('endgame', () => net.send({ type: 'reset' }));
   else if (a === 'tab') {
     state.local.tab = b.dataset.tab;
     render();
@@ -193,6 +218,8 @@ document.addEventListener('change', (e) => {
   if (el.dataset.note) sendNote(el, true);
   else if (el.id === 'rounds') net.send({ type: 'rounds', n: +el.value });
   else if (el.id === 'timer') net.send({ type: 'settings', timer: +el.value });
+  else if (el.id === 'clockFrom') net.send({ type: 'settings', clockFrom: el.value });
+  else if (el.id === 'pause') net.send({ type: 'settings', pause: el.value === '1' });
   else if (el.id === 'customWords') net.send({ type: 'settings', custom: el.value });
   else if (el.dataset.pack) {
     const packs = [.../** @type {NodeListOf<HTMLInputElement>} */ (document.querySelectorAll('[data-pack]'))].filter((x) => x.checked).map((x) => x.dataset.pack);

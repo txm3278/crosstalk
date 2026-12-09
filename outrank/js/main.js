@@ -6,6 +6,7 @@ import { state, render, cleanView } from './ui.js';
 import { toast } from '../../common/page.js';
 import { startPage } from '../../common/setup.js';
 import { announceMessage } from '../../common/dom.js';
+import { getAttention } from '../../common/attention.js';
 import { newMessages } from '../../common/chat.js';
 import { play } from '../../common/sound.js';
 import { KEYS } from './keys.js';
@@ -47,7 +48,10 @@ function soundsFor(before, after) {
   const L = after.last;
   const fresh = L && JSON.stringify(L) !== JSON.stringify(before.last);
   if (fresh && L.kind === 'play' && L.took && mine) play(L.seat === mine ? 'good' : 'bad');
-  if (after.phase === 'play' && mine && after.turn === mine && (before.turn !== mine || before.phase !== 'play')) play('turn');
+  if (after.phase === 'play' && mine && after.turn === mine && (before.turn !== mine || before.phase !== 'play')) {
+    play('turn');
+    getAttention('● Your turn');
+  }
   if (newMessages(before.chat, after.chat).some((m) => m.from !== after.me)) play('chat');
   if (after.phase === 'lobby' && Object.keys(after.players).length > Object.keys(before.players).length) play('join');
 }
