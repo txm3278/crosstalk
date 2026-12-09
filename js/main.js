@@ -1,16 +1,25 @@
 // Entry point: connects the network to the screen, handles clicks and forms,
-// and rejoins the game this tab was in after a reload.
+// runs the countdown and sound cues, and rejoins the game this tab was in
+// after a reload.
 import * as net from './net.js';
-import { state, render, toast, showError, showRejoin, setHash } from './ui.js';
-import { clean } from './rules.js';
+import { state, render, toast, showError, showRejoin, setHash, clockText } from './ui.js';
+import { clean, OPP, TIMEOUT_CLUE } from './rules.js';
 import { session, local, load, KEYS } from './storage.js';
+import { play, soundOn, setSound, unlockAudio } from './sound.js';
 
 const $ = (s) => document.querySelector(s);
 const NO_LIBRARY = 'The connection library didn’t load. Check your internet connection and reload.';
 
 net.init({
   onUpdate(patch) {
+    const before = state.view;
     Object.assign(state, patch);
+    if ('view' in patch) {
+      const v = patch.view;
+      // Each device counts down on its own clock from "ms left" in the view.
+      state.deadlineAt = v && v.deadlineIn != null ? Date.now() + v.deadlineIn : null;
+      soundsFor(before, v);
+    }
     render();
   },
   onError: toast,
@@ -19,12 +28,74 @@ net.init({
   onLeft() {
     state.view = null;
     state.status = '';
+    state.deadlineAt = null;
     for (const key in state.local) delete state.local[key];
     setHash('');
     render();
     showRejoin();
   },
 });
+
+// ---------------------------------------------------------------- sound cues
+
+const lastMessageTs = (list) => (list.length ? list[list.length - 1] : null);
+
+/** Plays a cue for whatever changed between two views. */
+function soundsFor(before, after) {
+  if (!before || !after || before.room !== after.room) return;
+  const k = after.myTeam;
+  if (before.phase !== after.phase || before.round !== after.round) {
+    if (after.phase === 'clue' && k && after.teams[k].enc === after.me) play('turn');
+    else if (after.phase === 'guess') play('clues');
+    else if (after.phase === 'reveal') {
+      const mine = k && after.result[k];
+      play(!mine || (mine.decOk && !mine.icpOk) ? 'good' : 'bad');
+    } else if (after.phase === 'over') play(after.winner && k && after.winner !== k ? 'lose' : 'win');
+    return;
+  }
+  const channels = (v) => [v.chat, k ? v.teams[k].chat : []];
+  const fresh = channels(after).some((list, i) => {
+    const m = lastMessageTs(list);
+    const old = lastMessageTs(channels(before)[i]);
+    return m && m.from !== after.me && (!old || m.ts > old.ts);
+  });
+  if (fresh) play('chat');
+  else if (after.phase === 'lobby' && Object.keys(after.players).length > Object.keys(before.players).length) play('join');
+}
+
+// Browsers only start audio after a click or key press.
+document.addEventListener('pointerdown', unlockAudio, { capture: true });
+document.addEventListener('keydown', unlockAudio, { capture: true });
+
+// ---------------------------------------------------------------- round timer
+
+let lastSecond = null;
+
+setInterval(() => {
+  const V = state.view;
+  if (!V || state.deadlineAt == null) return;
+  const left = Math.max(0, state.deadlineAt - Date.now());
+  const secs = Math.ceil(left / 1000);
+  for (const el of document.querySelectorAll('[data-countdown]')) {
+    el.querySelector('b').textContent = clockText(secs);
+    el.classList.toggle('urgent', secs <= 10);
+  }
+  if (secs !== lastSecond) {
+    lastSecond = secs;
+    if (secs > 0 && secs <= 5) play('tick');
+  }
+  if (left === 0) sendTypedCluesIfOutOfTime(V);
+}, 250);
+
+/** When the clock runs out on an encryptor, send whatever they've typed (blanks become dashes). */
+function sendTypedCluesIfOutOfTime(V) {
+  const k = V.myTeam;
+  if (V.phase !== 'clue' || !k || V.teams[k].enc !== V.me || V.teams[k].sent) return;
+  if (state.local.autoSent === V.round) return;
+  state.local.autoSent = V.round;
+  const clues = [0, 1, 2].map((i) => clean(state.local['clue' + i], 40) || TIMEOUT_CLUE);
+  net.send({ type: 'clues', clues });
+}
 
 // ---------------------------------------------------------------- landing
 
@@ -98,7 +169,7 @@ function askToLeave() {
 // ---------------------------------------------------------------- events
 
 // Buttons that send an action with no extra data.
-const SIMPLE_ACTIONS = ['start', 'shuffle', 'pass', 'takeover', 'lock', 'unlock', 'next', 'reset'];
+const SIMPLE_ACTIONS = ['start', 'shuffle', 'pass', 'takeover', 'lock', 'unlock', 'next', 'reset', 'clearStats'];
 
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-act],[data-pick]');
@@ -112,10 +183,14 @@ document.addEventListener('click', (e) => {
   else if (a === 'create') createRoom();
   else if (a === 'rejoin') rejoin();
   else if (a === 'team') net.send({ type: 'team', team: b.dataset.team });
+  else if (a === 'watch') net.send({ type: 'team', team: null });
   else if (a === 'kick') net.send({ type: 'kick', id: b.dataset.id });
   else if (a === 'copy') copyInvite();
   else if (a === 'leave') askToLeave();
-  else if (a === 'tab') {
+  else if (a === 'sound') {
+    setSound(!soundOn());
+    render();
+  } else if (a === 'tab') {
     state.local.tab = b.dataset.tab;
     render();
     $('#chatin')?.focus();
@@ -158,7 +233,14 @@ document.addEventListener('input', (e) => {
 });
 
 document.addEventListener('change', (e) => {
-  if (e.target.id === 'rounds') net.send({ type: 'rounds', n: +e.target.value });
+  const el = e.target;
+  if (el.id === 'rounds') net.send({ type: 'rounds', n: +el.value });
+  else if (el.id === 'timer') net.send({ type: 'settings', timer: +el.value });
+  else if (el.id === 'customWords') net.send({ type: 'settings', custom: el.value });
+  else if (el.dataset.pack) {
+    const packs = [...document.querySelectorAll('[data-pack]')].filter((x) => x.checked).map((x) => x.dataset.pack);
+    net.send({ type: 'settings', packs });
+  }
 });
 
 // ---------------------------------------------------------------- start up

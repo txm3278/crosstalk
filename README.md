@@ -14,6 +14,21 @@ A team word game for 4 to 16 players, each on their own screen.
 
 Players connect directly to each other in the browser (via PeerJS). Nothing is stored on a server.
 
+## Game settings
+
+The host sets these in the waiting room before starting:
+
+- **Word packs:** Classic, Food & drink, Animals & nature, Places, Science & space, Myths & monsters. Mix any of them.
+- **Your own words:** inside jokes, names, places. Other players only see how many you added.
+- **Rounds:** 6, 8 or 10.
+- **Timer:** off, 30, 60 or 90 seconds. Once one team finishes a step, the other team has that long. Unsent clues are sent as typed, and unfinished guesses are locked in as they are.
+
+Also in the room:
+
+- **Watching:** anyone can watch instead of playing, and people who arrive mid-game start out watching. Watchers never see secret words or team chat, and can join a team at any time.
+- **Tonight's scoreboard:** wins for each team and each player's record, kept across games in the same room until the host clears it.
+- **Sounds:** short cues for your turn, results and chat. Each player can turn them off.
+
 ## How it's built
 
 Plain HTML, CSS and JavaScript modules. There is no build step: GitHub Pages serves the files as they are.
@@ -23,9 +38,10 @@ Plain HTML, CSS and JavaScript modules. There is no build step: GitHub Pages ser
 | `index.html` | The page and the landing screen |
 | `styles.css` | All styling |
 | `js/rules.js` | The game rules, as pure functions: `act()` applies a player's action, `viewFor()` builds what one player may see |
-| `js/words.js` | The secret-word list |
+| `js/words.js` | The word packs |
 | `js/net.js` | Connections: the host's browser runs the game and sends each player their own view |
 | `js/ui.js` | Draws the game screen from a view |
+| `js/sound.js` | Sound effects, made with Web Audio (no audio files) |
 | `js/main.js` | Starts everything and handles clicks and forms |
 | `test/rules.test.js` | Tests for the rules |
 

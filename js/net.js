@@ -14,7 +14,7 @@
 //   onRoom(code)                  the room code to show in the address bar
 //   onLeft()                      left the room (or was removed)
 /* global Peer */
-import { act, viewFor, newGame, addPlayer, clean, rnd, MAX_PLAYERS, STATE_VERSION } from './rules.js';
+import { act, viewFor, expire, newGame, normalizeState, addPlayer, clean, rnd, MAX_PLAYERS, STATE_VERSION } from './rules.js';
 import { session, local, load, save, remove, removeAllStartingWith, KEYS } from './storage.js';
 
 const PREFIX = 'crosstalk-v1-'; // PeerJS ids are global, so namespace ours
@@ -24,6 +24,7 @@ const HEARTBEAT_EVERY = 5000;
 const HOST_DROP_AFTER = 150000; // host marks a silent player offline after this long
 const PING_TIMEOUT = 20000; // a player gives up on an unanswered ping after this long
 const JOIN_TIMEOUT = 15000; // how long one attempt to reach the host may take
+const TIMER_GRACE = 1500; // lets an encryptor's own auto-send arrive before the host fills in blanks
 
 const ui = { onUpdate() {}, onError() {}, onFail() {}, onRoom() {}, onLeft() {} };
 
@@ -37,6 +38,7 @@ let lastHeard = 0;
 let pingAt = 0;
 let retryTimer = null;
 let joinTries = 0;
+let expiryTimer = null;
 
 export function init(handlers) {
   Object.assign(ui, handlers);
@@ -75,7 +77,7 @@ export function host(player, room, resume) {
   S = null;
   if (resume) {
     const saved = load(local, KEYS.host(room));
-    if (saved && saved.v === STATE_VERSION && saved.room === room) S = saved;
+    if (saved && saved.v === STATE_VERSION && saved.room === room) S = normalizeState(saved);
   }
   if (!S) {
     removeAllStartingWith(local, KEYS.hostPrefix); // drop older saved games
@@ -144,6 +146,17 @@ function commit() {
     }
   }
   ui.onUpdate({ view: viewFor(S, me.cid) });
+  scheduleExpiry();
+}
+
+/** When the round timer is running, enforce it when it runs out. */
+function scheduleExpiry() {
+  clearTimeout(expiryTimer);
+  if (!S || !S.deadline) return;
+  expiryTimer = setTimeout(() => {
+    if (S && expire(S, Date.now())) commit();
+    else scheduleExpiry();
+  }, Math.max(0, S.deadline - Date.now()) + TIMER_GRACE);
 }
 
 function onHostMessage(c, m) {
@@ -339,6 +352,7 @@ export function send(a) {
 
 export function leave() {
   clearTimeout(retryTimer);
+  clearTimeout(expiryTimer);
   try {
     if (peer) peer.destroy();
   } catch {

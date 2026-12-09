@@ -1,8 +1,8 @@
 // Tests for the game rules. Run with: node --test
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { act, viewFor, newGame, addPlayer, members, wordsMatch, CODES, OPP } from '../js/rules.js';
-import { WORDS } from '../js/words.js';
+import { act, viewFor, newGame, addPlayer, members, wordsMatch, expire, normalizeState, parseCustomWords, wordPool, CODES, OPP, TIMEOUT_CLUE } from '../js/rules.js';
+import { WORDS, PACKS } from '../js/words.js';
 
 /** A lobby with a host (h) and three friends: h and p3 on Coral (A), p2 and p4 on Cobalt (B). */
 function lobby() {
@@ -39,9 +39,12 @@ function playRound(S, { decode = { A: true, B: true }, intercept = { A: false, B
 }
 
 describe('setup', () => {
-  test('word list has no duplicates and there are 24 codes', () => {
-    assert.equal(new Set(WORDS).size, WORDS.length);
-    assert.ok(WORDS.length >= 8);
+  test('every pack has enough words and no duplicates, and there are 24 codes', () => {
+    for (const [id, pack] of Object.entries(PACKS)) {
+      assert.equal(new Set(pack.words).size, pack.words.length, `${id} has duplicates`);
+      assert.ok(pack.words.length >= 8, `${id} is too small`);
+    }
+    assert.equal(WORDS, PACKS.classic.words);
     assert.equal(CODES.length, 24);
   });
 
@@ -256,5 +259,223 @@ describe('players coming and going', () => {
     refused(S, 'stranger', { type: 'chat', text: 'hi' });
     refused(S, 'h', { type: 'explode' });
     refused(S, 'h', { type: 'toString' });
+  });
+});
+
+describe('word packs and custom words', () => {
+  test('only the host changes settings, and only in the lobby', () => {
+    const S = lobby();
+    refused(S, 'p2', { type: 'settings', packs: ['food'] });
+    ok(S, 'h', { type: 'settings', packs: ['food', 'myth'] });
+    assert.deepEqual(S.settings.packs, ['food', 'myth']);
+    refused(S, 'h', { type: 'settings', packs: ['nope'] });
+    ok(S, 'h', { type: 'start' });
+    refused(S, 'h', { type: 'settings', packs: ['classic'] });
+  });
+
+  test('custom words are cleaned, de-duplicated and capped', () => {
+    assert.deepEqual(parseCustomWords('  Grandma ,grandma\nthe  office;; pizza night '), ['Grandma', 'the office', 'pizza night']);
+    assert.equal(parseCustomWords(Array.from({ length: 150 }, (_, i) => 'w' + i)).length, 100);
+  });
+
+  test('a game needs at least 8 words to deal', () => {
+    const S = lobby();
+    refused(S, 'h', { type: 'settings', packs: [], custom: 'one, two, three' });
+    ok(S, 'h', { type: 'settings', packs: [], custom: 'a1, a2, a3, a4, a5, a6, a7, a8' });
+    ok(S, 'h', { type: 'start' });
+    const dealt = [...S.teams.A.words, ...S.teams.B.words].sort();
+    assert.deepEqual(dealt, ['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7', 'a8']);
+  });
+
+  test('the pool combines packs and custom words without repeats', () => {
+    const pool = wordPool({ packs: ['classic', 'food'], custom: ['Pizza', 'Grandma'] });
+    const lower = pool.map((w) => w.toLowerCase());
+    assert.equal(new Set(lower).size, lower.length);
+    assert.ok(lower.includes('grandma'));
+  });
+
+  test('only the host sees the custom list; everyone sees how many', () => {
+    const S = lobby();
+    ok(S, 'h', { type: 'settings', custom: 'inside joke, the lake house' });
+    assert.deepEqual(viewFor(S, 'h').settings.custom, ['inside joke', 'the lake house']);
+    assert.equal(viewFor(S, 'p2').settings.custom, null);
+    assert.equal(viewFor(S, 'p2').settings.customCount, 2);
+  });
+});
+
+describe('round timer', () => {
+  const T0 = 1_000_000;
+  const at = (S, id, a, now) => assert.equal(act(S, id, a, { now }), null);
+
+  function timed(seconds = 30) {
+    const S = lobby();
+    ok(S, 'h', { type: 'settings', timer: seconds });
+    ok(S, 'h', { type: 'start' });
+    return S;
+  }
+
+  test('no timer means no clock', () => {
+    const S = started();
+    ok(S, S.teams.A.enc, { type: 'clues', clues: ['a', 'b', 'c'] });
+    assert.equal(S.deadline, null);
+  });
+
+  test('the clock starts when one encryptor finishes, and blanks fill in when it runs out', () => {
+    const S = timed(30);
+    at(S, S.teams.A.enc, { type: 'clues', clues: ['a', 'b', 'c'] }, T0);
+    assert.equal(S.deadline, T0 + 30000);
+    assert.equal(viewFor(S, 'p2', T0 + 10000).deadlineIn, 20000);
+    assert.equal(expire(S, T0 + 29999), false);
+    assert.equal(expire(S, T0 + 30000), true);
+    assert.equal(S.phase, 'guess');
+    assert.deepEqual(S.teams.B.clues, [TIMEOUT_CLUE, TIMEOUT_CLUE, TIMEOUT_CLUE]);
+    assert.equal(S.deadline, null);
+  });
+
+  test('when guessing, the clock locks in the slower team’s current picks', () => {
+    const S = timed(60);
+    for (const k of ['A', 'B']) at(S, S.teams[k].enc, { type: 'clues', clues: ['a', 'b', 'c'] }, T0);
+    assert.equal(S.deadline, null, 'both sent: no clock until someone locks in');
+    const gA = guesser(S, 'A'), gB = guesser(S, 'B');
+    S.teams.A.code.forEach((v, i) => at(S, gA, { type: 'pick', k: 'decode', i, v }, T0));
+    at(S, gA, { type: 'lock' }, T0 + 1000);
+    assert.equal(S.deadline, T0 + 61000);
+    at(S, gB, { type: 'pick', k: 'decode', i: 0, v: S.teams.B.code[0] }, T0 + 2000);
+    assert.equal(expire(S, T0 + 61000), true);
+    assert.equal(S.phase, 'reveal');
+    assert.equal(S.result.B.late, true);
+    assert.equal(S.result.B.decOk, false);
+    assert.equal(S.teams.B.fumbles, 1);
+    assert.equal(S.result.A.late, false);
+  });
+
+  test('unlocking stops the clock when nobody is locked in', () => {
+    const S = timed(30);
+    for (const k of ['A', 'B']) at(S, S.teams[k].enc, { type: 'clues', clues: ['a', 'b', 'c'] }, T0);
+    const g = guesser(S, 'A');
+    [1, 2, 3].forEach((v, i) => at(S, g, { type: 'pick', k: 'decode', i, v }, T0));
+    at(S, g, { type: 'lock' }, T0);
+    assert.ok(S.deadline);
+    at(S, g, { type: 'unlock' }, T0);
+    assert.equal(S.deadline, null);
+  });
+
+  test('only offers off, 30, 60 or 90 seconds', () => {
+    refused(lobby(), 'h', { type: 'settings', timer: 45 });
+  });
+});
+
+describe('spectators', () => {
+  test('someone arriving mid-game watches, and sees no secrets', () => {
+    const S = started();
+    ok(S, 'h', { type: 'chat', ch: 'team', text: 'coral secret' });
+    addPlayer(S, 'late', 'Jo');
+    assert.equal(S.players.late.team, null);
+    const v = viewFor(S, 'late');
+    assert.deepEqual(v.spectators, ['late']);
+    assert.equal(v.teams.A.words, null);
+    assert.equal(v.teams.B.words, null);
+    assert.equal(v.teams.A.draft, null);
+    assert.ok(!JSON.stringify(v).includes('coral secret'));
+  });
+
+  test('a spectator can join a team mid-game, but players can’t leave theirs', () => {
+    const S = started();
+    addPlayer(S, 'late', 'Jo');
+    ok(S, 'late', { type: 'team', team: 'B' });
+    assert.ok(viewFor(S, 'late').teams.B.words);
+    refused(S, 'late', { type: 'team', team: null });
+    refused(S, 'p2', { type: 'team', team: null });
+  });
+
+  test('in the lobby anyone can watch, and watchers aren’t shuffled or counted', () => {
+    const S = lobby();
+    addPlayer(S, 'p5', 'Jo');
+    addPlayer(S, 'p6', 'Max');
+    ok(S, 'p5', { type: 'team', team: null });
+    ok(S, 'p6', { type: 'team', team: null });
+    ok(S, 'h', { type: 'shuffle' });
+    assert.equal(S.players.p5.team, null);
+    assert.equal(S.players.p6.team, null);
+    ok(S, 'p2', { type: 'team', team: null });
+    refused(S, 'h', { type: 'start' }); // Cobalt is down to one player
+  });
+
+  test('a spectator’s chat goes to everyone', () => {
+    const S = started();
+    addPlayer(S, 'late', 'Jo');
+    ok(S, 'late', { type: 'chat', ch: 'team', text: 'hi all' });
+    assert.equal(S.chat.at(-1).text, 'hi all');
+  });
+});
+
+describe('game night scoreboard', () => {
+  function winForA(S) {
+    playRound(S);
+    ok(S, 'h', { type: 'next' });
+    playRound(S, { intercept: { A: true, B: false } });
+    ok(S, 'h', { type: 'next' });
+    playRound(S, { intercept: { A: true, B: false } });
+  }
+
+  test('records each encryptor’s rounds', () => {
+    const S = started();
+    const encA = S.teams.A.enc, encB = S.teams.B.enc;
+    playRound(S, { decode: { A: true, B: false } });
+    assert.deepEqual(
+      [S.stats.players[encA].clued, S.stats.players[encA].decoded, S.stats.players[encB].decoded],
+      [1, 1, 0],
+    );
+  });
+
+  test('records a win once per game and survives a new game', () => {
+    const S = started();
+    winForA(S);
+    assert.equal(S.stats.games, 1);
+    assert.equal(S.stats.wins.A, 1);
+    ok(S, 'p2', { type: 'next' }); // to the game-over screen
+    assert.equal(S.stats.games, 1, 'moving on does not count it twice');
+    assert.equal(S.stats.players.h.won, 1);
+    assert.equal(S.stats.players.p2.played, 1);
+    assert.equal(S.stats.players.p2.won, 0);
+    ok(S, 'h', { type: 'reset' });
+    ok(S, 'h', { type: 'start' });
+    winForA(S);
+    assert.equal(S.stats.games, 2);
+    assert.equal(S.stats.players.h.played, 2);
+  });
+
+  test('a drawn tiebreak counts as a draw', () => {
+    const S = started();
+    for (let r = 1; r <= 8; r++) {
+      playRound(S);
+      if (r < 8) ok(S, 'h', { type: 'next' });
+    }
+    ok(S, 'h', { type: 'next' });
+    ok(S, 'h', { type: 'tb', words: ['x', '', '', ''] });
+    ok(S, 'p2', { type: 'tb', words: ['y', '', '', ''] });
+    assert.equal(S.winner, null);
+    assert.equal(S.stats.draws, 1);
+  });
+
+  test('only the host clears it, between games', () => {
+    const S = started();
+    winForA(S);
+    ok(S, 'h', { type: 'next' });
+    refused(S, 'p2', { type: 'clearStats' });
+    ok(S, 'h', { type: 'clearStats' });
+    assert.equal(S.stats.games, 0);
+  });
+
+  test('older saved games load with the new fields filled in', () => {
+    const old = lobby();
+    delete old.settings;
+    delete old.stats;
+    delete old.deadline;
+    delete old.recorded;
+    normalizeState(old);
+    assert.deepEqual(old.settings.packs, ['classic']);
+    assert.equal(old.stats.games, 0);
+    ok(old, 'h', { type: 'start' });
   });
 });
