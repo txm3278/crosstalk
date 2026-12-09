@@ -21,11 +21,24 @@
 // connect as them. The host keeps the token → id map in S.secrets.
 //
 // Messages
-//   player → host:  { t: 'hello', cid, name, b } | { t: 'act', a } | { t: 'ping' } | { t: 'bye' }
+//   player → host:  { t: 'hello', cid, name, mark, b } | { t: 'act', a } | { t: 'ping' } | { t: 'bye' }
 //                   | { t: 'handoff-ok', n }
 //   host → player:  { t: 'state', v, b } | { t: 'err', msg } | { t: 'pong' } | { t: 'kicked' } | { t: 'full' }
 //                   | { t: 'replaced' } | { t: 'outdated', who } | { t: 'handoff', s, n, at, b }
 //                   | { t: 'handoff-go', n } | { t: 'handoff-cancel', n } | { t: 'moving', name }
+//                   | { t: 'go', game, room, name }
+//
+// A hello's mark is the symbol the player picked (profile.js). The host keeps
+// it on their player record only if it's one the site offers, so a game can
+// put it on the page as it is.
+//
+// Moving on: between games, the host can take everyone to a new room in
+// another game (moveRoom). Each player is told 'go', with the other game's
+// folder, the new room's code and the host's name; the page (setup.js) then
+// opens that game, where the host creates the room under that code and
+// everyone else joins it, waiting for the host as they would after a hand-off.
+// A tab that misses the message (one reloading just then) stays behind, and
+// can join with the code from someone else's screen.
 //
 // Versions: b is the site's build number (version.js). The host only lets in
 // players on its own build. A player on an older page is told 'outdated' with
@@ -53,10 +66,12 @@
 //   onFail(msg)                   couldn't join at all; back on the landing page
 //   onRoom(code)                  the room code to show in the address bar
 //   onLeft()                      left the room (or was removed)
+//   onGo({ game, room, host, name, mark })  the host is taking everyone to another game (see Moving on)
 /* global Peer */
 /** @import { GameModule, Keys, Me, Handlers, PlayerMsg, HostMsg } from './types.d.ts' */
 import { session, local, load, save, remove, removeAllStartingWith } from './storage.js';
 import { BUILD } from './version.js';
+import { cleanMark } from './profile.js';
 
 let PREFIX = ''; // PeerJS ids are global, so each game namespaces its own, e.g. 'crosstalk-v1-'
 /** @type {GameModule} */
@@ -69,7 +84,7 @@ let KEYS = null; // the game's storage keys, from keysFor()
 // so this list replaces it. A relay server would go here too.
 const ICE_SERVERS = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun.cloudflare.com:3478' }];
 /** @type {PeerOptions} */
-const PEER_OPTIONS = { debug: 0, config: { iceServers: ICE_SERVERS } };
+export const PEER_OPTIONS = { debug: 0, config: { iceServers: ICE_SERVERS } };
 const SIGNAL_ERRORS = ['network', 'server-error', 'socket-error', 'socket-closed'];
 const HEARTBEAT_EVERY = 5000;
 // The host marks a silent player offline after this long. Background tabs may ping only once a minute,
@@ -85,6 +100,11 @@ const RECLAIM_SLOW = 3000;
 const RECLAIM_TRIES = 45; // about a minute and a half in all; then another tab must hold the code
 const RETRY_FAST = 600; // ms between a player's tries to reach a host that's moving
 const MOVE_WINDOW = 20000; // how long after hearing the host is moving a player keeps trying that fast
+// One try while the host is just opening the room (after a hand-off, or when the room moves to another
+// game). A try made before the room opened can be held by the connection service and then never open,
+// so it's given up on soon rather than after JOIN_TIMEOUT.
+const MOVING_TIMEOUT = 4000;
+const ARRIVE_HEAD_START = 1200; // ms a player arriving from a moved room waits, so the host's page can open it first
 const HOST_GONE_AFTER = 20000; // a host missing this long has probably closed their page
 const LEAVE_WAIT = 15000; // a host leaving with nobody connected waits this long for someone to hand the game to
 const BACK_SOON = 60000; // a player who dropped this recently is likely to reconnect
@@ -97,10 +117,10 @@ const BLOCKED_HINT = 'Some office and school networks block direct connections; 
 const HOST_TIP = 'You’re hosting: this tab runs the game, so keep it open. To go, use Leave and the game moves to another player.';
 
 /** @type {Handlers} */
-const ui = { onUpdate() {}, onError() {}, onFail() {}, onRoom() {}, onLeft() {} };
+const ui = { onUpdate() {}, onError() {}, onFail() {}, onRoom() {}, onLeft() {}, onGo() {} };
 
 /** @type {Me | null} */
-let me = null; // { cid (secret token), name, room, host }
+let me = null; // { cid (secret token), name, mark, room, host }
 let S = null; // the full game state, on the host only
 let claimed = false; // host: this browser holds the room code, so its copy of the game is the real one
 let joined = false; // a player has received at least one view
@@ -135,6 +155,12 @@ let attempt = 0; // player: counts tries to reach the host, so an older try's ti
 const rnd = (n) => Math.floor(Math.random() * n);
 const clean = (s, max) => (typeof s === 'string' ? s : '').replace(/\s+/g, ' ').trim().slice(0, max);
 const has = (o, k) => !!o && Object.hasOwn(o, k);
+/** Puts a player's symbol on their record, or takes it off: only one the site offers is kept (profile.js). */
+const setMark = (p, mark) => {
+  const m = cleanMark(mark);
+  if (m) p.mark = m;
+  else delete p.mark;
+};
 /** @type {(c: PeerDataConnection, m: PlayerMsg | HostMsg) => void} */
 const tell = (c, m) => {
   try {
@@ -255,6 +281,7 @@ export function host(player, room, resume, given = null) {
   const id = myId();
   S.host = id;
   if (!has(S.players, id)) G.addPlayer(S, id, me.name);
+  setMark(S.players[id], me.mark);
   const now = Date.now();
   for (const pid of Object.keys(S.players)) {
     // everyone else reconnects on their own
@@ -433,6 +460,7 @@ function hello(c, m) {
     const name = clean(m.name, 20);
     if (name) S.players[id].name = name;
   }
+  setMark(S.players[id], m.mark); // a player coming back may have picked another symbol, or none
   const old = conns.get(id);
   if (old && old !== c) {
     // the same player connected again (a reload, or the same room in another tab): keep the newest
@@ -548,7 +576,7 @@ function abortHandoff() {
 function finishHandoff() {
   if (!handoff || !S) return;
   const { name, leaving } = handoff;
-  const player = { cid: me.cid, name: me.name, room: null, host: false };
+  const player = { cid: me.cid, name: me.name, mark: me.mark, room: null, host: false };
   const room = S.room;
   for (const c of conns.values()) shut(c);
   teardown();
@@ -604,21 +632,45 @@ export function leaveRoom() {
 export const hostingForOthers = () =>
   !!(me && me.host && S && (backSoon().length || Object.keys(S.players).some((id) => id !== myId() && S.players[id].online && !S.players[id].bot)));
 
+/**
+ * Host: tells everyone connected that the room is moving to `room` in another game (`game` is its
+ * folder, e.g. 'outrank/'; setup.js picks both and opens the page). Returns the host's own name and
+ * symbol, to arrive with, or null if this tab isn't hosting just now.
+ */
+export function moveRoom(game, room) {
+  if (!me || !me.host || !S || handoff) return null;
+  const name = S.players[myId()]?.name || me.name;
+  for (const c of conns.values()) if (c.open) tell(c, { t: 'go', game, room, name });
+  return { name, mark: cleanMark(me.mark) };
+}
+
 // ---------------------------------------------------------------- player
 
-/** Joins someone else's room. `waitForHost`: keep trying while a new host takes over. */
-export function join(player, room, waitForHost = false) {
+/**
+ * Joins someone else's room. `waitForHost`: keep trying while a new host takes over, or (given
+ * `hostName`) while that host opens the room, as when the room moves to another game.
+ */
+export function join(player, room, waitForHost = false, hostName = '') {
   teardown();
   const g = gen;
   me = player;
   joined = waitForHost; // a missing host is then a reason to retry, not to give up
   joinTries = 0;
-  if (!waitForHost) hostMissing = 0;
+  if (!waitForHost) {
+    // an ordinary join: nothing left over from a room this tab was waiting in before
+    hostMissing = 0;
+    movingAt = 0;
+  }
+  if (hostName) {
+    // like a hand-off: look for the host often for a while, since they're opening the room right now
+    movingAt = Date.now();
+    movingTo = hostName;
+  }
   me.room = room;
   me.host = false;
   rememberMe();
   ui.onRoom(room);
-  status(waitForHost ? 'Waiting for the new host…' : 'Connecting to the room…');
+  status(hostName ? `Waiting for ${hostName} to open the room…` : waitForHost ? 'Waiting for the new host…' : 'Connecting to the room…');
   const open = () => {
     if (g !== gen) return;
     const p = (peer = new Peer(PEER_OPTIONS));
@@ -642,7 +694,8 @@ export function join(player, room, waitForHost = false) {
     });
   };
   newPeer = open;
-  open();
+  if (hostName) setTimeout(open, ARRIVE_HEAD_START);
+  else open();
 }
 
 function connectToHost() {
@@ -659,6 +712,7 @@ function connectToHost() {
   }
   const g = gen;
   const mine = ++attempt;
+  const quick = Date.now() - movingAt < MOVE_WINDOW; // the host is just opening the room: see MOVING_TIMEOUT
   const c = peer.connect(PREFIX + me.room.toLowerCase(), { reliable: true, serialization: 'json' });
   const timeout = setTimeout(() => {
     if (g !== gen || c.open) return;
@@ -669,10 +723,11 @@ function connectToHost() {
       fail(`Couldn’t connect to the host. ${BLOCKED_HINT}`);
     } else {
       // a first try that timed out often means a network that blocks direct connections: say what helps, early
-      status(joined ? missingText('Still trying to reach the host…') : `Still trying to reach the host… ${BLOCKED_HINT}`);
-      retry(1000);
+      if (quick) status(`Waiting for ${movingTo || 'the new host'}…`);
+      else status(joined ? missingText('Still trying to reach the host…') : `Still trying to reach the host… ${BLOCKED_HINT}`);
+      retry(quick ? RETRY_FAST : 1000);
     }
-  }, JOIN_TIMEOUT);
+  }, quick ? MOVING_TIMEOUT : JOIN_TIMEOUT);
 
   c.on('open', () => {
     clearTimeout(timeout);
@@ -681,7 +736,7 @@ function connectToHost() {
     hostConn = c;
     lastHeard = Date.now();
     pingAt = 0;
-    tell(c, { t: 'hello', cid: me.cid, name: me.name, b: BUILD });
+    tell(c, { t: 'hello', cid: me.cid, name: me.name, mark: cleanMark(me.mark), b: BUILD });
   });
   c.on('data', (/** @type {HostMsg} */ m) => {
     if (g !== gen || c !== hostConn) return;
@@ -724,6 +779,11 @@ function connectToHost() {
       movingAt = Date.now();
       movingTo = clean(m.name, 20);
       status(`${movingTo || 'Someone else'} is taking over as host…`);
+    } else if (m.t === 'go') {
+      // the host is taking everyone to another game: the page decides whether to follow (a game it knows)
+      const game = typeof m.game === 'string' && /^[a-z]{1,30}\/$/.test(m.game) ? m.game : '';
+      const room = typeof m.room === 'string' && /^[A-Z]{5}$/.test(m.room) ? m.room : '';
+      if (game && room) ui.onGo({ game, room, host: clean(m.name, 20), name: me.name, mark: cleanMark(me.mark) });
     }
   });
   c.on('close', () => {
@@ -786,7 +846,7 @@ function offered(c, m) {
 function takeOver() {
   if (!incoming || !me) return;
   const { s, shift } = incoming;
-  const player = { cid: me.cid, name: me.name };
+  const player = { cid: me.cid, name: me.name, mark: me.mark, room: null, host: true };
   const room = s.room;
   if (shift) {
     for (const id of Object.keys(s.players)) if (s.players[id].offlineAt) s.players[id].offlineAt += shift;
@@ -868,6 +928,18 @@ export function cancel() {
   me = null;
   remove(session, KEYS.me);
   ui.onLeft();
+}
+
+/**
+ * Stops this tab's part in the room without a word, as the page moves on to another game: the
+ * others are going too. The room is still offered for Rejoin, but a reload of this page won't go
+ * back into it.
+ */
+export function stepOut() {
+  if (!me) return;
+  teardown();
+  me = null;
+  remove(session, KEYS.me);
 }
 
 /** Leaves the room and forgets it. */

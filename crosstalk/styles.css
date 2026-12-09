@@ -47,6 +47,8 @@
 .pips{display:inline-flex;gap:3px}.pips i{width:13px;height:13px;border-radius:50%;border:2px solid color-mix(in srgb,var(--ink) 35%,transparent)}
 .pips i.i{background:var(--sun);border-color:#b8870c}.pips i.f{background:var(--bad);border-color:var(--bad)}
 .round{font-weight:700;white-space:nowrap}.rm{display:none}
+/* on phones an icon and a count stand in for the pips (below) */
+.cnt{display:none;align-items:center;gap:2px;font-weight:700;font-size:14px;font-variant-numeric:tabular-nums}
 
 .board{background:var(--panel);border:1px solid var(--line);border-radius:20px}
 
@@ -112,8 +114,13 @@
   .keys{grid-template-columns:repeat(2,minmax(0,1fr))}
   .tcols,.results{grid-template-columns:minmax(0,1fr)}
   .encgrid{grid-template-columns:minmax(0,1fr)}
-  .bar{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 10px;padding:10px 14px}.brand{font-size:26px;grid-row:1}.meta{gap:8px;grid-row:1;grid-column:2}.meta .round{display:none}
-  .scores{grid-row:2;grid-column:1/-1;flex-direction:column;gap:6px}.score{padding:5px 10px}.rm{display:block;grid-row:3;grid-column:1/-1;font-size:14px;font-weight:700;color:var(--mute)}
+  /* a short header: the two scores side by side, intercepts and fumbles as icons with counts, and during
+     a game the round where the room code was (the code is back in the waiting room and after a game) */
+  .bar{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px 10px;padding:10px 14px}.brand{font-size:26px;grid-row:1;grid-column:1}.meta{gap:8px;grid-row:1;grid-column:3}.meta .round{display:none}
+  .scores{grid-row:2;grid-column:1/-1;flex-wrap:nowrap;gap:6px}.score{flex:1 1 0;min-width:0;gap:8px;padding:5px 9px}
+  .score b{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.score .you,.tok .pips,.tok small{display:none}.tok{flex:none}.tok .cnt{display:inline-flex}
+  .rm{display:block;grid-row:3;grid-column:1/-1;font-size:14px;font-weight:700;color:var(--mute)}
+  .bar.playing .chip{display:none}.bar.playing .rm{grid-row:1;grid-column:2;align-self:center;text-align:right;line-height:1.2}
   .dig{min-width:54px}.dig b{font-size:38px}
 
 }
@@ -161,8 +168,8 @@ textarea{display:block;font:inherit;font-size:16px;width:100%;min-height:76px;pa
   .panel.arrive .res>*{animation:rise .3s ease-out both;animation-delay:calc(var(--age,0s) + var(--rc,0s) + var(--rd,0s))}
   .panel.arrive .ticket{animation:drop .5s cubic-bezier(.2,1.4,.4,1) both;animation-delay:calc(var(--age,0s) + var(--rc,0s) + var(--rd,.1s))}
   .panel.arrive .results~.verdict{animation-delay:calc(var(--age,0s) + 1.4s)}
-  .pips i.new{animation:pop .6s cubic-bezier(.2,1.6,.4,1) both;animation-delay:var(--age,0s)}
-  .score.late .pips i.new{animation-delay:calc(var(--age,0s) + 1.3s)}
+  .pips i.new,.cnt.new{animation:pop .6s cubic-bezier(.2,1.6,.4,1) both;animation-delay:var(--age,0s)}
+  .score.late .pips i.new,.score.late .cnt.new{animation-delay:calc(var(--age,0s) + 1.3s)}
   .clock.urgent b{animation:blink 1s ease-in-out infinite}
 }
 /* when each line of a result card arrives (--rd), and the second card a beat after the first (--rc) */
@@ -230,3 +237,47 @@ textarea{display:block;font:inherit;font-size:16px;width:100%;min-height:76px;pa
   .wrap .board{order:3}
   .wrap .side>:not(.chat){order:4}
 }
+
+/* how hard a pack's words are to clue, beside its name */
+.pack .lvl{font-style:normal;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;padding:1px 7px;border-radius:99px;background:color-mix(in srgb,var(--ink) 8%,transparent);color:var(--mute)}
+.pack .lvl.easy{background:color-mix(in srgb,var(--ok) 20%,transparent);color:var(--ink)}
+.pack .lvl.hard{background:color-mix(in srgb,var(--bad) 20%,transparent);color:var(--ink)}
+
+/* the lock-in row; on phones it sticks to the bottom of the screen while guessing, with a way to team chat */
+.lockbar .prog{font-weight:700}
+.lockbar .tochat{display:none}
+.lockbar .tochat .badge{margin-left:4px}
+@media (max-width:600px){
+  .lockbar{position:fixed;left:0;right:0;bottom:0;z-index:6;margin:0;flex-wrap:nowrap;gap:8px;
+    padding:10px max(14px,env(safe-area-inset-right)) max(10px,env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left));
+    background:var(--panel);border-top:1px solid var(--line);box-shadow:0 -10px 24px -14px rgba(20,10,40,.5)}
+  .lockbar .prog{flex:1 1 auto;min-width:0;font-size:15px}
+  .lockbar .btn{flex:none}
+  .lockbar .tochat{display:inline-flex}
+  .lockbar .wide{display:none}
+  #game:has(.lockbar) .wrap{padding-bottom:84px}
+  /* typing (in the chat, or a note on their words): the bar goes back into the page, out of the keyboard's way */
+  #game:has(:is(input[type=text],input:not([type]),textarea):focus) .lockbar{position:static;padding:0;margin-top:18px;background:none;border:0;box-shadow:none}
+  #game:has(:is(input[type=text],input:not([type]),textarea):focus) .lockbar .tochat{display:none}
+}
+
+/* people watching: who guessed which code at a round's results */
+.preds{margin-top:14px;padding:12px 14px;border-radius:14px;border:1px dashed color-mix(in srgb,var(--ink) 30%,transparent)}
+.preds h3{margin:0 0 6px;font-size:17px}
+.preds ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}
+.preds li{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px}
+.preds li>span{font-weight:700}.preds small{color:var(--mute);font-size:13px}
+
+/* after a game: the awards and the best-clue vote */
+.awards{margin-top:16px;padding:14px 16px;border-radius:16px;border:1px solid var(--line);background:color-mix(in srgb,var(--sun) 14%,var(--panel))}
+.awards h3{margin:0 0 8px;font-size:19px}
+.awards ul{margin:0;padding-left:1.1em;display:flex;flex-direction:column;gap:6px;overflow-wrap:anywhere}
+.awards ul+h3{margin-top:16px}
+.awards .note{font-size:14px;color:var(--mute);margin:0 0 8px}
+.votes{display:flex;flex-direction:column;gap:8px}
+.vrow{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.vote{display:inline-flex;align-items:center;gap:6px;min-height:40px;max-width:100%;padding:6px 12px;border-radius:99px;border:2px solid color-mix(in srgb,var(--t) 55%,transparent);background:var(--tsoft);color:var(--ink);font:inherit;font-size:15px;font-weight:600;text-align:left;overflow-wrap:anywhere;cursor:pointer}
+.vote.on{background:var(--t);border-color:var(--t);color:var(--tink)}
+.vote small{min-width:20px;padding:0 6px;border-radius:99px;background:var(--sun);color:#1b1526;font-size:13px;font-weight:700;text-align:center}
+.vote:disabled{cursor:default;opacity:.55}
+.awards .lead{margin:10px 0 0;font-size:15px}

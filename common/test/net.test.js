@@ -20,7 +20,7 @@ let copies = 0;
 /** A browser tab running its own copy of net.js. */
 async function browser(keyPrefix = null) {
   const net = await import(`../net.js?copy=${++copies}`);
-  const b = { net, view: null, status: '', toasts: [], failed: null, left: 0 };
+  const b = { net, view: null, status: '', toasts: [], failed: null, left: 0, goes: [] };
   net.init({
     game: outrank,
     idPrefix: PREFIX,
@@ -38,6 +38,7 @@ async function browser(keyPrefix = null) {
       b.left++;
       b.view = null;
     },
+    onGo: (go) => b.goes.push(go),
   });
   return b;
 }
@@ -597,3 +598,134 @@ describe('a host that moves or goes', () => {
   });
 });
 
+
+/** The game as the host saved it (net.js saves every change once it holds the room code). */
+const saved = (keyPrefix, code = ROOM) => JSON.parse(window.localStorage.getItem(keysFor(keyPrefix).host(code)));
+
+describe('the symbol by each name', () => {
+  test('a player’s symbol reaches the host’s game, and the host’s own too, if the site offers it', async () => {
+    const H = await browser('host-');
+    H.net.host({ cid: token(1), name: 'Host', mark: '🦉', room: null, host: true }, ROOM, false);
+    tick(10);
+    const P = await browser();
+    P.net.join({ cid: token(2), name: 'Pat', mark: '🦊', room: null, host: false }, ROOM);
+    tick(20);
+    const raw = rawClient(roomPeer);
+    tick(5);
+    raw.conn.send({ t: 'hello', cid: token(3), name: 'Raw', mark: '<b>bold</b>', b: BUILD });
+    tick(10);
+    const S = saved('host-');
+    assert.equal(S.players[H.view.me].mark, '🦉');
+    assert.equal(S.players[P.view.me].mark, '🦊');
+    const rawId = Object.keys(S.players).find((id) => S.players[id].name === 'Raw');
+    assert.ok(rawId && !('mark' in S.players[rawId]), 'anything else is dropped');
+  });
+
+  test('someone coming back with another symbol, or none, has it changed', async () => {
+    const { P } = await room();
+    const id = P.view.me;
+    P.net.join({ cid: token(2), name: 'Pat', mark: '🐝', room: null, host: false }, ROOM);
+    tick(20);
+    assert.equal(saved('host-').players[id].mark, '🐝');
+    P.net.join({ cid: token(2), name: 'Pat', room: null, host: false }, ROOM);
+    tick(20);
+    assert.ok(!('mark' in saved('host-').players[id]));
+  });
+
+  test('a host who hands the game on keeps their symbol as a player, and the new host keeps theirs', async () => {
+    const H = await browser('host-');
+    H.net.host({ cid: token(1), name: 'Host', mark: '🦉', room: null, host: true }, ROOM, false);
+    tick(10);
+    const P = await browser('pat-');
+    P.net.join({ cid: token(2), name: 'Pat', mark: '🦊', room: null, host: false }, ROOM);
+    tick(20);
+    const [hostId, patId] = [H.view.me, P.view.me];
+    H.net.handOff(patId);
+    tick(3000);
+    const S = saved('pat-');
+    assert.equal(S.host, patId);
+    assert.equal(S.players[patId].mark, '🦊');
+    assert.equal(S.players[hostId].mark, '🦉');
+  });
+});
+
+describe('taking the room to another game', () => {
+  test('everyone connected, watchers too, is told where to go, as who they are', async () => {
+    const { H, P } = await room();
+    const W = await browser();
+    W.net.join({ cid: token(3), name: 'Wren', mark: '🌵', room: null, host: false }, ROOM);
+    tick(20);
+    assert.equal(P.net.moveRoom('crosstalk/', 'NEWRM'), null, 'only the host can');
+    const host = H.net.moveRoom('crosstalk/', 'NEWRM');
+    assert.deepEqual(host, { name: 'Host', mark: '' });
+    tick(10);
+    assert.deepEqual(P.goes, [{ game: 'crosstalk/', room: 'NEWRM', host: 'Host', name: 'Pat', mark: '' }]);
+    assert.deepEqual(W.goes, [{ game: 'crosstalk/', room: 'NEWRM', host: 'Host', name: 'Wren', mark: '🌵' }]);
+  });
+
+  test('a go that isn’t well formed is ignored', async () => {
+    fakeHost({ t: 'go', game: '../../evil', room: 'abc' });
+    const P = await browser();
+    P.net.join({ cid: token(2), name: 'Pat', room: null, host: false }, ROOM);
+    tick(20);
+    assert.deepEqual(P.goes, []);
+  });
+
+  test('stepping out leaves the room quietly: a reload won’t go back in, but Rejoin still offers it', async () => {
+    const H = await browser('host-');
+    H.net.host({ cid: token(1), name: 'Host', room: null, host: true }, ROOM, false);
+    tick(10);
+    const P = await browser('pat-');
+    P.net.join({ cid: token(2), name: 'Pat', room: null, host: false }, ROOM);
+    tick(20);
+    const keys = keysFor('pat-');
+    assert.ok(window.sessionStorage.getItem(keys.me));
+    P.net.stepOut();
+    assert.equal(window.sessionStorage.getItem(keys.me), null);
+    assert.ok(window.localStorage.getItem(keys.last));
+    assert.equal(P.left, 0, 'the page isn’t sent back to its landing form: it’s going elsewhere');
+  });
+
+  test('players who get there first wait for the host by name, and are in once the room opens', async () => {
+    const P = await browser();
+    P.net.join({ cid: token(2), name: 'Pat', room: null, host: false }, 'NEWRM', true, 'Ana');
+    tick(20);
+    assert.match(P.status, /Ana/);
+    tick(5000);
+    assert.equal(P.failed, null);
+    assert.equal(P.view, null);
+    const H = await browser('ana-');
+    H.net.host({ cid: token(1), name: 'Ana', room: null, host: true }, 'NEWRM', false);
+    tick(3000);
+    assert.ok(P.view, 'Pat is in');
+    assert.equal(Object.keys(H.view.players).length, 2);
+    assert.equal(P.status, '');
+  });
+
+  test('a room left while waiting for its host doesn’t hurry the next join, somewhere else', async () => {
+    const H = await browser('host-');
+    H.net.host({ cid: token(1), name: 'Host', room: null, host: true }, ROOM, false);
+    tick(10);
+    const P = await browser();
+    P.net.join({ cid: token(2), name: 'Pat', room: null, host: false }, 'NEWRM', true, 'Ana');
+    tick(2000);
+    P.net.leave();
+    P.net.join({ cid: token(2), name: 'Pat', room: null, host: false }, ROOM);
+    hangConnects(3); // a slow network: each try takes its full time
+    tick(13000);
+    assert.equal(P.failed, null, 'still trying, at the ordinary pace');
+    assert.doesNotMatch(P.status, /Ana/);
+  });
+
+  test('a first try that hangs while the host is opening the room is given up on in seconds, not fifteen', async () => {
+    const P = await browser();
+    P.net.join({ cid: token(2), name: 'Pat', room: null, host: false }, 'NEWRM', true, 'Ana');
+    hangConnects(1); // a try made before the room opened: the service holds it, and it never opens
+    tick(1500);
+    const H = await browser('ana-');
+    H.net.host({ cid: token(1), name: 'Ana', room: null, host: true }, 'NEWRM', false);
+    tick(6000);
+    assert.ok(P.view, 'Pat is in well before an ordinary try would have timed out');
+    assert.match(P.status, /^$/);
+  });
+});

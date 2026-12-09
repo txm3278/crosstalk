@@ -67,8 +67,6 @@ button.cell{cursor:pointer}
 /* hand */
 /* the hand sits right under the board: it used to float over the bottom of the screen, which hid your home row on phones */
 .handbar{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:center;gap:12px 16px;margin:10px 0 0;padding:12px 0 4px}
-/* messages show at the top here, clear of the hand */
-#toast{bottom:auto;top:max(16px,env(safe-area-inset-top))}
 .endgame{justify-content:flex-end}
 .hand{display:flex;gap:10px}
 .hcard{width:72px;height:96px;padding:0;border:0;background:none;cursor:pointer;border-radius:11px}
@@ -120,6 +118,9 @@ button.cell{cursor:pointer}
   .panel h2.yourturn{animation:yourturn .6s cubic-bezier(.2,1.6,.4,1) both;animation-delay:var(--age,0s)}
   /* a discard leaves nothing on the board, so its line in the move text flashes */
   .lastmove.flash{animation:flashline 1.3s ease-out both;animation-delay:var(--age,0s)}
+  /* a match: a new win's dot pops in, and so does the line saying who won it */
+  .pip.new{animation:pop .5s cubic-bezier(.2,1.6,.4,1) both;animation-delay:var(--age,0s)}
+  .matchover.new{animation:yourturn .6s cubic-bezier(.2,1.6,.4,1) both;animation-delay:calc(var(--age,0s) + .35s)}
 }
 /* less motion: the card just played gets a bolder outline instead of landing */
 @media (prefers-reduced-motion:reduce){.cell.last .pc{box-shadow:0 0 0 5px var(--sun),0 2px 0 rgba(0,0,0,.35)}}
@@ -139,20 +140,23 @@ button.cell{cursor:pointer}
 @media (max-width:600px){
   .seats{grid-template-columns:minmax(0,1fr)}
   .bar{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 10px;padding:10px 14px}
-  .meta{grid-row:1;grid-column:2;gap:8px}
-  .scores{grid-row:2;grid-column:1/-1}
+  .meta{grid-row:1;grid-column:2;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+  /* the two scores side by side in one row: the name on top, the count under it */
+  .scores{grid-row:2;grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+  .score{flex-wrap:wrap;gap:2px 8px;padding:6px 10px;min-width:0}
+  .score .sname{flex:1 1 calc(100% - 20px);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .score .wide{display:none}
+  .score small{font-size:12px}
+  /* beside the room code there's no room for the match's length: the dots and the line under the result say it */
+  .meta:has(.chip) .matchtag{display:none}
   .grid{gap:4px;padding:6px}
   .pc{font-size:20px;border-radius:7px}.pc i{font-size:14px}
   .hcard{width:64px;height:86px}
 }
 .seat em{font-style:normal;font-size:13px;padding:1px 7px;border-radius:99px;background:color-mix(in srgb,var(--ink) 10%,transparent)}
-/* the move log, reactions, the head-to-head line and the tiebreak setting */
+/* the move log, the head-to-head line and the tiebreak setting */
 .movelog ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:5px;font-size:14px}
 .movelog .mn{display:inline-block;min-width:2em;color:var(--mute);font-variant-numeric:tabular-nums}
-.reacts{display:flex;flex-wrap:wrap;gap:6px;padding:8px 10px 0;border-top:1px solid var(--line)}
-.reacts+.chatin{border-top:0}
-.react{min-width:44px;min-height:40px;border-radius:10px;border:1px solid var(--line);background:transparent;font-size:20px;line-height:1;cursor:pointer}
-.react:hover{background:color-mix(in srgb,var(--ink) 8%,transparent)}
 .h2h{margin:12px 0 0;font-weight:600}
 .h2h b{font:800 20px/1 var(--body);font-variant-numeric:tabular-nums;margin:0 2px}
 .setline{margin-top:14px}
@@ -167,3 +171,22 @@ button.cell{cursor:pointer}
 .setrows .setline{margin-top:0}
 .setrows .hint{flex-basis:100%;margin:0}
 .setline p{margin:4px 0}
+/* a match: its length in the header, each player's wins as dots, and the line under the result */
+.matchtag{font-size:13px;font-weight:700;padding:3px 9px;border-radius:99px;background:color-mix(in srgb,var(--sun) 35%,transparent);white-space:nowrap}
+.pips{display:inline-flex;align-items:center;gap:3px}
+.pip{width:10px;height:10px;border-radius:50%;border:2px solid var(--t);box-sizing:border-box}
+.pip.on{background:var(--t)}
+.matchline{margin:12px 0 0}
+.matchline b{font-variant-numeric:tabular-nums}
+.matchover{display:inline-flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;margin-top:10px;padding:6px 14px;border-radius:12px;background:var(--sun);color:#1b1526}
+.matchover b{font-size:19px}
+/* the replay after a game */
+.replay{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px}
+.replay .btn{min-width:44px}
+.replay [aria-disabled=true]{opacity:.45;cursor:default}
+.replaytext small{color:var(--mute);white-space:nowrap}
+/* a hint in a practice game: a star on the card and on its space */
+.hintline{margin:8px 0 0;font-weight:600}
+.hcard.hinted{position:relative}
+.cell.hinted::before,.hcard.hinted::after{content:"★";position:absolute;z-index:3;top:-6px;right:-4px;font-size:20px;line-height:1;color:var(--sun);text-shadow:0 1px 3px rgba(0,0,0,.6);pointer-events:none}
+.cell.hinted::before{top:1px;right:3px;font-size:17px}

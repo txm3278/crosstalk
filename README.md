@@ -19,14 +19,15 @@ Direct connections work on most home and phone networks. Some office and school 
 2. Everyone else opens the same page, enters their name and the 5-letter room code, and picks a team. Each team needs at least two players.
 3. Each team has four secret words, numbered 1 to 4. Every round, one player per team gets a three-digit code (like 3·1·4) and writes a clue for each of those words.
 4. Your team guesses your code. From round 2, you also try to guess the other team's.
-5. Guess theirs right: one intercept. Miss your own: one fumble. Two intercepts wins, two fumbles loses.
+5. Guess theirs right: one intercept. Miss your own: one fumble. Two intercepts wins, two fumbles loses (or three of each, if the host picks a longer game).
 6. If a round limit runs out, or both teams finish in the same round, the score is intercepts minus fumbles. Still tied? Each team names the other team's four words. Plurals count, and so does one letter missing or two swapped in a word of five letters or more. A team can unlock its guesses to change them until the other team is in.
 
 #### Settings
 
 The host sets these in the waiting room before starting. The host's browser remembers them, own words included, for the next room they create:
 
-- **Word packs:** Classic, Food & drink, Animals & nature, Places, Science & space, Myths & monsters. Mix any of them.
+- **Word packs:** Classic, Food & drink, Animals & nature, Places, Science & space, Myths & monsters. Mix any of them. Each pack is marked easy, medium or hard, by how hard its words are to clue without giving them away. A room doesn't deal a word again in later games until the packs run out, and the settings say how many words haven't been dealt yet tonight.
+- **Play to:** two intercepts or fumbles (the usual game) or three, for a longer one.
 - **Your own words:** inside jokes, names, places. Other players only see how many you added, unless you make one of them host. "Copy my list" copies them, to keep or to use on another device.
 - **Rounds:** no limit (the default: play until a team wins), or 6, 8 or 10.
 - **Timer:** off, 30, 60 or 90 seconds. Once one team finishes a step, the other team has that long; or both teams can be timed from the start of each step. Unsent clues are sent as typed, and unfinished guesses are locked in as they are. During a game the host can pause the clock and add 30 seconds.
@@ -39,15 +40,17 @@ The host sets these in the waiting room before starting. The host's browser reme
 - **Sounds:** short cues for your turn, results and chat. Each player can turn them off. When the clues are in, a player whose tab is in the background sees its title flash (and a phone buzzes), and the tab's title always says what's happening.
 - **Clue check:** an encryptor can't send one of their own words or another form of it, even as one word of a longer clue ("foggy" or "fog lamp" for fog, "b e e" for bee). The encryptor sees all four of their words while writing, with the one not in the code dimmed. A clue that contains a word or part of one ("beehive" for bee, "cycle" for bicycle, but also "train" for rain) gets a warning, and the encryptor decides. It works in any alphabet and ignores accents on Latin, Greek and Cyrillic letters.
 - **Dropped connections:** a teammate can take over writing the clues once the encryptor has been gone 20 seconds, and gets a fresh code and the full time. An encryptor whose teammates have all been gone 20 seconds decodes and locks in for the team.
-- **Guessing together:** your team's picks are shared live, and each picked number shows who set it. The Lock button says how many numbers are still to pick, and the team sees who locked in.
+- **Guessing together:** your team's picks are shared live, and each picked number shows who set it. Next to the **Lock in** button the team sees how many numbers are picked, and who locked in.
 - **Chat:** starts on Everyone in the waiting room and after a game, and on your team's chat during one.
 - **Game recap:** at the end, each team's words with every clue given for them, as text to copy into a group chat.
-- **Phones:** on a narrow screen, chat sits right under the game panel, above the boards.
+- **Phones:** on a narrow screen the header is shorter, chat sits right under the game panel, above the boards, and while guessing, **Lock in** and a chat button stay at the bottom of the screen.
 - **Team notes:** each team keeps shared notes on what the other team's words might be. They show beside the other team's past clues and on the intercept buttons.
 - **Hand off hosting:** the host can make another player the host, and leaving hands the game over automatically, so the game keeps going.
 - **Encryptors:** each round, whoever on the team has gone longest without being encryptor takes a turn, and the order carries on into the next game. The host can pick a team's encryptor before its clues are in (they get a fresh code).
 - **Nudges:** anyone waiting on an encryptor can nudge them, once every 20 seconds. The encryptor hears a sound and sees a message; if their tab is in the background, its title flashes.
 - **Between games:** the host can play again with the same teams or shuffled ones in one click, or go back to the waiting room. The host can also end a game part way through; it doesn't count on the scoreboard.
+- **Watchers' guesses:** people watching can guess both teams' codes each round, just for fun. Nobody sees their guesses until the round's results, which say who got them right, and the game's end gives each watcher's total.
+- **Awards:** at the end of a game, the trickiest clue (one its own team got and the other team put on the wrong number; if several did, the one whose word already had the most clues) and the most intercepted encryptor. Everyone can also vote for the best clue of the game, though not for one of their own; tap another to move your vote.
 
 ## Outrank
 
@@ -60,14 +63,27 @@ The host sets these in the waiting room before starting. The host's browser reme
 
 The first two people in the room play; anyone else watches, and can take over a seat if a player has been gone for 30 seconds (or left on purpose). Between games, anyone can sit in for a player who's offline. The host can end a game that can't go on, swap colors between games, and a scoreboard keeps track of the night. A list of the latest moves helps anyone watching or coming back catch up, and after a game either player can ask for a rematch: the next game starts once both have. Each player can turn on **Confirm moves**, so a card is only played on a second tap of the same space. Each space on the board is framed in the color of whoever holds it, and spaces cut off from home are hatched.
 
+After a game, anyone can step through it move by move, from the opening cards to the last discard (the arrow keys work too). The other player's discards stay face down. **On a keyboard,** 1, 2 and 3 pick a card, the arrow keys move between the spaces it can go on, Enter plays it, D discards it and Escape lets go.
+
 #### Options
 
 The host picks these in the waiting room, between games:
 
 - **Rules:** the standard game; "Cut-off spaces don't score", where at the end only spaces still linked to your home row count; or "A 2 beats an ace", where a 2 can be played on an ace (and an ace still beats a 2).
 - **A tie on spaces:** broken as above, or left as a draw.
+- **Match:** single games, best of 3 or best of 5. The first to win 2 (or 3) games takes the match, and the header shows each player's wins. Colors swap after every game, and a drawn game doesn't count, so the match goes on until someone has won enough. If someone new sits down, a new match starts.
 - **Turn timer:** off, 30, 60 or 90 seconds a turn, and the same to choose each opening card. A player who runs out of time discards their lowest card, and one who hasn't chosen an opening card has their middle card placed, so a stalled game keeps moving.
-- **Practice bot:** the host can put a bot in an empty seat, at Easy, Medium or Hard, to learn the game or play alone. It plays only from what its own seat can see, like a person: never your hand or the order of either deck. Hard counts the cards it has seen on the board and looks one move ahead. Games that start against it don't count on the scoreboard, even if someone takes its seat part way through; anyone can take its seat, even mid-game.
+- **Practice bot:** the host can put a bot in an empty seat, at Easy, Medium or Hard, to learn the game or play alone. It plays only from what its own seat can see, like a person: never your hand or the order of either deck. Hard counts the cards it has seen on the board and looks one move ahead. Games that start against it don't count on the scoreboard, even if someone takes its seat part way through; anyone can take its seat, even mid-game. Playing against it, **Hint** shows what the bot would do in your seat. The host can also put a bot in both seats, and everyone watches it play itself.
+
+## In both games
+
+- **Your symbol:** pick one of 16 symbols on a game's first page. It shows next to your name for everyone in the room, and your browser remembers it. Tap it again to go without one.
+- **Quick reactions:** a row of reactions under the chat (applause, wow, ha, on fire, yikes, nice one) sends one in a tap.
+- **Play something else together:** in the waiting room and after a game, the host can take the whole room to the other game. Everyone's tab opens it, the host's first, and the others join the new room under the same names, watchers too.
+- **Join with just a code:** the home page takes a room code on its own and finds which game it's in.
+- **Your games:** each game you finish is noted in your browser, and nowhere else. The home page shows how many you've played, won, lost and drawn of each game, and your latest games, and can export them all as a CSV file.
+- **Install it:** on a phone, add the site to your home screen and it opens like an app, full screen.
+- **The host's screen stays on** while others are playing, on browsers that allow it, since a phone that locks would stop the game for everyone.
 
 ## How it's built
 
@@ -75,19 +91,25 @@ Plain HTML, CSS and JavaScript modules. There is no build step: GitHub Pages ser
 
 | Path | What it does |
 | --- | --- |
-| `index.html` | The Game Night home page, listing the games, with a card to get back into a room this browser was in during the last 12 hours, or forget it (`common/home.js`) |
+| `index.html` | The Game Night home page, listing the games, with a card to get back into a room this browser was in during the last 12 hours, or forget it, a box to join with just a room code, and this browser's past games (`common/home.js`) |
+| `manifest.webmanifest`, `images/icon-*.png` | What a phone needs to add the site to its home screen and open it like an app |
 | `common/net.js` | Connections, shared by every game: the host's browser runs the game and sends each player their own view. Also hands the game to another player when the host leaves. Each tab has a secret token that only it and the host know; everyone else only ever sees a separate public id, so nobody can connect as someone else |
 | `common/version.js` | The site's build number. Every tab in a room must run the same code, so a page that's out of date reloads itself, or asks the host to reload. Bump it whenever `common/net.js`, `common/scoreboard.js` or a game's `js/rules.js` changes; the pull-request check insists |
 | `common/scoreboard.js` | Keeps one scoreboard row per person: someone who comes back as a new player takes over the row under their name |
-| `common/setup.js` | Starts a game's page and does what every game does the same way: the landing form, rejoining, the invite, leaving, handing the game over, removing a player, and the sound switch |
+| `common/setup.js` | Starts a game's page and does what every game does the same way: the landing form and symbol picker, rejoining, the invite, leaving, handing the game over, removing a player, taking the room to another game, and the sound switch |
+| `common/games.js` | The list of games, with each one's page, connection prefix and storage keys, and the waiting room's "Play something else" buttons |
+| `common/profile.js` | The symbols players can pick, and the one this browser remembers |
+| `common/records.js` | This browser's past games: noting each one once, the tallies on the home page, and the CSV export |
+| `common/probe.js` | Finds which game a room code belongs to, for the home page, by asking the connection service whether each game's room is open |
+| `common/awake.js` | Keeps the host's screen on while others are playing |
 | `common/page.js` | Screen pieces every game shares: toasts, the Rejoin button, two-click confirms, the waiting room's invite box (copy, share, QR code), the pulsing "waiting on someone" signal, and the winners' confetti |
 | `common/dom.js` | Screen helpers: `esc()` for player text, keeps keyboard focus and typing across redraws, lets one-off animations finish across redraws (`fresh()`), tells screen readers what changed and reads out new chat messages, and cleans up views from the host before they're drawn |
 | `common/attention.js` | The tab's title, which says what's happening in the game ("Your turn · Outrank"), and flashes when the game needs someone whose tab is in the background |
-| `common/chat.js` | Finds the chat messages that are new since the last view, for sound cues and screen readers |
+| `common/chat.js` | Finds the chat messages that are new since the last view, for sound cues and screen readers, and draws the quick reactions |
 | `common/qr.js`, `common/vendor/qrcodegen.js` | QR codes for invite links, drawn as SVG. The encoding is Project Nayuki's QR Code generator (MIT License), compiled from TypeScript and kept as it came, apart from an export line; its header says which version. ESLint skips `common/vendor/` |
 | `common/storage.js` | Saved state in the browser, with a key prefix per game (`<game>/js/keys.js`) |
 | `common/sound.js` | Sound effects, made with Web Audio (no audio files) |
-| `common/base.css` | The shared look: colors, fonts, buttons, header, chat, player lists |
+| `common/base.css` | The shared look: colors, fonts, buttons, header, chat and reactions, player lists, symbols |
 | `<game>/index.html` | A game's landing page |
 | `images/` | The site icon and the pictures chat apps show when someone pastes a link. The pages point at the pictures with full addresses on txm3278.github.io, so a copy hosted elsewhere needs to change those |
 | `<game>/js/rules.js` | The game's rules, as pure functions: `act()` applies a player's action, `viewFor()` builds what one player may see |
@@ -97,6 +119,7 @@ Plain HTML, CSS and JavaScript modules. There is no build step: GitHub Pages ser
 | `<game>/test/ui.test.js` | Tests that draw the game's screens in Node, with a stand-in for the page (`common/testing/dom-stub.js`) |
 | `<game>/test/random-games.test.js` | Plays seeded random games, nonsense actions included, and checks every view after every step: nobody is sent a secret, every field is one the screen knows how to clean, and every screen draws |
 | `common/test/net.test.js` | Tests for the connections, with a stand-in for PeerJS (`common/testing/fake-peer.js`) |
+| `common/test/site.test.js` | Tests for the site-wide pieces: symbols, past games and their export, the "Play something else" buttons, finding a room's game, and keeping the screen on |
 | `common/test/shared.test.js` | Tests for the QR codes (each is scanned with the jsQR reader and must read back as its link), new chat messages, and the rooms offered for rejoining |
 | `common/types.d.ts`, `<game>/js/types.d.ts`, `types/` | Types for the type check: what a game's rules must provide, the messages between host and players, each game's views, and the parts of PeerJS the site uses. The browser never loads them |
 | `eslint.config.js`, `tsconfig.json` | Settings for ESLint and the type check |
@@ -108,8 +131,8 @@ Plain HTML, CSS and JavaScript modules. There is no build step: GitHub Pages ser
 1. Make a folder for it, with an `index.html` that loads `../common/base.css` and the PeerJS script.
 2. Write `js/rules.js` with `newGame`, `addPlayer`, `act`, `viewFor`, `normalizeState`, `MAX_PLAYERS` and `STATE_VERSION`. `act` must handle `{ type: 'handoff', id }` so the host can pass the game on. Optionally add `shiftClock` (moves timestamps after a hand-off), `removable` (which players can be dropped when they leave, or when they're offline and the room is full) and `expire` (for a game clock). `GameModule` in `common/types.d.ts` lists all of it. Outrank's rules are a short example.
    Keep `rules.js` pure: no page, network or storage. ESLint enforces it, because the host and the tests run the same rules.
-3. In `js/main.js`, call `startPage({ game: rules, idPrefix: '<game>-v1-', keys: keysFor('<xx>-'), ... })` from `common/setup.js`, with prefixes of its own, then handle the game's own buttons. Add the game to `GAMES` in `common/home.js` so the home page can offer its rooms.
-4. In `js/ui.js`, pass player text through `esc()`, and clean views from the host before drawing them: list every field of the view in a `VIEW_SHAPE` for `coerceView` (see Outrank's `cleanView`). Put `inviteBox()` from `common/page.js` in the waiting room. Number chat messages (`n`), so new ones are still told apart after a hand-off.
+3. In `js/main.js`, call `startPage({ game: rules, idPrefix: '<game>-v1-', keys: keysFor('<xx>-'), ... })` from `common/setup.js`, with prefixes of its own, then handle the game's own buttons. Add the game to `GAMES` in `common/games.js`, so the home page can offer its rooms and find them by code, and the other games can take a room to it. When a game ends, pass a summary to `noteResult()` from `common/records.js` for the home page's past games.
+4. In `js/ui.js`, pass player text through `esc()`, and clean views from the host before drawing them: list every field of the view in a `VIEW_SHAPE` for `coerceView` (see Outrank's `cleanView`). Put `inviteBox()` from `common/page.js` in the waiting room, and for the host, `moveRoomBox()` from `common/games.js` there and after a game. Draw names with `markHtml()` from `common/profile.js` before them, and `reactionsBar()` from `common/chat.js` above the chat box. Number chat messages (`n`), so new ones are still told apart after a hand-off.
 5. Add tests next to it, including a random-game test like Outrank's, which checks nobody is sent a secret and that `VIEW_SHAPE` covers every field. Add a card for the game on the home page.
 
 ## Running it locally

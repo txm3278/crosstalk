@@ -4,6 +4,7 @@
 /** What net.js itself reads and writes on every game's state. */
 export interface BasePlayer {
   name: string;
+  mark?: string; // the symbol the player picked (common/profile.js), checked by the host; absent if none
   online: boolean;
   offlineAt?: number | null; // host clock, ms; 0 = left on purpose
 }
@@ -41,6 +42,7 @@ export interface GameModule<S extends BaseState = BaseState, V extends object = 
 export interface Me {
   cid: string;
   name: string;
+  mark?: string; // the symbol picked on the landing page (profile.js), sent in the hello
   room: string | null;
   host: boolean;
 }
@@ -54,7 +56,7 @@ export interface Keys {
 }
 
 export type PlayerMsg =
-  | { t: 'hello'; cid: string; name: string; b?: number }
+  | { t: 'hello'; cid: string; name: string; mark?: string; b?: number }
   | { t: 'act'; a: Action }
   | { t: 'ping' }
   | { t: 'bye' }
@@ -71,7 +73,17 @@ export type HostMsg =
   | { t: 'handoff'; s: BaseState; n: string; at: number; b?: number }
   | { t: 'handoff-go'; n: string }
   | { t: 'handoff-cancel'; n: string }
-  | { t: 'moving'; name: string };
+  | { t: 'moving'; name: string }
+  | { t: 'go'; game: string; room: string; name: string };
+
+/** Where the host is taking everyone (net.js's 'go'), and who this tab is, to arrive as. */
+export interface Go {
+  game: string; // the other game's folder, e.g. 'outrank/'
+  room: string;
+  host: string; // the host's name, for "Waiting for … to open the room"
+  name: string;
+  mark: string;
+}
 
 export interface Handlers {
   onUpdate(patch: { view?: any; status?: string }): void;
@@ -79,4 +91,5 @@ export interface Handlers {
   onFail(msg: string): void;
   onRoom(code: string): void;
   onLeft(): void;
+  onGo(go: Go): void;
 }

@@ -3,8 +3,8 @@
 import { test, describe, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { page } from '../../common/testing/dom-stub.js';
-import { newGame, addPlayer, act, viewFor, members, shiftClock, TEAMS } from '../js/rules.js';
-import { state, render, cleanView, recapText, pageTitle } from '../js/ui.js';
+import { newGame, addPlayer, act, viewFor, members, shiftClock, TEAMS, OPP } from '../js/rules.js';
+import { state, render, cleanView, recapText, pageTitle, trickiestClue, mostIntercepted, resultRecord } from '../js/ui.js';
 
 /** Draws the screen as player `id` sees it, through the same cleaning as a view from the network. */
 function draw(S, id, now = Date.now()) {
@@ -315,15 +315,19 @@ describe('Crosstalk screens', () => {
     assert.equal(on(draw(S, 'p3')), 'team');
   });
 
-  test('the lock button says how many numbers are still to pick', () => {
+  test('the lock bar says how many numbers are picked, beside the lock button', () => {
     const S = started();
     for (const k of TEAMS) assert.equal(act(S, S.teams[k].enc, { type: 'clues', clues: ['zqa', 'zqb', 'zqc'] }), null);
     const g = guesser(S, 'A');
-    assert.match(draw(S, g), /data-act="lock" disabled>Pick 3 more to lock in</);
+    assert.match(draw(S, g), /class="actions lockbar"><span class="prog">0 of 3 picked<\/span><button class="btn team tA" data-act="lock" disabled>Lock in</);
     assert.equal(act(S, g, { type: 'pick', k: 'decode', i: 0, v: S.teams.A.code[0] }), null);
-    assert.match(draw(S, g), /data-act="lock" disabled>Pick 2 more to lock in</);
+    assert.match(draw(S, g), /1 of 3 picked/);
     S.teams.A.code.forEach((v, i) => act(S, g, { type: 'pick', k: 'decode', i, v }));
-    assert.match(draw(S, g), /data-act="lock">Lock in our answers</);
+    assert.match(draw(S, g), /3 of 3 picked<\/span><button class="btn team tA" data-act="lock">Lock in<span class="wide"> our answers<\/span>/);
+    assert.equal(act(S, g, { type: 'lock' }), null);
+    assert.match(draw(S, g), /<span class="prog">Locked in<\/span><button class="btn ghost" data-act="unlock">/);
+    // the encryptor leaves locking in to their teammates, so has no bar
+    assert.ok(!draw(S, S.teams.A.enc).includes('lockbar'));
   });
 
   test('the encryptor sees all four words, the one not in the code marked; the others’ notes say where clues will land', () => {
@@ -369,5 +373,197 @@ describe('Crosstalk screens', () => {
     Object.assign(G, { phase: 'over', winner: 'A', reason: 'Coral intercepted two codes.' });
     draw(G, 'h');
     assert.equal(pageTitle(state.view), 'Game over · Crosstalk');
+  });
+});
+
+describe('Crosstalk screens: picked ideas', () => {
+  /** Plays on from round 1's results to a finished game Coral wins by intercepting in rounds 2 and 3. */
+  function finish(S) {
+    const next = () => {
+      for (const k of TEAMS) if (S.phase === 'reveal') act(S, members(S, k)[0], { type: 'next' });
+    };
+    for (let r = 2; r < 6; r++) {
+      next();
+      if (S.phase === 'over') return;
+      for (const k of TEAMS) assert.equal(act(S, S.teams[k].enc, { type: 'clues', clues: [`zq${r}a`, `zq${r}b`, `zq${r}c`] }), null);
+      for (const k of TEAMS) {
+        const g = guesser(S, k), O = S.teams[OPP[k]];
+        S.teams[k].code.forEach((v, i) => act(S, g, { type: 'pick', k: 'decode', i, v }));
+        // Coral intercepts; Cobalt guesses Coral's code with its first two numbers swapped
+        const theirs = k === 'A' ? O.code : [O.code[1], O.code[0], O.code[2]];
+        theirs.forEach((v, i) => act(S, g, { type: 'pick', k: 'intercept', i, v }));
+        assert.equal(act(S, g, { type: 'lock' }), null);
+      }
+    }
+    assert.fail('the game should have ended');
+  }
+
+  test('chat has the quick reactions, and symbols go before names in the lists and chat', () => {
+    const S = started();
+    S.players.p3.mark = '🦊';
+    S.players.p4.mark = '<b>x</b>'; // not one of the symbols: shown as nothing
+    assert.equal(act(S, 'p3', { type: 'chat', ch: 'team', text: 'hi' }), null);
+    const html = draw(S, 'h');
+    assert.match(html, /<div class="reacts" role="group" aria-label="Quick reactions">.*data-act="react" data-emoji="👏"/s);
+    assert.ok(html.indexOf('class="reacts"') < html.indexOf('id="chatform"'), 'above the message box');
+    assert.match(html, /<span class="pn"><span class="mark" aria-hidden="true">🦊<\/span>Sam<\/span>/);
+    assert.match(html, /<b class="tA"><span class="mark" aria-hidden="true">🦊<\/span>Sam<\/b> hi/);
+    assert.match(html, /<span class="pn">Alex<\/span>/);
+    assert.ok(!html.includes('<b>x</b>'));
+  });
+
+  test('the host picks the stakes; guests see them; the header and help count to three', () => {
+    const S = newGame('ABCDE', 'h');
+    for (const [id, name] of [['h', 'Host'], ['p2', 'Pat'], ['p3', 'Sam'], ['p4', 'Alex']]) addPlayer(S, id, name);
+    let host = draw(S, 'h');
+    assert.match(host, /<select id="stakes"><option value="2" selected>2 intercepts or fumbles<\/option><option value="3">3 intercepts or fumbles \(longer\)<\/option>/);
+    assert.match(host, /<li>Two intercepts wins\. Two fumbles loses\.<\/li>/);
+    assert.equal(act(S, 'h', { type: 'settings', stakes: 3 }), null);
+    host = draw(S, 'h');
+    assert.match(host, /<option value="3" selected>/);
+    assert.match(host, /<li>Three intercepts wins\. Three fumbles loses\.<\/li>/);
+    assert.match(draw(S, 'p2'), /<b>Play to:<\/b> 3 intercepts or fumbles, a longer game than usual/);
+    assert.equal(act(S, 'h', { type: 'start' }), null);
+    const pat = draw(S, 'p2');
+    assert.match(pat, /title="Intercepts: 0 of 3"><span class="pips"><i class=""><\/i><i class=""><\/i><i class=""><\/i><\/span>/);
+  });
+
+  test('packs show how hard they are, and how many words are still to be dealt tonight', () => {
+    const S = newGame('ABCDE', 'h');
+    for (const [id, name] of [['h', 'Host'], ['p2', 'Pat'], ['p3', 'Sam'], ['p4', 'Alex']]) addPlayer(S, id, name);
+    const host = draw(S, 'h');
+    assert.match(host, /data-pack="science">Science &amp; space <small>\d+<\/small>\s*<em class="lvl hard"/);
+    assert.match(host, /data-pack="food">Food &amp; drink <small>\d+<\/small>\s*<em class="lvl easy"/);
+    assert.match(draw(S, 'p2'), /<b>Words:<\/b> Classic \(medium\) \(\d+ in all\)/);
+    assert.equal(act(S, 'h', { type: 'start' }), null);
+    assert.equal(act(S, 'h', { type: 'reset' }), null);
+    assert.match(draw(S, 'h'), /words in play, \d+ not dealt yet tonight\./);
+  });
+
+  test('during a game the header is marked for the short phone layout, with counts beside the pips', () => {
+    const S = started();
+    assert.match(draw(S, 'p2'), /<header class="bar playing">/);
+    assert.match(page(), /<span class="cnt i" aria-hidden="true">🎯0<\/span>/);
+    playThrough(S);
+    assert.match(draw(S, 'p2'), /<header class="bar playing">/);
+    Object.assign(S, { phase: 'over', winner: 'A', reason: 'Coral intercepted two codes.' });
+    assert.match(draw(S, 'p2'), /<header class="bar">/);
+    const L = newGame('ABCDE', 'h');
+    addPlayer(L, 'h', 'Host');
+    assert.match(draw(L, 'h'), /<header class="bar">/);
+  });
+
+  test('the lock bar’s chat button counts team messages that came in while guessing', () => {
+    const S = started();
+    assert.equal(act(S, 'p3', { type: 'chat', ch: 'team', text: 'before' }), null);
+    for (const k of TEAMS) assert.equal(act(S, S.teams[k].enc, { type: 'clues', clues: ['zqa', 'zqb', 'zqc'] }), null);
+    const g = guesser(S, 'A'), other = members(S, 'A').find((id) => id !== g);
+    assert.match(draw(S, g), /data-act="tochat" aria-label="Team chat">💬<\/button>/, 'what came before counts as read');
+    assert.equal(act(S, other, { type: 'chat', ch: 'team', text: 'it’s 3' }), null);
+    assert.equal(act(S, other, { type: 'chat', ch: 'team', text: 'or 4' }), null);
+    assert.equal(act(S, g, { type: 'chat', ch: 'team', text: 'ok' }), null);
+    assert.match(draw(S, g), /aria-label="Team chat, 2 unread">💬<span class="badge">2<\/span>/);
+    state.local.teamRead = S.teams.A.chat.at(-1).n; // what main.js does when they go to team chat
+    assert.match(draw(S, g), /aria-label="Team chat">💬<\/button>/);
+  });
+
+  test('people watching guess both codes; the results say who got them; the end has a tally', () => {
+    const S = started();
+    addPlayer(S, 'w', 'Jo');
+    for (const k of TEAMS) assert.equal(act(S, S.teams[k].enc, { type: 'clues', clues: ['zqa', 'zqb', 'zqc'] }), null);
+    let jo = draw(S, 'w');
+    assert.match(jo, /Coral’s clues: your guess at their code/);
+    assert.match(jo, /id="pk-predA-0-1" data-pick="predA" data-i="0" data-v="1" aria-pressed="false"/);
+    S.teams.A.code.forEach((v, i) => assert.equal(act(S, 'w', { type: 'predict', team: 'A', i, v }), null));
+    jo = draw(S, 'w');
+    assert.match(jo, new RegExp(`id="pk-predA-0-${S.teams.A.code[0]}" data-pick="predA" data-i="0" data-v="${S.teams.A.code[0]}" aria-pressed="true"`));
+    assert.ok(!draw(S, 'p2').includes('predA'), 'players don’t guess, and don’t see the guesses');
+    for (const k of TEAMS) {
+      S.teams[k].code.forEach((v, i) => act(S, guesser(S, k), { type: 'pick', k: 'decode', i, v }));
+      assert.equal(act(S, guesser(S, k), { type: 'lock' }), null);
+    }
+    const seen = draw(S, 'p2');
+    assert.match(seen, /Watchers’ guesses at the codes<\/h3><ul><li><b>Jo<\/b> <span class="ok">Coral ✓<\/span> <small>1 of 1 this game<\/small><\/li>/);
+    finish(S);
+    assert.match(draw(S, 'p2'), /<b>Watchers’ guesses<\/b> Jo 1 of 1 codes right\./);
+    delete S.players.w; // Jo leaves, and someone watching is dropped from the room
+    assert.match(draw(S, 'p2'), /<b>Watchers’ guesses<\/b> Jo 1 of 1 codes right\./, 'still by name, not “Someone”');
+  });
+
+  test('after a game: the trickiest clue, the most intercepted encryptor, and the best-clue vote', () => {
+    const S = started();
+    playThrough(S);
+    finish(S);
+    const V = cleanView(JSON.parse(JSON.stringify(viewFor(S, 'h'))));
+    // Cobalt put Coral's first two clues on the wrong numbers in rounds 2 and 3
+    const trick = trickiestClue(V);
+    assert.equal(trick.t, 'A');
+    assert.ok([2, 3].includes(trick.r) && [0, 1].includes(trick.i));
+    assert.equal(trick.clue, `zq${trick.r}${'ab'[trick.i]}`);
+    // Coral intercepted in rounds 2 and 3, from a different Cobalt encryptor each time
+    assert.deepEqual(mostIntercepted(V), { ids: [S.teams.B.history[1].enc, S.teams.B.history[2].enc], times: 1 });
+    const pat = draw(S, 'p2');
+    assert.match(pat, /<b>Trickiest clue<\/b> “zq\d[ab]” by /);
+    assert.match(pat, /<b>Most intercepted<\/b> \w+ and \w+: codes intercepted once\./);
+    const own = S.teams.B.history[0].enc;
+    const ownHtml = draw(S, own);
+    assert.match(ownHtml, /id="vote-B-1-0" data-act="vote" data-clue="B:1:0" aria-pressed="false" disabled/, 'not your own clue');
+    assert.equal(act(S, 'p2', { type: 'vote', clue: 'A:1:0' }), null);
+    const voted = draw(S, 'p2');
+    assert.match(voted, /<button class="vote on" id="vote-A-1-0" data-act="vote" data-clue="A:1:0" aria-pressed="true"/);
+    assert.match(voted, />zqa<small>1<\/small><\/button>/);
+    assert.match(voted, /<b>Best clue so far:<\/b> “zqa” by .* \(1 vote\)/);
+  });
+
+  test('the host can take everyone to another game from the waiting room and after a game', () => {
+    const S = newGame('ABCDE', 'h');
+    for (const [id, name] of [['h', 'Host'], ['p2', 'Pat'], ['p3', 'Sam'], ['p4', 'Alex']]) addPlayer(S, id, name);
+    assert.match(draw(S, 'h'), /class="moveroom".*data-act="move-game" data-game="outrank\/"/s);
+    assert.ok(!draw(S, 'p2').includes('moveroom'), 'only the host');
+    assert.equal(act(S, 'h', { type: 'start' }), null);
+    assert.ok(!draw(S, 'h').includes('moveroom'), 'not during a game');
+    Object.assign(S, { phase: 'over', winner: 'A', reason: 'Coral intercepted two codes.' });
+    assert.match(draw(S, 'h'), /data-act="move-game"/);
+  });
+
+  test('the trickiest clue: placed right by its team, wrong by the other; the most clues on its word, then the latest', () => {
+    const h = (r, code, clues, decode, intercept, enc, icpOk = false) => ({ r, code, clues, decode, intercept, enc, icpOk, decOk: true, late: false });
+    const V = /** @type {any} */ ({
+      teams: {
+        A: {
+          history: [
+            h(1, [1, 2, 3], ['a', 'b', 'c'], [1, 2, 3], null, 'x'), // round 1: nobody intercepts yet
+            h(2, [1, 4, 2], ['d', 'e', 'f'], [1, 4, 2], [4, 1, 2], 'y'), // d (a word with one clue before) and e slip past
+            h(3, [3, 4, 1], ['g', 'h', 'i'], [3, 4, 1], [3, 2, 0], 'x', false), // h too, its word with one clue before; i was left blank
+            h(4, [2, 3, 4], ['j', 'k', 'l'], [3, 2, 4], [2, 3, 4], 'y', true), // their own team missed j and k, and the other team got all three
+          ],
+        },
+        B: { history: [h(2, [1, 2, 3], ['m', 'n', 'o'], [1, 2, 3], [1, 2, 3], 'z', true), h(3, [4, 2, 3], ['p', 'q', 'r'], [4, 2, 3], [4, 2, 3], 'z', true)] },
+      },
+    });
+    assert.equal(trickiestClue(V).clue, 'h', 'd and h tie on one earlier clue each; h came later');
+    assert.deepEqual(mostIntercepted(V), { ids: ['z'], times: 2 });
+    V.teams.A.history = V.teams.A.history.slice(0, 1);
+    assert.equal(trickiestClue(V), null);
+  });
+
+  test('a finished game is noted once, the same on every view of it, and the next game apart', () => {
+    const S = started();
+    addPlayer(S, 'w', 'Jo');
+    Object.assign(S, { phase: 'over', winner: 'A', reason: 'Coral intercepted two codes.' });
+    const seen = (id) => resultRecord(cleanView(JSON.parse(JSON.stringify(viewFor(S, id)))));
+    const host = seen('h');
+    assert.deepEqual({ ...host, key: '' }, {
+      game: 'crosstalk/', key: '', room: 'ABCDE', outcome: 'won',
+      summary: 'Coral won. Coral intercepted two codes.', players: ['Host', 'Sam', 'Pat', 'Alex'],
+    });
+    assert.equal(seen('p2').outcome, 'lost');
+    assert.equal(seen('w').outcome, 'watched');
+    assert.equal(seen('p2').key, host.key, 'everyone, and every reload, notes the same game');
+    S.winner = null;
+    assert.equal(seen('p2').outcome, 'draw');
+    assert.equal(act(S, 'h', { type: 'again' }), null);
+    Object.assign(S, { phase: 'over', winner: 'B' });
+    assert.notEqual(seen('h').key, host.key, 'the next game is another');
   });
 });

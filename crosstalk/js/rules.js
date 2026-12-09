@@ -14,7 +14,8 @@ import { claimStatsRow } from '../../common/scoreboard.js';
 export const TEAMS = ['A', 'B'];
 export const OPP = { A: 'B', B: 'A' };
 export const TEAM_NAMES = { A: 'Coral', B: 'Cobalt' };
-export const WIN_TOKENS = 2; // intercepts needed to win, and fumbles that lose
+export const WIN_TOKENS = 2; // intercepts needed to win, and fumbles that lose, unless the host raises the stakes
+export const STAKES_CHOICES = [2, 3]; // what the host can play to: 2 (the usual) or 3 intercepts or fumbles
 export const INTERCEPT_FROM = 2; // first round in which teams may intercept
 export const MAX_PLAYERS = 16;
 export const CHAT_MAX = 60; // messages kept per chat channel
@@ -22,12 +23,14 @@ export const ROUND_CHOICES = [0, 6, 8, 10]; // 0 = no limit: play until a team w
 export const TIMER_CHOICES = [0, 30, 60, 90]; // seconds; 0 = no timer
 export const MIN_WORDS = 8; // a game deals 4 words to each team
 export const MAX_CUSTOM_WORDS = 100;
+const MAX_DEALT = 2000; // words remembered for not repeating; far more than a night of games
 export const TIMEOUT_CLUE = '—'; // stands in for a clue that wasn't written in time
 export const NOTE_MAX = 60; // characters per team note
 export const TAKEOVER_AFTER = 20000; // ms an encryptor must be gone before a teammate can take over
 export const NUDGE_EVERY = 20000; // ms between nudges for the same encryptor
 export const ADD_TIME = 30; // seconds the host's "+30 s" adds to the clock
 export const CLOCK_FROM = ['first', 'start']; // the timer starts when one team finishes a step, or for both teams at its start
+export const NUMBER_WORDS = { 2: 'two', 3: 'three' };
 export const TYPO_FROM = 5; // letters a word needs before a slip in a tiebreak guess still counts
 export const STATE_VERSION = 1; // bump if the saved state's shape changes incompatibly
 
@@ -63,7 +66,8 @@ const isInt = (x, lo, hi) => Number.isInteger(x) && x >= lo && x <= hi;
 // ---------------------------------------------------------------- words
 
 // pause: after a round's results, wait until someone on each team is ready (otherwise anyone moves everyone on).
-export const defaultSettings = () => ({ packs: DEFAULT_PACKS.slice(), custom: [], timer: 0, clockFrom: 'first', pause: true });
+// stakes: intercepts that win, and fumbles that lose.
+export const defaultSettings = () => ({ packs: DEFAULT_PACKS.slice(), custom: [], timer: 0, clockFrom: 'first', pause: true, stakes: WIN_TOKENS });
 
 /** Turns typed text (or a list) into clean, de-duplicated custom words. */
 export function parseCustomWords(input) {
@@ -82,8 +86,8 @@ export function parseCustomWords(input) {
 }
 
 /**
- * The settings `a` asks for ({ packs, custom, timer, clockFrom, pause }, any of
- * them) on top of `current`: the new settings, or why they can't be used.
+ * The settings `a` asks for ({ packs, custom, timer, clockFrom, pause, stakes },
+ * any of them) on top of `current`: the new settings, or why they can't be used.
  */
 export function changeSettings(current, a) {
   const next = { ...current };
@@ -104,18 +108,22 @@ export function changeSettings(current, a) {
     if (typeof a.pause !== 'boolean') return 'Unknown setting.';
     next.pause = a.pause;
   }
+  if (a.stakes !== undefined) {
+    if (!STAKES_CHOICES.includes(a.stakes)) return 'Play to 2 or 3 intercepts or fumbles.';
+    next.stakes = a.stakes;
+  }
   if (wordPool(next).length < MIN_WORDS) return `That leaves fewer than ${MIN_WORDS} words. Pick a pack or add more of your own.`;
   return next;
 }
 
 /**
  * Sets up a new room with the settings its host used last time, as saved in
- * their browser: { packs, custom, timer, clockFrom, pause, rounds }. Anything
+ * their browser: { packs, custom, timer, clockFrom, pause, stakes, rounds }. Anything
  * that no longer works (a word pack since removed, say) stays at the default.
  */
 export function useSavedSettings(S, saved) {
   if (!saved || typeof saved !== 'object') return S;
-  const fields = ['custom', 'packs', 'timer', 'clockFrom', 'pause'].filter((f) => saved[f] !== undefined);
+  const fields = ['custom', 'packs', 'timer', 'clockFrom', 'pause', 'stakes'].filter((f) => saved[f] !== undefined);
   const all = changeSettings(S.settings, Object.fromEntries(fields.map((f) => [f, saved[f]])));
   if (typeof all !== 'string') S.settings = all;
   else {
@@ -126,6 +134,30 @@ export function useSavedSettings(S, saved) {
   }
   if (ROUND_CHOICES.includes(saved.rounds)) S.maxRounds = saved.rounds;
   return S;
+}
+
+/** How many words of the pool haven't been dealt in this room yet (see dealWords). */
+export const unusedCount = (pool, dealt) => {
+  const used = new Set(dealt);
+  return pool.filter((w) => !used.has(w.toLowerCase())).length;
+};
+
+/**
+ * The eight words for a new game: none dealt in an earlier game in this room,
+ * while the pool has eight left that weren't. Once it runs out, it starts over.
+ * Notes the words in S.dealt, which stays with the host and out of every view.
+ */
+function dealWords(S, pool) {
+  const used = new Set(S.dealt);
+  let fresh = pool.filter((w) => !used.has(w.toLowerCase()));
+  if (fresh.length < 8) {
+    S.dealt = [];
+    fresh = pool;
+  }
+  const w = shuffled(fresh).slice(0, 8);
+  S.dealt.push(...w.map((x) => x.toLowerCase()));
+  if (S.dealt.length > MAX_DEALT) S.dealt.splice(0, S.dealt.length - MAX_DEALT);
+  return w;
 }
 
 /** Every word a game with these settings can deal, without duplicates. */
@@ -201,6 +233,12 @@ export function newGame(room, hostId) {
     recorded: false, // this game's result is on the scoreboard
     asks: {}, // mid-game requests to join a team: player id → team, until the host answers
     seers: {}, // people watching whom the host lets see both teams' secrets this game: player id → true
+    gameNo: 0, // games started in this room, so each has a number (a past game's record is kept by it, in main.js)
+    dealt: [], // words dealt in this room's games, lower case, so the next game deals others (kept from game to game)
+    votes: {}, // after a game: player id → the clue they voted best, as 'A:2:0' (team, round, clue)
+    preds: {}, // this round, people watching: player id → { A: code, B: code }, their guesses at both codes
+    predRound: null, // at a round's results: player id → { A, B }, true or false for each code they guessed (null if not)
+    predTally: {}, // this game: player id → { name, right, tried }, codes guessed by people watching
   };
 }
 
@@ -216,6 +254,12 @@ export function normalizeState(S) {
   for (const k of TEAMS) if (!Array.isArray(S.teams[k].notes)) S.teams[k].notes = ['', '', '', ''];
   if (!S.asks || typeof S.asks !== 'object') S.asks = {};
   if (!S.seers || typeof S.seers !== 'object') S.seers = {};
+  if (typeof S.gameNo !== 'number') S.gameNo = S.phase === 'lobby' ? 0 : 1;
+  if (!Array.isArray(S.dealt)) S.dealt = S.phase === 'lobby' ? [] : TEAMS.flatMap((t) => S.teams[t].words.map((w) => w.toLowerCase())); // a game under way counts as dealt
+  if (!S.votes || typeof S.votes !== 'object') S.votes = {};
+  if (!S.preds || typeof S.preds !== 'object') S.preds = {};
+  if (S.predRound === undefined) S.predRound = null;
+  if (!S.predTally || typeof S.predTally !== 'object') S.predTally = {};
   for (const list of [S.chat, S.teams.A.chat, S.teams.B.chat]) for (const m of list) if (!m.n) m.n = ++S.seq; // saves from before chat was numbered
   return S;
 }
@@ -296,8 +340,10 @@ function setEncryptor(S, T, id) {
 // ---------------------------------------------------------------- flow
 
 function startGame(S, words, now) {
-  const w = shuffled(words).slice(0, 8);
+  const w = dealWords(S, words);
   for (const k of TEAMS) S.teams[k] = { ...newTeam(), chat: S.teams[k].chat };
+  Object.assign(S, { votes: {}, preds: {}, predRound: null, predTally: {} });
+  S.gameNo++;
   S.teams.A.words = w.slice(0, 4);
   S.teams.B.words = w.slice(4, 8);
   S.round = 0;
@@ -313,6 +359,8 @@ function startRound(S, now) {
   S.after = null;
   S.winner = null;
   S.reason = '';
+  S.preds = {};
+  S.predRound = null;
   for (const k of TEAMS) {
     const T = S.teams[k];
     setEncryptor(S, T, nextEncryptor(S, k));
@@ -350,7 +398,8 @@ function shuffleTeams(S) {
 /** Ends the game in hand and clears the teams (team chat goes with the game, so whoever is on a team next time can't read it). */
 function clearGame(S) {
   for (const t of TEAMS) S.teams[t] = newTeam();
-  Object.assign(S, { round: 0, deadline: null, paused: null, result: null, after: null, winner: null, reason: '', tbResult: null, asks: {}, seers: {} });
+  Object.assign(S, { round: 0, deadline: null, paused: null, result: null, after: null, winner: null, reason: '', tbResult: null, asks: {}, seers: {},
+    votes: {}, preds: {}, predRound: null, predTally: {} });
 }
 
 /** Deals the team a code it hasn't had yet this game (any code, once all 24 are used). */
@@ -462,22 +511,50 @@ function reveal(S) {
   }
   S.result = result;
   S.phase = 'reveal';
+  scorePredictions(S);
   decideWhatsNext(S);
+}
+
+/**
+ * At a round's results: how the people watching did at guessing both codes,
+ * for fun. Someone who has since joined a team, or whom the host let see both
+ * codes, doesn't count. Their guesses go, ready for the next round.
+ */
+function scorePredictions(S) {
+  S.predRound = {};
+  for (const id of Object.keys(S.preds)) {
+    const p = has(S.players, id) ? S.players[id] : null;
+    if (!p || p.team !== null || has(S.seers, id)) continue;
+    const got = {};
+    for (const k of TEAMS) got[k] = S.preds[id][k].every((v) => v > 0) ? sameCode(S.preds[id][k], S.teams[k].code) : null;
+    if (TEAMS.every((k) => got[k] === null)) continue;
+    S.predRound[id] = got;
+    if (!has(S.predTally, id)) S.predTally[id] = { name: p.name, right: 0, tried: 0 };
+    const t = S.predTally[id];
+    t.name = p.name;
+    for (const k of TEAMS) {
+      if (got[k] === null) continue;
+      t.tried++;
+      if (got[k]) t.right++;
+    }
+  }
+  S.preds = {};
 }
 
 function decideWhatsNext(S) {
   const A = S.teams.A;
   const B = S.teams.B;
-  const aWins = A.intercepts >= WIN_TOKENS || B.fumbles >= WIN_TOKENS;
-  const bWins = B.intercepts >= WIN_TOKENS || A.fumbles >= WIN_TOKENS;
+  const need = S.settings.stakes || WIN_TOKENS;
+  const aWins = A.intercepts >= need || B.fumbles >= need;
+  const bWins = B.intercepts >= need || A.fumbles >= need;
 
   if (aWins !== bWins) {
     const w = aWins ? 'A' : 'B';
     S.after = 'over';
     S.winner = w;
-    S.reason = S.teams[w].intercepts >= WIN_TOKENS
-      ? `${TN[w]} intercepted two codes.`
-      : `${TN[OPP[w]]} fumbled two of its own codes.`;
+    S.reason = S.teams[w].intercepts >= need
+      ? `${TN[w]} intercepted ${NUMBER_WORDS[need]} codes.`
+      : `${TN[OPP[w]]} fumbled ${NUMBER_WORDS[need]} of its own codes.`;
     recordGame(S);
     return;
   }
@@ -668,6 +745,19 @@ function recordGame(S) {
   }
 }
 
+/**
+ * A clue of this game from its key 'A:2:0' (team, round, which clue): { text, enc, team, r, i },
+ * or null for anything else, or a blank left when time ran out.
+ */
+export function findClue(S, key) {
+  const m = typeof key === 'string' ? /^([AB]):(\d{1,3}):([0-2])$/.exec(key) : null;
+  if (!m) return null;
+  const h = S.teams[m[1]].history.find((x) => x.r === +m[2]);
+  const text = h?.clues[+m[3]];
+  if (!text || text === TIMEOUT_CLUE) return null;
+  return { text, enc: h.enc, team: m[1], r: h.r, i: +m[3] };
+}
+
 // ---------------------------------------------------------------- actions
 
 // Each handler gets (S, action, ctx) and returns an error string to refuse,
@@ -716,6 +806,7 @@ const ACTIONS = {
     if (!has(S.players, target) || S.players[target].team !== null) return 'Only someone watching can see everything.';
     S.seers[target] = true;
     delete S.asks[target];
+    delete S.preds[target]; // they see both codes now
   },
 
   shuffle(S, a, { isHost, phase }) {
@@ -732,6 +823,8 @@ const ACTIONS = {
     delete S.players[target];
     delete S.asks[target];
     delete S.seers[target];
+    delete S.votes[target];
+    delete S.preds[target];
     if (phase === 'clue') {
       for (const t of TEAMS) {
         const X = S.teams[t];
@@ -952,6 +1045,37 @@ const ACTIONS = {
     T.notes[a.i] = clean(a.text, NOTE_MAX);
   },
 
+  // Someone watching guesses a team's code, for fun: { team, i: 0-2, v: 1-4 }, or v: 0 to clear.
+  // Nobody else sees it until the round's results; a number already used moves here, as with picks.
+  predict(S, a, { id, p, phase }) {
+    if (phase !== 'guess') return 'You can guess the codes once both teams’ clues are in.';
+    if (p.team !== null) return 'Only people watching guess the codes.';
+    if (has(S.seers, id)) return 'You can see both codes, so there’s nothing to guess.';
+    if (!TEAMS.includes(a.team) || !isInt(a.i, 0, 2) || !isInt(a.v, 0, 4)) return 'Unknown guess.';
+    if (!has(S.preds, id)) S.preds[id] = { A: [0, 0, 0], B: [0, 0, 0] };
+    const d = S.preds[id][a.team].slice();
+    if (a.v) {
+      const j = d.indexOf(a.v);
+      if (j >= 0) d[j] = 0;
+    }
+    d[a.i] = a.v;
+    S.preds[id][a.team] = d;
+  },
+
+  // After a game, anyone votes for the best clue: { clue: 'A:2:0' } (team, round, clue), or { clue: null } to take it back.
+  // One vote each, which moves if they vote again. Not for a clue of their own.
+  vote(S, a, { id, phase }) {
+    if (phase !== 'over') return 'Voting opens when the game ends.';
+    if (a.clue === null) {
+      delete S.votes[id];
+      return;
+    }
+    const c = findClue(S, a.clue);
+    if (!c) return 'Pick one of this game’s clues.';
+    if (c.enc === id) return 'That’s your own clue. Vote for someone else’s.';
+    S.votes[id] = a.clue;
+  },
+
   // Makes another player the host. The network code then moves the game to their browser.
   handoff(S, a, { id, isHost }) {
     if (!isHost) return 'Only the host can hand off the game.';
@@ -1020,7 +1144,7 @@ export function viewFor(S, id, now = Date.now()) {
   const players = {};
   for (const pid of Object.keys(S.players)) {
     const q = S.players[pid];
-    players[pid] = { name: q.name, team: q.team, online: q.online };
+    players[pid] = { name: q.name, team: q.team, online: q.online, mark: q.mark || '' };
   }
 
   const teams = {};
@@ -1063,14 +1187,17 @@ export function viewFor(S, id, now = Date.now()) {
     phase: ph,
     round: S.round,
     maxRounds: S.maxRounds,
+    gameNo: S.gameNo,
     settings: {
       packs: S.settings.packs,
       timer: S.settings.timer,
       clockFrom: S.settings.clockFrom,
       pause: S.settings.pause,
+      stakes: S.settings.stakes,
       customCount: S.settings.custom.length,
       custom: id === S.host ? S.settings.custom : null, // a short custom list would give the game away
       poolSize: wordPool(S.settings).length,
+      unused: unusedCount(wordPool(S.settings), S.dealt), // words not yet dealt in this room (only a count)
     },
     deadlineIn: S.deadline ? Math.max(0, S.deadline - now) : null, // ms left on the clock
     pausedLeft: live && S.paused != null ? S.paused : null, // ms left on a clock the host has paused
@@ -1088,5 +1215,22 @@ export function viewFor(S, id, now = Date.now()) {
     // mid-game requests to join a team: the host sees them all, the asker their own
     asks: id === S.host ? Object.keys(S.asks).filter((pid) => has(S.players, pid) && S.players[pid].team === null).map((pid) => ({ id: pid, team: S.asks[pid] })) : null,
     myAsk: has(S.asks, id) ? S.asks[id] : null,
+    // someone watching: their own guesses at both codes this round, which nobody else sees
+    myPred: ph === 'guess' && my === null && !has(S.seers, id) && has(S.preds, id) ? S.preds[id] : null,
+    // at a round's results: how the people watching did at guessing the codes
+    predRound: ph === 'reveal' && S.predRound
+      ? Object.keys(S.predRound).filter((pid) => has(S.players, pid)).map((pid) => ({ id: pid, okA: S.predRound[pid].A, okB: S.predRound[pid].B }))
+      : null,
+    predTally: ph === 'lobby' ? null : Object.keys(S.predTally).map((pid) => ({ id: pid, ...S.predTally[pid] })), // this game's, so far
+    // after a game: votes for the best clue, counted (not who voted for what), and this player's own
+    votes: ph === 'over' ? tallyVotes(S) : null,
+    myVote: ph === 'over' && has(S.votes, id) ? S.votes[id] : null,
   };
+}
+
+/** The best-clue votes as [{ clue, n }], most first. Only people still in the room count: someone watching who left is gone, and back as someone new who can vote again. */
+function tallyVotes(S) {
+  const n = {};
+  for (const [voter, key] of Object.entries(S.votes)) if (has(S.players, voter) && findClue(S, key)) n[key] = (n[key] || 0) + 1;
+  return Object.keys(n).sort((a, b) => n[b] - n[a] || (a < b ? -1 : 1)).map((clue) => ({ clue, n: n[clue] }));
 }

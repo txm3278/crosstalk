@@ -1,5 +1,6 @@
 // Plays random games of Crosstalk, with players dropping out, joining mid-game,
-// passing the encryptor role, running out the clock and sending nonsense.
+// passing the encryptor role, running out the clock and sending nonsense, while
+// people watching guess the codes and everyone votes for the best clue.
 // After every step it checks each player's view: nobody sees the other team's
 // words, either team's code before the reveal unless they wrote the clues, or
 // the other team's chat, notes, picks or tiebreak answers; every field is one
@@ -8,8 +9,8 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { page } from '../../common/testing/dom-stub.js';
-import { seeded, pick, stringsIn, kindsIn, shapeProblems } from '../../common/testing/random.js';
-import { act, viewFor, newGame, addPlayer, expire, members, TEAMS, OPP, ROUND_CHOICES, TIMER_CHOICES, CLOCK_FROM } from '../js/rules.js';
+import { seeded, pick, stringsIn, kindsIn, shapeProblems, focusClashes } from '../../common/testing/random.js';
+import { act, viewFor, newGame, addPlayer, expire, members, TEAMS, OPP, ROUND_CHOICES, TIMER_CHOICES, CLOCK_FROM, STAKES_CHOICES } from '../js/rules.js';
 import { state, render, cleanView, VIEW_SHAPE } from '../js/ui.js';
 
 const GAMES = 8;
@@ -19,10 +20,10 @@ const STEPS = 500;
 function junk(rng) {
   const values = [null, 0, -1, 5, 99, 'x', 'A', '__proto__', [], [1, 2, 3], {}, true, 1e9];
   const types = ['clues', 'pick', 'lock', 'unlock', 'next', 'tb', 'notes', 'team', 'letin', 'kick', 'pass', 'takeover', 'start', 'reset', 'settings', 'rounds', 'shuffle', 'chat', 'handoff',
-    'again', 'clock', 'nudge', 'encryptor', 'seer', 'tbunlock', 'nope'];
+    'again', 'clock', 'nudge', 'encryptor', 'seer', 'tbunlock', 'predict', 'vote', 'nope'];
   const v = () => pick(rng, values);
   return { type: pick(rng, types), clues: v(), k: v(), i: v(), v: v(), words: v(), text: v(), team: v(), id: v(), ok: v(), n: v(), timer: v(), ch: v(),
-    ready: v(), force: v(), shuffle: v(), pause: v(), add: v(), clockFrom: v() };
+    ready: v(), force: v(), shuffle: v(), pause: v(), add: v(), clockFrom: v(), stakes: v(), clue: v() };
 }
 
 /** Plays random games in one room, calling check(S, now, step) after every step. */
@@ -79,7 +80,8 @@ function play(rng, check) {
       if (watcher) run(S.host, { type: 'seer', id: watcher });
     } else if (S.phase === 'lobby') {
       const r2 = rng();
-      if (r2 < 0.05) run(S.host, { type: 'settings', clockFrom: pick(rng, CLOCK_FROM), pause: rng() < 0.7 });
+      if (r2 < 0.03) run(S.host, { type: 'settings', stakes: pick(rng, STAKES_CHOICES) });
+      else if (r2 < 0.05) run(S.host, { type: 'settings', clockFrom: pick(rng, CLOCK_FROM), pause: rng() < 0.7 });
       else if (r2 < 0.15) run(S.host, { type: 'settings', timer: pick(rng, TIMER_CHOICES) });
       else if (r2 < 0.25) run(S.host, { type: 'rounds', n: pick(rng, ROUND_CHOICES) });
       else if (r2 < 0.3) run(S.host, { type: 'shuffle' });
@@ -92,6 +94,10 @@ function play(rng, check) {
       if (r2 < 0.75) run(T.enc, { type: 'clues', clues: [say('zq'), say('zq'), say('zq')] });
       else if (r2 < 0.85) run(T.enc, { type: 'pass' });
       else run(pick(rng, members(S, k)), { type: 'takeover' });
+    } else if (S.phase === 'guess' && rng() < 0.15) {
+      // someone watching guesses a code, for fun
+      const watcher = pick(rng, ids.filter((id) => S.players[id].team === null));
+      if (watcher) run(watcher, { type: 'predict', team: pick(rng, TEAMS), i: Math.floor(rng() * 3), v: Math.floor(rng() * 5) });
     } else if (S.phase === 'guess') {
       const k = pick(rng, TEAMS);
       const T = S.teams[k];
@@ -116,7 +122,11 @@ function play(rng, check) {
       else if (k) run(pick(rng, members(S, k)), { type: 'tb', words: [say('tb'), say('tb'), '', say('tb')] });
     } else if (S.phase === 'over') {
       const r2 = rng();
-      if (r2 < 0.3) run(S.host, { type: 'reset' });
+      if (r2 < 0.4) {
+        // a vote for one of the game's clues, or taking a vote back
+        const t = pick(rng, TEAMS), h = pick(rng, S.teams[t].history);
+        run(anyone(), { type: 'vote', clue: h && rng() < 0.9 ? `${t}:${h.r}:${Math.floor(rng() * 3)}` : null });
+      } else if (r2 < 0.55) run(S.host, { type: 'reset' });
       else if (r2 < 0.7) run(S.host, { type: 'again', shuffle: r2 < 0.5 });
     }
     check(S, now, step);
@@ -181,7 +191,10 @@ describe('random games', () => {
               if (key !== 'packs') assert.ok(!words.has(s.toLowerCase()), `${where}: sent the other team’s word ${s} (under "${key}")`);
               assert.ok(!typed.has(s), `${where}: sent the other team’s ${s} (under "${key}")`);
             }
-            for (const [at, c] of numberLists(v, ['draft', 'myLock'])) assert.ok(!codes.has(c), `${where}: sent a code before the reveal: ${c} at ${at}`);
+            // a team's own picks, and someone watching's own guesses, may match a code by chance
+            for (const [at, c] of numberLists(v, ['draft', 'myLock', 'myPred'])) assert.ok(!codes.has(c), `${where}: sent a code before the reveal: ${c} at ${at}`);
+            assert.deepEqual(v.myPred, S.phase === 'guess' && my === null && !sees && S.preds[id] ? S.preds[id] : null, `${where}: someone watching sees only their own guesses`);
+            assert.ok(!JSON.stringify(v).includes('"dealt"'), `${where}: the words dealt in earlier games stay with the host`);
             for (const k of TEAMS) if (k !== my && !sees) assert.equal(v.teams[k].draft, null, `${where}: sent the other team’s picks`);
             kindsIn(v, VIEW_SHAPE.maps, kinds);
             if (step % 3 === 0) {
@@ -190,6 +203,7 @@ describe('random games', () => {
               state.viewAt = now;
               assert.doesNotThrow(render, `${where}: the screen broke`);
               assert.ok(page().length > 0);
+              assert.deepEqual(focusClashes(page()), [], `${where}: two controls focus can’t tell apart`);
             }
           }
         });

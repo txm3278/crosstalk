@@ -48,10 +48,21 @@ export interface View {
   phase: Phase;
   round: number;
   maxRounds: number;
-  settings: { packs: string[]; timer: number; clockFrom: 'first' | 'start'; pause: boolean; customCount: number; custom: string[] | null; poolSize: number };
+  gameNo: number; // games started in this room so far, this one included
+  settings: {
+    packs: string[];
+    timer: number;
+    clockFrom: 'first' | 'start';
+    pause: boolean;
+    stakes: number; // intercepts that win, and fumbles that lose: 2 or 3
+    customCount: number;
+    custom: string[] | null;
+    poolSize: number;
+    unused: number; // words in the pool not yet dealt in this room tonight
+  };
   deadlineIn: number | null;
   pausedLeft: number | null; // ms left on a clock the host has paused
-  players: Record<string, { name: string; team: TeamKey | null; online: boolean }>;
+  players: Record<string, { name: string; team: TeamKey | null; online: boolean; mark: string }>; // mark: a symbol the player picked, or ''
   spectators: string[];
   seers: string[]; // people watching whom the host lets see both teams' secrets this game
   teams: Record<TeamKey, TeamView>;
@@ -69,6 +80,11 @@ export interface View {
   };
   asks: { id: string; team: TeamKey }[] | null;
   myAsk: TeamKey | null;
+  myPred: Record<TeamKey, Code> | null; // someone watching: their own guesses at both codes this round
+  predRound: { id: string; okA: boolean | null; okB: boolean | null }[] | null; // at the results: how the people watching did (null: no guess)
+  predTally: { id: string; name: string; right: number; tried: number }[] | null; // this game's codes guessed by people watching
+  votes: { clue: string; n: number }[] | null; // after a game: best-clue votes, most first; a clue is 'A:2:0' (team, round, which)
+  myVote: string | null;
 }
 /** What the screen remembers in this tab only. */
 export type Local = Record<string, any>;

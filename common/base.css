@@ -47,7 +47,14 @@ select{width:auto}
 .or{display:flex;align-items:center;gap:10px;color:var(--mute);font-size:14px}.or::before,.or::after{content:"";flex:1;height:1px;background:var(--line)}
 .err{color:var(--bad);font-weight:600;margin:0}
 /* arriving from an invite link (setup.js adds .invited): joining comes first, creating a room second */
-.enter.invited>*{order:4}.enter.invited>.field{order:0}.enter.invited>.joinrow{order:1}.enter.invited>.or{order:2}.enter.invited>[data-act=create]{order:3}
+.enter.invited>*{order:4}.enter.invited>.field,.enter.invited>.marks{order:0}.enter.invited>.joinrow{order:1}.enter.invited>.or{order:2}.enter.invited>[data-act=create]{order:3}
+/* the symbol shown by your name (setup.js adds it under the name field), folded away until opened */
+.marks summary{cursor:pointer;font-weight:600;font-size:15px;min-height:32px;display:flex;flex-wrap:wrap;align-items:center;gap:0 6px}
+.marks summary small{font-weight:500}
+.marklist{display:flex;flex-wrap:wrap;gap:6px;padding:8px 0 2px}
+.markpick{width:44px;height:44px;padding:0;border-radius:12px;border:2px solid var(--line);background:var(--panel);font-size:22px;line-height:1;cursor:pointer}
+.markpick:hover{border-color:color-mix(in srgb,var(--ink) 40%,var(--line))}
+.markpick[aria-pressed=true]{border-color:var(--ink);background:color-mix(in srgb,var(--sun) 40%,var(--panel))}
 .demo{grid-area:demo;background:var(--win);color:var(--wink);border-radius:28px;padding:clamp(18px,3vw,30px);box-shadow:0 24px 60px -30px rgba(20,10,40,.7)}
 .rules{grid-area:rules;background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:6px 20px}
 .rules summary{cursor:pointer;font-weight:700;font-size:19px;padding:12px 0}
@@ -113,6 +120,10 @@ select{width:auto}
 .dot{width:9px;height:9px;border-radius:50%;background:color-mix(in srgb,var(--ink) 25%,transparent);flex:none}.dot.on{background:#2fbf6b}
 .x{background:none;white-space:nowrap;padding:0 4px;border:0;color:var(--mute);text-decoration:underline;text-underline-offset:3px;cursor:pointer;min-height:44px;font-size:15px}
 .pgroup{margin-bottom:10px}.pgroup h4{margin:0 0 4px;display:flex;align-items:center;gap:8px;font-size:16px}
+/* the symbol a player picked, before their name (markHtml in profile.js) */
+.mark{display:inline-block;margin-right:.25em;line-height:1;font-style:normal}
+/* the host's way to take everyone to another game, between games (moveRoomBox in games.js) */
+.moveroom{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;margin-top:16px}
 
 /* chat */
 .chat{display:flex;flex-direction:column;height:min(420px,60vh);padding:0;overflow:hidden}
@@ -122,6 +133,11 @@ select{width:auto}
 .chatin{display:flex;align-items:stretch;gap:8px;padding:10px;border-top:1px solid var(--line)}
 .chatin input[type=text]{flex:1 1 auto;width:auto;min-width:0}
 .chatin .btn{flex:none;min-height:46px}
+/* quick reactions above the message box (reactionsBar in chat.js) */
+.reacts{display:flex;flex-wrap:wrap;gap:6px;padding:8px 10px 0;border-top:1px solid var(--line)}
+.reacts+.chatin{border-top:0}
+.react{min-width:44px;min-height:40px;border-radius:10px;border:1px solid var(--line);background:transparent;font-size:20px;line-height:1;cursor:pointer}
+.react:hover{background:color-mix(in srgb,var(--ink) 8%,transparent)}
 
 /* tonight's scoreboard */
 .tally{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 10px}
@@ -132,7 +148,8 @@ select{width:auto}
 .tonight .actions{margin-top:10px}
 .prefs{display:flex;justify-content:flex-end}
 
-#toast{position:fixed;left:50%;bottom:max(20px,env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:12px 18px;border-radius:12px;font-weight:600;max-width:min(92vw,480px);z-index:20;box-shadow:0 10px 30px rgba(0,0,0,.3)}
+/* at the top in every game, where a phone's keyboard can't cover it */
+#toast{position:fixed;left:50%;top:max(16px,env(safe-area-inset-top));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:12px 18px;border-radius:12px;font-weight:600;max-width:min(92vw,480px);z-index:20;box-shadow:0 10px 30px rgba(0,0,0,.3)}
 @media (prefers-reduced-motion:no-preference){
   #toast:not([hidden]){animation:toastin .22s ease-out}
   #toast.out{animation:toastout .2s ease-in both}

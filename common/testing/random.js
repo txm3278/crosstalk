@@ -1,6 +1,8 @@
 // Helpers for tests that play random games: a seeded random number generator,
 // so a failing game can be replayed, and ways to look through a view.
 
+import { KEY_ATTRS } from '../dom.js';
+
 /** A seeded random number generator (mulberry32): the same seed gives the same game. */
 export function seeded(seed) {
   let a = seed >>> 0;
@@ -67,4 +69,25 @@ export function shapeProblems(kinds, { numbers = [], oneOf = {}, text = [], flag
     for (const k of seen) if (k !== 'null' && !tests.some((t) => t(k))) problems.push(`${key}: holds ${k.length > 40 ? k.slice(0, 40) + '…' : k}`);
   }
   return problems;
+}
+
+/**
+ * Controls on a drawn screen that focusKey (common/dom.js) can't tell apart. After a rebuild, focus
+ * goes back to the first match, so pressing Enter again would press a different button.
+ * @param {string} html the screen's HTML @returns {string[]} the selectors shared by two controls or more
+ */
+export function focusClashes(html) {
+  const seen = new Set();
+  const twice = new Set();
+  for (const [, tag, attrs] of html.matchAll(/<(button|input|select|textarea|a)\b([^>]*)>/g)) {
+    const a = Object.fromEntries([...attrs.matchAll(/([\w-]+)="([^"]*)"/g)].map(([, k, v]) => [k, v]));
+    if (a.id) continue; // found by its id
+    const key = KEY_ATTRS.filter((k) => `data-${k}` in a)
+      .map((k) => `[data-${k}="${a['data-' + k]}"]`)
+      .join('');
+    if (!key) continue; // not given focus back at all
+    if (seen.has(tag + key)) twice.add(tag + key);
+    seen.add(tag + key);
+  }
+  return [...twice];
 }
