@@ -3,7 +3,7 @@
 // focus and the chat scroll position intact across rebuilds.
 // Anything another player typed (names, chat) goes through esc() first.
 import {
-  SEATS, OTHER, SEAT_NAMES as SN, SIZE, HAND, HOME, legalCells, linked, cellAt, rankOf, suitOf, rankName, cardName, SUIT_SYMBOLS,
+  SEATS, OTHER, SEAT_NAMES as SN, SIZE, HAND, HOME, legalCells, linked, cellAt, rankOf, suitOf, rankName, cardName, cardLabel, SUIT_SYMBOLS,
 } from './rules.js';
 import { local, load } from '../../common/storage.js';
 import { soundOn } from '../../common/sound.js';
@@ -32,9 +32,13 @@ const armed = (key) => {
 const SIGNAL = '<span class="sig" aria-hidden="true">●</span>';
 
 // What the fields of a view may hold, so a doctored view can't put markup on the page or break it (see coerceView).
-const VIEW_SHAPE = {
-  numbers: ['depth', 'deck', 'discards', 'cell', 'round', 'cols', 'games', 'draws', 'won', 'played', 'spaces', 'ts', 'wait'],
+export const VIEW_SHAPE = {
+  numbers: ['depth', 'held', 'deck', 'discards', 'cell', 'round', 'cols', 'games', 'draws', 'won', 'played', 'spaces', 'ts', 'wait'],
   oneOf: { seat: SEATS, mySeat: SEATS, turn: SEATS, winner: [...SEATS, 'draw'], phase: ['lobby', 'opening', 'play', 'over'], kind: ['open', 'play', 'discard'] },
+  text: ['room', 'host', 'me', 'name', 'watchers', 'hand', 'mine', 'reason', 'card', 'took', 'from', 'text', 'R', 'B'],
+  flags: ['online', 'left', 'underdog'],
+  maps: ['players', 'seats', 'counts', 'down', 'spaces', 'cards', 'names'],
+  groups: ['board', 'opening', 'last', 'final', 'stats', 'chat', 'under'],
 };
 const CARD = /^(?:[2-9]|1[0-4])[hdsc]$/; // rank 2 to 14 (ace), then the suit
 const realCard = (c) => (typeof c === 'string' && CARD.test(c) ? c : null);
@@ -87,7 +91,7 @@ function face(card, extra = '') {
   return `<span class="pc ${red ? 'r' : 'k'} ${extra}">${rankName(rankOf(card))}<i>${SUIT_SYMBOLS[suitOf(card)]}</i></span>`;
 }
 const back = () => '<span class="pc back"></span>';
-const short = (card) => (card ? rankName(rankOf(card)) + SUIT_SYMBOLS[suitOf(card)] : 'card');
+const short = (card) => (card ? cardLabel(card) : 'card');
 
 /** Who sat in a seat: during play the current player; after a game, whoever played it. */
 const seatId = (/** @type {View} */ V, seat) => (V.phase === 'over' && V.final ? V.final[seat] : V.seats[seat]);
@@ -105,10 +109,12 @@ function seatPlayer(/** @type {View} */ V, seat) {
 function header(/** @type {View} */ V) {
   const score = (s) => {
     const c = V.counts[s];
-    const left = c.hand + c.deck;
-    const who = V.seats[s] ? esc(nameOf(V, V.seats[s])) : 'empty seat';
+    const left = c.held + c.deck;
+    const id = seatId(V, s); // after a game, whoever played that color, even if they've gone
+    const name = V.players[id]?.name || (V.phase === 'over' && V.final?.names?.[s]);
+    const who = name ? esc(name) : 'empty seat';
     return `<div class="score s${s}${V.turn === s ? ' turn' : ''}"><span class="sw"></span>
-      <span><b>${SN[s]}</b> <small>${who}${V.seats[s] === V.me ? ' (you)' : ''}</small></span>
+      <span><b>${SN[s]}</b> <small>${who}${id && id === V.me ? ' (you)' : ''}</small></span>
       ${V.phase === 'lobby' ? '' : `<b class="n" title="Spaces held">${esc(V.spaces[s])}</b><small>spaces · ${esc(left)} card${left === 1 ? '' : 's'} left</small>`}</div>`;
   };
   return `<header class="bar"><span class="brand">Outrank</span>

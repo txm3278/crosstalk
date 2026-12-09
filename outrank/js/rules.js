@@ -326,6 +326,8 @@ const ACTIONS = {
     if (!isHost) return 'Only the host can remove players.';
     const target = String(a.id);
     if (target === S.host || !has(S.players, target)) return 'Can’t remove that player.';
+    const p = S.players[target];
+    if ((S.phase === 'opening' || S.phase === 'play') && p.seat && p.online) return `${p.name} is playing: you can remove them if they go offline.`;
     delete S.players[target]; // a seat left empty mid-game can be taken by someone watching
   },
 
@@ -452,7 +454,7 @@ export function viewFor(S, id, now = Date.now()) {
     };
   }
   const counts = {};
-  for (const s of SEATS) counts[s] = { hand: S.hands[s].length, deck: S.decks[s].length, discards: S.discards[s] };
+  for (const s of SEATS) counts[s] = { held: S.hands[s].length, deck: S.decks[s].length, discards: S.discards[s] };
   return {
     room: S.room,
     host: S.host,

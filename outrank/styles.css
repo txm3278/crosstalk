@@ -71,7 +71,6 @@ button.cell{cursor:pointer}
 .score.turn{box-shadow:inset 0 0 0 2px var(--t)}
 .score b.n{font:800 20px/1 var(--body)}
 .score small{color:var(--mute);font-size:13px}
-.turnline{display:inline-flex;align-items:center;gap:8px;font-weight:700;padding:6px 12px;border-radius:99px;background:var(--tsoft);color:var(--ttext)}
 .lastmove{font-size:15px}
 
 /* lobby seats */

@@ -406,7 +406,7 @@ describe('players and secrets', () => {
     assert.deepEqual(red.hand, S.hands.R);
     assert.ok(!JSON.stringify(black).includes(JSON.stringify(S.hands.R)));
     assert.equal(watcher.hand, null);
-    assert.equal(black.counts.R.hand, S.hands.R.length);
+    assert.equal(black.counts.R.held, S.hands.R.length);
     assert.ok(!('decks' in black), 'deck order never leaves the host');
   });
 
@@ -448,6 +448,16 @@ describe('players and secrets', () => {
     normalizeState(S);
     assert.equal(S.stats.games, 0);
     assert.deepEqual(S.lastPlayed, { R: null, B: null });
+  });
+
+  test('mid-game, the host can remove a player only once they’re offline, and someone watching at any time', () => {
+    const S = opened();
+    refused(S, 'h', { type: 'kick', id: 'b' });
+    ok(S, 'h', { type: 'kick', id: 'w' });
+    S.players.b.online = false;
+    S.players.b.offlineAt = Date.now();
+    ok(S, 'h', { type: 'kick', id: 'b' });
+    assert.ok(!seated(S, 'B'));
   });
 
   test('odd actions are refused without breaking anything', () => {

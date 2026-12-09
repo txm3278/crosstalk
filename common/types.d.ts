@@ -54,20 +54,21 @@ export interface Keys {
 }
 
 export type PlayerMsg =
-  | { t: 'hello'; cid: string; name: string }
+  | { t: 'hello'; cid: string; name: string; b?: number }
   | { t: 'act'; a: Action }
   | { t: 'ping' }
   | { t: 'bye' }
   | { t: 'handoff-ok'; n: string };
 
 export type HostMsg =
-  | { t: 'state'; v: object }
+  | { t: 'state'; v: object; b?: number }
   | { t: 'err'; msg: string }
   | { t: 'pong' }
   | { t: 'kicked' }
   | { t: 'full' }
   | { t: 'replaced' }
-  | { t: 'handoff'; s: BaseState; n: string; at: number }
+  | { t: 'outdated'; who: 'you' | 'host' }
+  | { t: 'handoff'; s: BaseState; n: string; at: number; b?: number }
   | { t: 'handoff-go'; n: string }
   | { t: 'handoff-cancel'; n: string };
 

@@ -3,7 +3,7 @@
 import { test, describe, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { page } from '../../common/testing/dom-stub.js';
-import { newGame, addPlayer, act, viewFor, members, TEAMS } from '../js/rules.js';
+import { newGame, addPlayer, act, viewFor, members, shiftClock, TEAMS } from '../js/rules.js';
 import { state, render, cleanView } from '../js/ui.js';
 
 /** Draws the screen as player `id` sees it, through the same cleaning as a view from the network. */
@@ -86,5 +86,21 @@ describe('Crosstalk screens', () => {
     const alone = draw(S, enc, t + 15000);
     assert.match(alone, /you decode and lock in for your team/);
     assert.ok(alone.includes('data-act="lock"'));
+  });
+
+  test('messages already read don’t show as unread again after a hand-off moves the clock', () => {
+    const S = started();
+    act(S, 'p2', { type: 'chat', text: 'hello' });
+    act(S, 'p4', { type: 'chat', text: 'hi all' });
+    const badge = (html) => (html.match(/data-tab="all">[^<]*<span class="badge"[^>]*>(\d+)/) || [])[1] || '0';
+    assert.equal(badge(draw(S, 'p3')), '2'); // Sam reads the team tab: two unread in the room
+    state.local.tab = 'all';
+    draw(S, 'p3'); // reads them
+    state.local.tab = 'team';
+    assert.equal(badge(draw(S, 'p3')), '0');
+    shiftClock(S, 60000); // a hand-off to a host whose clock is a minute ahead
+    assert.equal(badge(draw(S, 'p3')), '0');
+    act(S, 'p2', { type: 'chat', text: 'new' });
+    assert.equal(badge(draw(S, 'p3')), '1');
   });
 });

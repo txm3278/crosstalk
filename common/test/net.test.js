@@ -2,7 +2,8 @@
 // Each test opens a room in one fake browser and joins from others. Run with: node --test
 import { test, describe, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { resetNetwork, dropNext, rawClient, failSignIn } from '../testing/fake-peer.js';
+import { resetNetwork, dropNext, rawClient, failSignIn, Peer } from '../testing/fake-peer.js';
+import { BUILD } from '../version.js';
 import { keysFor } from '../storage.js';
 import * as outrank from '../../outrank/js/rules.js';
 
@@ -52,7 +53,13 @@ async function room() {
   return { H, P };
 }
 
-const hello = (c, cid, name = 'Raw') => c.conn.send({ t: 'hello', cid, name });
+const hello = (c, cid, name = 'Raw', b = BUILD) => c.conn.send({ t: 'hello', cid, name, b });
+/** A stand-in host that answers every hello with `reply`, to play a host on another build. */
+function fakeHost(reply) {
+  const peer = new Peer(roomPeer);
+  peer.on('connection', (c) => c.on('data', (m) => m.t === 'hello' && c.send(reply)));
+  return peer;
+}
 const playerCount = (b) => Object.keys(b.view.players).length;
 
 beforeEach(() => {
@@ -320,6 +327,100 @@ describe('host hand-off', () => {
     assert.match(copy.status, /another tab/);
     H.net.send({ type: 'chat', text: 'from the real host' });
     assert.equal(saved().chat.at(-1).text, 'from the real host');
+  });
+});
+
+describe('sending', () => {
+  test('a double click sends an action once', async () => {
+    const { H, P } = await room();
+    for (const b of [H, P]) {
+      b.net.send({ type: 'chat', text: 'hi from ' + b.view.me });
+      b.net.send({ type: 'chat', text: 'hi from ' + b.view.me });
+    }
+    tick(20);
+    assert.equal(H.view.chat.length, 2);
+    tick(700);
+    P.net.send({ type: 'chat', text: 'hi from ' + P.view.me });
+    tick(20);
+    assert.equal(H.view.chat.length, 3, 'the same action later is sent again');
+  });
+});
+
+describe('versions', () => {
+  test('a player on an older page is told to update, and isn’t let in', async () => {
+    const { H } = await room();
+    const raw = rawClient(roomPeer);
+    tick(5);
+    hello(raw, token(7), 'Old', BUILD - 1);
+    tick(400);
+    assert.ok(raw.got.some((m) => m.t === 'outdated' && m.who === 'you'));
+    assert.ok(!raw.got.some((m) => m.t === 'state'), 'they never see the game');
+    assert.ok(raw.closed());
+    assert.equal(playerCount(H), 2);
+  });
+
+  test('a page from before build numbers gets an error it understands', async () => {
+    await room();
+    const raw = rawClient(roomPeer);
+    tick(5);
+    raw.conn.send({ t: 'hello', cid: token(7), name: 'Old' });
+    tick(400);
+    assert.ok(raw.got.some((m) => m.t === 'err' && /out of date/.test(m.msg)));
+  });
+
+  test('a player on a newer page waits, and the host is asked to reload, once in a while', async () => {
+    const { H } = await room();
+    for (let i = 0; i < 3; i++) {
+      const raw = rawClient(roomPeer);
+      tick(5);
+      hello(raw, token(7), 'New', BUILD + 1);
+      tick(400);
+      assert.ok(raw.got.some((m) => m.t === 'outdated' && m.who === 'host'));
+      tick(8000);
+    }
+    assert.equal(H.toasts.filter((m) => /newer version/.test(m)).length, 1);
+    assert.equal(playerCount(H), 2);
+  });
+
+  test('every state carries the build, and a player ignores views from an older host', async () => {
+    const { P } = await room();
+    assert.equal(P.status, '');
+    resetNetwork();
+    fakeHost({ t: 'state', v: { me: 'x', players: {} } }); // a host from before build numbers
+    const Q = await browser();
+    Q.net.join({ cid: token(3), name: 'Quinn', room: null, host: false }, ROOM);
+    tick(20);
+    assert.equal(Q.view, null);
+    assert.match(Q.status, /host’s page is out of date/);
+  });
+
+  test('an out-of-date player fetches fresh files and reloads, at most once every two minutes', async () => {
+    const fetched = [];
+    let reloads = 0;
+    globalThis.location = /** @type {any} */ ({ origin: 'https://site', pathname: '/outrank/', reload: () => reloads++ });
+    mock.method(performance, 'getEntriesByType', () => [{ name: 'https://site/outrank/js/ui.js' }, { name: 'https://cdn.example/peerjs.min.js' }]);
+    mock.method(globalThis, 'fetch', async (u, o) => fetched.push([u, o.cache]));
+    try {
+      fakeHost({ t: 'outdated', who: 'you' });
+      const P = await browser();
+      P.net.join({ cid: token(2), name: 'Pat', room: null, host: false }, ROOM);
+      tick(20);
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+      assert.deepEqual(fetched, [['/outrank/', 'reload'], ['https://site/outrank/js/ui.js', 'reload']]);
+      assert.equal(reloads, 1);
+      assert.equal(P.left, 0, 'they’re still in the room, so the reload rejoins it');
+      assert.ok(window.sessionStorage.getItem(keysFor(`b${copies}-`).me), 'who they are is kept for the reload');
+
+      const again = await browser(`b${copies}-`); // the reloaded page, still served old files
+      again.net.join({ cid: token(2), name: 'Pat', room: null, host: false }, ROOM);
+      tick(20);
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+      assert.equal(reloads, 1, 'no reload loop');
+      assert.match(again.status, /Reload it to keep playing/);
+    } finally {
+      delete globalThis.location;
+      mock.restoreAll();
+    }
   });
 });
 
