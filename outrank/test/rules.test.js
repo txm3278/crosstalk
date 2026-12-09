@@ -3,7 +3,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   act, viewFor, newGame, addPlayer, normalizeState, deckFor, legalCells, linked, spaces, cellAt, rankOf, seated, openingCols,
-  shiftClock, removable, OTHER, HOME, SIZE, TAKEOVER_AFTER,
+  shiftClock, removable, OTHER, HOME, SIZE, TAKEOVER_AFTER, LOG_MAX,
 } from '../js/rules.js';
 
 /** A lobby with a host on Red, Bo on Black and Cy watching. */
@@ -273,7 +273,10 @@ describe('a whole game', () => {
       assert.equal(S.phase, 'over');
       const n = spaces(S.board);
       assert.ok(n.R + n.B <= 25);
-      assert.equal(S.winner, n.R === n.B ? 'draw' : n.R > n.B ? 'R' : 'B');
+      // level on spaces: more spaces linked to home wins, then fewer discards
+      const l = { R: linked(S.board, 'R').size, B: linked(S.board, 'B').size }, d = S.discards;
+      const level = n.R === n.B ? (l.R !== l.B ? (l.R > l.B ? 'R' : 'B') : d.R !== d.B ? (d.R < d.B ? 'R' : 'B') : 'draw') : null;
+      assert.equal(S.winner, level || (n.R > n.B ? 'R' : 'B'));
       assert.equal(S.stats.games, 1);
       assert.deepEqual([S.final.R, S.final.B], ['h', 'b']);
     }
@@ -502,3 +505,144 @@ describe('players and secrets', () => {
     assert.deepEqual(OTHER, { R: 'B', B: 'R' });
   });
 });
+
+/**
+ * A game that ends on the next two moves: both players discard their last
+ * card. `cells` are [seat, row, col] spaces held at the end; `discards` are
+ * each player's discards before those two.
+ */
+function ending(cells, { discards = { R: 0, B: 0 }, tiebreak = true } = {}) {
+  const S = lobby();
+  ok(S, 'h', { type: 'settings', tiebreak });
+  ok(S, 'h', { type: 'start' });
+  Object.assign(S, { phase: 'play', opening: null, turn: 'R', board: Array(SIZE * SIZE).fill(null), hands: { R: ['2h'], B: ['2s'] }, decks: { R: [], B: [] }, discards: { ...discards } });
+  for (const [seat, row, col] of cells) S.board[cellAt(row, col)] = { card: seat === 'R' ? '9h' : '9s', seat, depth: 1, under: [] };
+  ok(S, 'h', { type: 'discard', card: '2h' });
+  ok(S, 'b', { type: 'discard', card: '2s' });
+  assert.equal(S.phase, 'over');
+  return S;
+}
+
+describe('a tie on spaces', () => {
+  // Red holds 3 spaces, one cut off from home; Black holds 3, all linked.
+  const cutOff = [['R', 4, 0], ['R', 4, 1], ['R', 2, 2], ['B', 0, 0], ['B', 0, 1], ['B', 0, 2]];
+  const linkedPairs = [['R', 4, 0], ['R', 4, 1], ['B', 0, 0], ['B', 0, 1]];
+
+  test('goes to whoever has more spaces still linked to home', () => {
+    const S = ending(cutOff);
+    assert.equal(S.winner, 'B');
+    assert.match(S.reason, /Both players hold 3 spaces\. Tiebreak: Black has 3 still linked to home, Red 2\./);
+    assert.equal(S.stats.draws, 0);
+    assert.equal(S.stats.players.b.won, 1);
+  });
+
+  test('then to whoever discarded fewer cards', () => {
+    const S = ending(linkedPairs, { discards: { R: 2, B: 0 } });
+    assert.equal(S.winner, 'B');
+    assert.match(S.reason, /2 of them linked to home\. Tiebreak: Black discarded 1 card, Red 3 cards\./);
+  });
+
+  test('and is a draw when those are level too', () => {
+    const S = ending(linkedPairs);
+    assert.equal(S.winner, 'draw');
+    assert.match(S.reason, /each discarded 1 card\./);
+    assert.equal(S.stats.draws, 1);
+  });
+
+  test('the host can turn the tiebreak off between games, leaving a draw', () => {
+    const S = ending(cutOff, { tiebreak: false });
+    assert.equal(S.winner, 'draw');
+    assert.equal(S.reason, 'Both players hold 3 spaces.');
+    refused(S, 'b', { type: 'settings', tiebreak: true });
+    refused(S, 'h', { type: 'settings', tiebreak: 'yes' });
+    ok(S, 'h', { type: 'settings', tiebreak: true });
+    ok(S, 'h', { type: 'start' });
+    refused(S, 'h', { type: 'settings', tiebreak: false });
+    assert.equal(viewFor(S, 'b').settings.tiebreak, true);
+  });
+
+  test('a clear win on spaces is unchanged', () => {
+    const S = ending([['R', 4, 0], ['R', 4, 1], ['B', 0, 0]]);
+    assert.equal(S.winner, 'R');
+    assert.equal(S.reason, 'Red holds 2 spaces to Black’s 1.');
+  });
+});
+
+describe('the move log', () => {
+  test('numbers each move, keeps the latest few, and starts over each game', () => {
+    const S = opened('5h', '9s');
+    assert.deepEqual(S.log.map((m) => [m.n, m.kind]), [[1, 'open']]);
+    for (let i = 0; i < LOG_MAX + 3 && S.phase === 'play'; i++) autoMove(S);
+    assert.equal(S.log.length, LOG_MAX);
+    assert.equal(S.log[S.log.length - 1].n, LOG_MAX + 4);
+    assert.deepEqual(viewFor(S, 'w').log.map((m) => m.n), S.log.map((m) => m.n), 'watchers see it too');
+    ok(S, 'h', { type: 'reset' });
+    assert.deepEqual(S.log, []);
+    ok(S, 'h', { type: 'start' });
+    assert.deepEqual(S.log, []);
+  });
+
+  test('a discard in the log stays face down to everyone but the player who made it', () => {
+    const S = opened('5h', '9s');
+    const card = S.hands[S.turn][0], seat = S.turn;
+    ok(S, idOf[seat], { type: 'discard', card });
+    const entry = (id) => viewFor(S, id).log.find((m) => m.kind === 'discard');
+    assert.equal(entry(idOf[seat]).card, card);
+    assert.equal(entry(idOf[OTHER[seat]]).card, null);
+    assert.equal(entry('w').card, null);
+  });
+});
+
+describe('rematches', () => {
+  test('either player can ask to play again, and the next game starts once both have', () => {
+    const S = ending([['R', 4, 0], ['B', 0, 0], ['B', 0, 1]]);
+    refused(S, 'w', { type: 'rematch' });
+    ok(S, 'b', { type: 'rematch' });
+    assert.equal(S.phase, 'over');
+    assert.deepEqual(viewFor(S, 'h').rematch, { R: false, B: true });
+    ok(S, 'b', { type: 'rematch', want: false });
+    assert.deepEqual(viewFor(S, 'h').rematch, { R: false, B: false });
+    ok(S, 'b', { type: 'rematch' });
+    ok(S, 'h', { type: 'rematch' });
+    assert.equal(S.phase, 'opening');
+    assert.equal(viewFor(S, 'h').rematch, null);
+    refused(S, 'h', { type: 'rematch' });
+  });
+
+  test('the second yes waits until both players are online, so nobody is left waiting on a yes already given', () => {
+    const S = ending([['R', 4, 0], ['B', 0, 0], ['B', 0, 1]]);
+    ok(S, 'b', { type: 'rematch' });
+    S.players.b.online = false;
+    assert.match(act(S, 'h', { type: 'rematch' }), /Black needs a player online/);
+    assert.deepEqual(S.rematch, { R: false, B: true });
+    S.players.b.online = true;
+    ok(S, 'h', { type: 'rematch' });
+    assert.equal(S.phase, 'opening');
+  });
+
+  test('a change of players at the table starts the asking over', () => {
+    const S = ending([['R', 4, 0], ['B', 0, 0], ['B', 0, 1]]);
+    ok(S, 'b', { type: 'rematch' });
+    S.players.h.online = false;
+    ok(S, 'w', { type: 'seat', seat: 'R' });
+    assert.deepEqual(S.rematch, { R: false, B: false });
+    ok(S, 'w', { type: 'rematch' });
+    ok(S, 'b', { type: 'rematch' });
+    assert.equal(S.phase, 'opening', 'Cy plays Bo');
+  });
+
+  test('games saved before these load with the tiebreak on and an empty log', () => {
+    const S = opened();
+    delete S.settings;
+    delete S.rematch;
+    delete S.log;
+    delete S.moves;
+    normalizeState(S);
+    assert.equal(S.settings.tiebreak, true);
+    assert.deepEqual(S.rematch, { R: false, B: false });
+    assert.deepEqual(S.log, []);
+    autoMove(S);
+    assert.equal(S.log[0].n, 1);
+  });
+});
+

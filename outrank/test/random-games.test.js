@@ -17,8 +17,9 @@ const STEPS = 400;
 /** Nonsense a doctored page might send. */
 function junk(rng) {
   const values = [null, 0, -1, 99, 'x', '5h', '__proto__', [], {}, true, 1e9];
-  const types = ['play', 'discard', 'open', 'seat', 'start', 'reset', 'kick', 'swap', 'chat', 'handoff', 'nope'];
-  return { type: pick(rng, types), card: pick(rng, values), cell: pick(rng, values), col: pick(rng, values), seat: pick(rng, values), id: pick(rng, values), text: pick(rng, values), swap: pick(rng, values) };
+  const types = ['play', 'discard', 'open', 'seat', 'start', 'reset', 'kick', 'swap', 'chat', 'handoff', 'rematch', 'settings', 'nope'];
+  return { type: pick(rng, types), card: pick(rng, values), cell: pick(rng, values), col: pick(rng, values), seat: pick(rng, values), id: pick(rng, values), text: pick(rng, values), swap: pick(rng, values),
+    want: pick(rng, values), tiebreak: pick(rng, values) };
 }
 
 /**
@@ -62,7 +63,10 @@ function play(rng, check) {
       const watcher = pick(rng, Object.keys(S.players).filter((id) => !S.players[id].seat));
       if (watcher) run(watcher, { type: 'seat', seat: pick(rng, [...SEATS, null]) });
     } else if (S.phase === 'lobby' || S.phase === 'over') {
-      if (rng() < 0.2) run(S.host, { type: 'reset' });
+      const r2 = rng();
+      if (r2 < 0.1) run(S.host, { type: 'settings', tiebreak: rng() < 0.7 });
+      else if (r2 < 0.25) run(S.host, { type: 'reset' });
+      else if (r2 < 0.55 && S.phase === 'over') run(seated(S, pick(rng, SEATS)) || S.host, { type: 'rematch', want: rng() < 0.85 });
       else run(S.host, { type: 'start', swap: rng() < 0.5 });
     } else if (S.phase === 'opening') {
       for (const seat of SEATS) {

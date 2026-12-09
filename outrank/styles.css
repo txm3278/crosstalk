@@ -101,3 +101,15 @@ button.cell{cursor:pointer}
   .watchers .btn{margin-left:0}
 }
 .seat em{font-style:normal;font-size:13px;padding:1px 7px;border-radius:99px;background:color-mix(in srgb,var(--ink) 10%,transparent)}
+/* the move log, reactions, the head-to-head line and the tiebreak setting */
+.movelog ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:5px;font-size:14px}
+.movelog .mn{display:inline-block;min-width:2em;color:var(--mute);font-variant-numeric:tabular-nums}
+.reacts{display:flex;flex-wrap:wrap;gap:6px;padding:8px 10px 0;border-top:1px solid var(--line)}
+.reacts+.chatin{border-top:0}
+.react{min-width:44px;min-height:40px;border-radius:10px;border:1px solid var(--line);background:transparent;font-size:20px;line-height:1;cursor:pointer}
+.react:hover{background:color-mix(in srgb,var(--ink) 8%,transparent)}
+.h2h{margin:12px 0 0;font-weight:600}
+.h2h b{font:400 22px/1 var(--disp);margin:0 2px}
+.setline{margin-top:14px}
+.setline.sel{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-weight:600}
+.setline select{max-width:100%}

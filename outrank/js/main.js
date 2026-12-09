@@ -2,7 +2,7 @@
 // game does), then handles Outrank's own buttons and forms, and plays sound cues.
 import * as net from '../../common/net.js';
 import * as rules from './rules.js';
-import { state, render, cleanView } from './ui.js';
+import { state, render, cleanView, moveText, REACTIONS } from './ui.js';
 import { toast } from '../../common/page.js';
 import { startPage } from '../../common/setup.js';
 import { announceMessage } from '../../common/dom.js';
@@ -31,6 +31,7 @@ const { confirmThen } = startPage({
     if (waits.length) setTimeout(() => state.view === v && render(), Math.min(...waits) + 50);
     soundsFor(before, v);
     readOutChat(before, v);
+    readOutMoves(before, v);
   },
 });
 
@@ -54,6 +55,14 @@ function soundsFor(before, after) {
   }
   if (newMessages(before.chat, after.chat).some((m) => m.from !== after.me)) play('chat');
   if (after.phase === 'lobby' && Object.keys(after.players).length > Object.keys(before.players).length) play('join');
+}
+
+/** Reads the other player's moves (and both opening cards) out to screen readers; someone watching hears every move. */
+function readOutMoves(before, after) {
+  if (!before || !after || before.room !== after.room) return;
+  let seen = before.log.length ? before.log[before.log.length - 1].n : 0;
+  if ((after.log.length ? after.log[after.log.length - 1].n : 0) < seen) seen = 0; // a new game numbers its moves from 1
+  for (const m of after.log) if (m.n > seen && (!m.seat || m.seat !== after.mySeat)) announceMessage(moveText(after, m, true));
 }
 
 /** Reads new chat messages from other people out to screen readers. */
@@ -100,6 +109,13 @@ document.addEventListener('click', (e) => {
   } else if (a === 'again') net.send({ type: 'start' });
   else if (a === 'swapagain') net.send({ type: 'start', swap: true });
   else if (a === 'endgame') confirmThen('endgame', () => net.send({ type: 'reset' }));
+  else if (a === 'rematch') net.send({ type: 'rematch', want: b.dataset.want !== '0' });
+  else if (a === 'react' && REACTIONS.some(([emoji]) => emoji === b.dataset.emoji)) net.send({ type: 'chat', text: b.dataset.emoji });
+});
+
+document.addEventListener('change', (e) => {
+  const el = /** @type {HTMLSelectElement} */ (e.target);
+  if (el.id === 'tiebreak') net.send({ type: 'settings', tiebreak: el.value === '1' });
 });
 
 document.addEventListener('submit', (e) => {

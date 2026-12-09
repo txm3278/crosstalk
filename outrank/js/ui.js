@@ -30,9 +30,9 @@ export const VIEW_SHAPE = {
   numbers: ['depth', 'held', 'deck', 'discards', 'cell', 'round', 'cols', 'games', 'draws', 'won', 'played', 'spaces', 'ts', 'n', 'wait'],
   oneOf: { seat: SEATS, mySeat: SEATS, turn: SEATS, winner: [...SEATS, 'draw'], phase: ['lobby', 'opening', 'play', 'over'], kind: ['open', 'play', 'discard'] },
   text: ['room', 'host', 'me', 'name', 'watchers', 'hand', 'mine', 'reason', 'card', 'took', 'from', 'text', 'R', 'B'],
-  flags: ['online', 'left', 'underdog'],
-  maps: ['players', 'seats', 'counts', 'down', 'spaces', 'cards', 'names'],
-  groups: ['board', 'opening', 'last', 'final', 'stats', 'chat', 'under'],
+  flags: ['online', 'left', 'underdog', 'tiebreak'],
+  maps: ['players', 'seats', 'counts', 'down', 'spaces', 'cards', 'names', 'rematch'],
+  groups: ['board', 'opening', 'last', 'log', 'final', 'stats', 'chat', 'under', 'settings'],
 };
 const CARD = /^(?:[2-9]|1[0-4])[hdsc]$/; // rank 2 to 14 (ace), then the suit
 const realCard = (c) => (typeof c === 'string' && CARD.test(c) ? c : null);
@@ -49,10 +49,13 @@ export function cleanView(view) {
       return x;
     });
   }
-  if (v.last) {
-    for (const k of ['card', 'took']) if (k in v.last) v.last[k] = realCard(v.last[k]);
-    if (v.last.cards) for (const s of SEATS) v.last.cards[s] = realCard(v.last.cards[s]);
-  }
+  const move = (m) => {
+    for (const k of ['card', 'took']) if (k in m) m[k] = realCard(m[k]);
+    if (m.cards) for (const s of SEATS) m.cards[s] = realCard(m.cards[s]);
+    return m;
+  };
+  if (v.last) move(v.last);
+  v.log = Array.isArray(v.log) ? v.log.filter((m) => m && typeof m === 'object').map(move) : [];
   if (v.opening) v.opening.mine = realCard(v.opening.mine);
   return v;
 }
@@ -90,12 +93,35 @@ const short = (card) => (card ? cardLabel(card) : 'card');
 /** Who sat in a seat: during play the current player; after a game, whoever played it. */
 const seatId = (/** @type {View} */ V, seat) => (V.phase === 'over' && V.final ? V.final[seat] : V.seats[seat]);
 
-/** "You", a name, or the color, for status lines. */
-function seatPlayer(/** @type {View} */ V, seat) {
+/** "You", a name, or the color, as plain text. */
+function whoPlays(/** @type {View} */ V, seat) {
   const id = seatId(V, seat);
   if (id && id === V.me) return 'You';
-  const name = V.players[id]?.name || (V.phase === 'over' && V.final?.names?.[seat]);
-  return name ? esc(name) : SN[seat];
+  return V.players[id]?.name || (V.phase === 'over' && V.final?.names?.[seat]) || SN[seat];
+}
+
+/** Where a space is, by row and column as it appears on this screen (turned for Black). */
+function placeOf(/** @type {View} */ V, cell) {
+  const n = V.mySeat === 'B' ? SIZE * SIZE - 1 - cell : cell;
+  return `row ${Math.floor(n / SIZE) + 1}, column ${(n % SIZE) + 1}`;
+}
+
+/**
+ * A move in words, as plain text: "Ana played the 7♥, taking your 5♠."
+ * Spoken (for screen readers): cards by name, and where the card went.
+ * @param {View} V @param {NonNullable<View['last']>} m
+ */
+export function moveText(V, m, spoken = false) {
+  const card = (c) => (spoken ? cardName(c) : short(c));
+  if (m.kind === 'open') {
+    const tie = m.cards.R && m.cards.B && rankOf(m.cards.R) === rankOf(m.cards.B);
+    return `Opening cards: Red ${m.cards.R ? card(m.cards.R) : 'card'}, Black ${m.cards.B ? card(m.cards.B) : 'card'}${tie ? ', a tie' : ''}.`;
+  }
+  const who = whoPlays(V, m.seat);
+  if (m.kind === 'discard') return `${who} discarded ${m.card ? 'the ' + card(m.card) : 'a card'}.`;
+  const where = spoken && Number.isInteger(m.cell) ? ` on ${placeOf(V, m.cell)}` : '';
+  const took = m.took ? `, taking ${seatId(V, OTHER[m.seat]) === V.me ? 'your' : SN[OTHER[m.seat]] + '’s'} ${card(m.took)}` : '';
+  return `${who} played the ${card(m.card)}${where}${took}.`;
 }
 
 // ---------------------------------------------------------------- header
@@ -217,10 +243,48 @@ function lastMove(/** @type {View} */ V) {
     const after = !tie ? '' : V.phase === 'opening' ? ' A tie, so both go again.' : ` Another tie with no room left, so a coin toss picked ${SN[V.turn] || 'who starts'}.`;
     return `<p class="lastmove mute">Opening cards: Red ${short(L.cards.R)}, Black ${short(L.cards.B)}.${after}</p>`;
   }
-  const who = seatPlayer(V, L.seat);
-  if (L.kind === 'discard') return `<p class="lastmove mute">${who} discarded ${L.card ? 'the ' + short(L.card) : 'a card'}.</p>`;
-  const took = L.took ? `, taking ${seatId(V, OTHER[L.seat]) === V.me ? 'your' : SN[OTHER[L.seat]] + '’s'} ${short(L.took)}` : '';
-  return `<p class="lastmove mute">${who} played the ${short(L.card)}${took}.</p>`;
+  return `<p class="lastmove mute">${esc(moveText(V, L))}</p>`;
+}
+
+/** The game's latest moves, newest first, so people watching or coming back can catch up. */
+function moveLog(/** @type {View} */ V) {
+  if (V.phase === 'lobby' || !V.log.length) return '';
+  const items = V.log.slice().reverse().map((m) => `<li><span class="mn">${esc(m.n)}</span>${esc(moveText(V, m))}</li>`).join('');
+  return `<section class="card movelog"><h3 class="ct">Latest moves</h3><ul>${items}</ul></section>`;
+}
+
+/** Games each of the two players sitting down has won tonight, from the scoreboard. */
+function headToHead(/** @type {View} */ V) {
+  const ids = SEATS.map((s) => V.seats[s]);
+  if (!V.stats.games || ids.some((id) => !id)) return '';
+  const won = (id) => V.stats.players[id]?.won || 0;
+  const draws = V.stats.draws ? ` · ${esc(V.stats.draws)} drawn` : '';
+  return `<p class="h2h" title="Games won tonight">Tonight: ${ids.map((id) => `<span class="pn">${esc(nameOf(V, id))}</span> <b>${esc(won(id))}</b>`).join(' · ')}${draws}</p>`;
+}
+
+/** Between games, the host chooses whether a game level on spaces is broken by a tiebreak. */
+function settingsLine(/** @type {View} */ V) {
+  const on = V.settings.tiebreak;
+  if (!isHost(V)) {
+    return `<p class="mute setline"><b>A tie on spaces:</b> ${on ? 'more spaces linked to home wins, then fewer discards' : 'stays a draw'}.</p>`;
+  }
+  return `<label class="sel setline">A tie on spaces <select id="tiebreak">${[['1', 'Break it: more spaces linked to home, then fewer discards'], ['0', 'Leave it as a draw']]
+    .map(([v, label]) => `<option value="${v}"${(v === '1') === on ? ' selected' : ''}>${label}</option>`).join('')}</select></label>`;
+}
+
+/** After a game: either player can ask to play again, and the next game starts once both have. The host can start it at once. */
+function rematchLine(/** @type {View} */ V) {
+  const R = V.rematch;
+  if (!R) return '';
+  const mine = V.mySeat, other = mine && OTHER[mine];
+  const who = (s) => (V.seats[s] ? esc(nameOf(V, V.seats[s])) : SN[s]);
+  if (mine && !isHost(V)) {
+    return R[mine]
+      ? `<button class="btn ghost" data-act="rematch" data-want="0">Not now</button><span class="mute">${SIGNAL} Waiting for ${who(other)} to say yes.</span>`
+      : `<button class="btn" data-act="rematch" data-want="1">Play again</button><span class="mute">${R[other] ? `${who(other)} wants a rematch.` : 'The next game starts once you both say yes.'}</span>`;
+  }
+  const asking = SEATS.filter((s) => R[s] && V.seats[s] && V.seats[s] !== V.me);
+  return asking.length ? `<span>${asking.map((s) => `${who(s)} wants a rematch.`).join(' ')}</span>` : '';
 }
 
 // ---------------------------------------------------------------- phases
@@ -250,6 +314,7 @@ function lobby(/** @type {View} */ V) {
     </div>
     <div class="seats">${seat('R')}${seat('B')}</div>
     <div class="watchers"><b>Watching:</b> ${watching || '<span class="mute">nobody</span>'}</div>
+    ${headToHead(V)}${settingsLine(V)}
     <div class="actions">${isHost(V) ? hostControls : `<p class="mute">Waiting for ${esc(nameOf(V, V.host))} to start the game.</p>`}</div>`;
 }
 
@@ -343,12 +408,13 @@ function over(/** @type {View} */ V) {
   const hostControls = `<button class="btn" data-act="again">Play again</button>
     <button class="btn ghost" data-act="swapagain">Swap colors and play again</button>
     <button class="btn ghost" data-act="reset">Back to the waiting room</button>`;
+  const rematch = rematchLine(V);
   return `<div class="banner ${w === 'draw' ? '' : 's' + esc(w)}"><h2>${title}</h2><p>${esc(V.reason)}</p>
       ${V.underdog ? '<span class="underdog">Underdog finish: won on a 2 or a 3!</span>' : ''}</div>
-    ${lastMove(V)}
+    ${headToHead(V)}${lastMove(V)}
     ${boardView(V)}
     ${nextSeats(V)}
-    <div class="actions">${isHost(V) ? hostControls : `<p class="mute">${esc(nameOf(V, V.host))} can start another game.</p>`}</div>`;
+    ${rematch && (V.mySeat && !isHost(V)) ? `<div class="actions">${rematch}</div>` : `<div class="actions">${isHost(V) ? hostControls : `<p class="mute">${esc(nameOf(V, V.host))} can start another game.</p>`}${rematch}</div>`}`;
 }
 
 /** After a game: anyone can sit in an empty seat, or one whose player is offline, for the next game. */
@@ -389,6 +455,9 @@ function playersCard(/** @type {View} */ V) {
   return `<section class="card"><h3 class="ct">Players</h3>${groups.join('')}</section>`;
 }
 
+// Quick reactions: each posts its emoji to the chat.
+export const REACTIONS = [['👏', 'Applause'], ['😮', 'Wow'], ['😂', 'Ha'], ['🔥', 'On fire'], ['😬', 'Yikes'], ['👍', 'Nice one']];
+
 function chat(/** @type {View} */ V, L) {
   const messages = V.chat.map((m) => {
     const p = V.players[m.from];
@@ -396,6 +465,7 @@ function chat(/** @type {View} */ V, L) {
   }).join('');
   return `<section class="card chat"><h3 class="ct">Chat</h3>
     <div id="chatlog" class="chatlog">${messages || '<p class="mute">Everyone in the room can read this.</p>'}</div>
+    <div class="reacts" role="group" aria-label="Quick reactions">${REACTIONS.map(([e, label]) => `<button class="react" type="button" data-act="react" data-emoji="${e}" aria-label="Send ${label} (${e})" title="${label}">${e}</button>`).join('')}</div>
     <form id="chatform" class="chatin" autocomplete="off">
       <input id="chatin" type="text" maxlength="240" aria-label="Message" placeholder="Message the room" value="${esc(L.chatin || '')}" data-keep>
       <button class="btn sm" type="submit">Send</button></form></section>`;
@@ -414,12 +484,12 @@ function scoreboard(/** @type {View} */ V) {
     ${canClear ? '<div class="actions"><button class="btn ghost sm" data-act="clearStats">Clear scoreboard</button></div>' : ''}</section>`;
 }
 
-const HOW_TO = `<section class="card howto"><h3 class="ct">How a turn works</h3><ol>
+const howTo = (/** @type {View} */ V) => `<section class="card howto"><h3 class="ct">How a turn works</h3><ol>
   <li>Play a card on an empty space or on a lower card, yours or theirs.</li>
   <li>It must sit in your home row or next to a space you hold that links home. Not diagonally.</li>
   <li>Or discard a card instead.</li>
   <li>Then draw back up to three, so you can plan your next move while the other player takes theirs.</li>
-  <li>When both run out of cards, most spaces wins.</li></ol></section>`;
+  <li>When both run out of cards, most spaces wins.${V.settings.tiebreak ? ' On a tie, most spaces linked to home, then fewest discards.' : ''}</li></ol></section>`;
 
 const prefs = () =>
   `<div class="prefs"><button class="btn ghost sm" data-act="sound" aria-pressed="${soundOn()}">${soundOn() ? 'Sound on' : 'Sound off'}</button></div>`;
@@ -460,7 +530,7 @@ export function render() {
   L.step = step;
 
   const main = PHASES[V.phase](V);
-  const side = chat(V, L) + playersCard(V) + (V.phase === 'lobby' || V.phase === 'over' ? scoreboard(V) : '') + (V.phase === 'lobby' ? HOW_TO : '') + prefs();
+  const side = chat(V, L) + moveLog(V) + playersCard(V) + (V.phase === 'lobby' || V.phase === 'over' ? scoreboard(V) : '') + (V.phase === 'lobby' ? howTo(V) : '') + prefs();
   const tint = V.mySeat ? ' s' + V.mySeat : '';
   game.innerHTML = `${header(V)}<main class="wrap">
     <div class="mainc"><section class="panel${tint}${entering ? ' arrive' : ''}">${main}</section></div>
