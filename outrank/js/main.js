@@ -5,11 +5,18 @@ import * as rules from './rules.js';
 import { state, render, toast, showError, showRejoin, setHash } from './ui.js';
 import { session, local, load, savedName } from '../../common/storage.js';
 import { play, soundOn, setSound, unlockAudio } from '../../common/sound.js';
+import { coerceView } from '../../common/dom.js';
 import { KEYS } from './keys.js';
 
 const $ = (s) => document.querySelector(s);
 const NO_LIBRARY = 'The connection library didn’t load. Check your internet connection and reload.';
-const { clean } = rules;
+const { clean, SEATS } = rules;
+const SEAT = ['R', 'B'];
+// What the fields of a view may hold, so a doctored view can't put markup on the page (see coerceView).
+const VIEW_SHAPE = {
+  numbers: ['depth', 'deck', 'discards', 'cell', 'round', 'cols', 'games', 'draws', 'won', 'played', 'spaces', 'ts'],
+  oneOf: { seat: SEAT, mySeat: SEAT, turn: SEAT, winner: [...SEAT, 'draw'], phase: ['lobby', 'opening', 'play', 'over'], kind: ['open', 'play', 'discard'] },
+};
 
 net.init({
   game: rules,
@@ -17,6 +24,7 @@ net.init({
   keys: KEYS,
   onUpdate(patch) {
     const before = state.view;
+    if (patch.view) patch = { ...patch, view: coerceView(patch.view, VIEW_SHAPE) };
     Object.assign(state, patch);
     if ('view' in patch) soundsFor(before, patch.view);
     render();
@@ -40,7 +48,8 @@ function soundsFor(before, after) {
   if (!before || !after || before.room !== after.room) return;
   const mine = after.mySeat;
   if (after.phase === 'over' && before.phase !== 'over') {
-    play(!mine || after.winner === 'draw' || after.winner === mine ? 'win' : 'lose');
+    const played = after.final ? SEATS.find((s) => after.final[s] === after.me) : mine;
+    play(!played || after.winner === 'draw' || after.winner === played ? 'win' : 'lose');
     return;
   }
   const L = after.last;
@@ -151,14 +160,13 @@ document.addEventListener('click', (e) => {
   else if (a === 'watch') net.send({ type: 'seat', seat: null });
   else if (a === 'open') {
     if (!L.selected) return toast('Pick a card from your hand first.');
-    net.send({ type: 'open', card: L.selected });
+    net.send({ type: 'open', card: L.selected, col: +b.dataset.col });
   } else if (a === 'discard') {
     if (L.selected) net.send({ type: 'discard', card: L.selected });
   } else if (a === 'again') net.send({ type: 'start' });
-  else if (a === 'swapagain') {
-    net.send({ type: 'swap' });
-    net.send({ type: 'start' });
-  } else if (a === 'kick') net.send({ type: 'kick', id: b.dataset.id });
+  else if (a === 'swapagain') net.send({ type: 'start', swap: true });
+  else if (a === 'endgame') confirmThen('endgame', () => net.send({ type: 'reset' }));
+  else if (a === 'kick') confirmThen('kick:' + b.dataset.id, () => net.send({ type: 'kick', id: b.dataset.id }));
   else if (a === 'handoff') confirmThen('handoff:' + b.dataset.id, () => net.handOff(b.dataset.id));
   else if (a === 'copy') copyInvite();
   else if (a === 'leave') confirmThen('leave', () => net.leaveRoom());

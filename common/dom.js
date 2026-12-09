@@ -1,0 +1,121 @@
+// Screen helpers shared by the games. Each game rebuilds its screen from the
+// latest view on every change; these keep that from getting in the way:
+// keyboard focus comes back to the same control, screen readers hear what
+// changed, and a rebuild waits while a dropdown is open or a phone keyboard
+// is still composing a word.
+
+// The data attributes that tell one control from another, in the order they're matched.
+const KEY_ATTRS = ['act', 'id', 'seat', 'team', 'card', 'cell', 'col', 'pick', 'i', 'v', 'tab', 'pack', 'note'];
+
+/** A selector that finds the same control again after the screen is rebuilt, or null. */
+export function focusKey(el) {
+  if (!el || !el.closest || !el.closest('#game')) return null;
+  if (el.id) return '#' + CSS.escape(el.id);
+  const parts = KEY_ATTRS.filter((a) => el.dataset[a] !== undefined).map((a) => `[data-${a}="${CSS.escape(el.dataset[a])}"]`);
+  return parts.length ? '#game ' + el.tagName.toLowerCase() + parts.join('') : null;
+}
+
+/** What to put back after a rebuild: the focused control, its caret, and its typed text if it's a live field. */
+export function rememberFocus() {
+  const el = document.activeElement;
+  const key = focusKey(el);
+  if (!key) return null;
+  return {
+    key,
+    start: el.selectionStart,
+    end: el.selectionEnd,
+    live: el.matches('[data-live]') ? el.value : null,
+  };
+}
+
+let restoring = false; // focus moved by restoreFocus, not by the player
+
+export function restoreFocus(f) {
+  if (!f) return;
+  const el = document.querySelector(f.key);
+  if (!el || el.disabled) return;
+  if (f.live !== null && el.matches('[data-live]')) el.value = f.live;
+  restoring = true;
+  try {
+    el.focus({ preventScroll: true });
+  } finally {
+    restoring = false;
+  }
+  try {
+    if (f.start != null) el.setSelectionRange(f.start, f.end);
+  } catch {
+    // not a text field
+  }
+}
+
+let region = null;
+/** Tells screen readers about a change (a new heading, say) through one live region that stays put. */
+export function announce(text) {
+  if (!region) {
+    region = document.createElement('div');
+    region.setAttribute('aria-live', 'polite');
+    region.setAttribute('role', 'status');
+    region.style.cssText = 'position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap';
+    document.body.append(region);
+  }
+  if (text && region.textContent !== text) region.textContent = text;
+}
+
+/**
+ * Holds rebuilds while the player is opening or using a dropdown in the game
+ * (until it changes or loses focus) and while a phone keyboard is composing a
+ * word, for up to 15 seconds.
+ * Returns held(): true means skip this rebuild; `rerender` runs once released.
+ */
+export function holdWhileBusy(rerender) {
+  let on = false;
+  let pending = false;
+  let timer = null;
+  const release = () => {
+    if (!on) return;
+    on = false;
+    clearTimeout(timer);
+    if (pending) {
+      pending = false;
+      rerender();
+    }
+  };
+  const hold = () => {
+    on = true;
+    clearTimeout(timer);
+    timer = setTimeout(release, 15000);
+  };
+  const isSelect = (e) => e.target && e.target.matches && e.target.matches('#game select');
+  document.addEventListener('focusin', (e) => !restoring && isSelect(e) && hold());
+  document.addEventListener('pointerdown', (e) => isSelect(e) && hold());
+  document.addEventListener('keydown', (e) => isSelect(e) && hold());
+  document.addEventListener('change', (e) => isSelect(e) && setTimeout(release));
+  document.addEventListener('focusout', (e) => isSelect(e) && setTimeout(release));
+  document.addEventListener('compositionstart', (e) => e.target.closest?.('#game') && hold());
+  document.addEventListener('compositionend', () => setTimeout(release));
+  return () => {
+    if (on) pending = true;
+    return on;
+  };
+}
+
+/**
+ * Makes a view from the host safe to build HTML from, whoever the host is:
+ * fields named in `numbers` become numbers (null stays null), and fields named
+ * in `oneOf` keep their value only if it's one of the allowed ones (else null).
+ * Fields are matched by name wherever they appear in the view.
+ */
+export function coerceView(view, { numbers = [], oneOf = {} }) {
+  const walk = (x, key) => {
+    if (Array.isArray(x)) return x.map((y) => walk(y, key));
+    if (x && typeof x === 'object') {
+      const o = {};
+      for (const k of Object.keys(x)) o[k] = walk(x[k], k);
+      return o;
+    }
+    if (numbers.includes(key)) return x == null ? x : Number.isFinite(+x) ? +x : 0;
+    if (Object.hasOwn(oneOf, key)) return oneOf[key].includes(x) ? x : null;
+    return x;
+  };
+  return walk(view, '');
+}

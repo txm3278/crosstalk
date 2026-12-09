@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Outrank</title>
 <meta name="description" content="Outrank is a two-player card game on a 5×5 board. Beat cards with higher ones, stay linked to your home row, and hold the most spaces when the cards run out.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -50,7 +50,7 @@
     <ol>
       <li><b>Red against Black.</b> Each player gets half a deck: Red has the hearts and diamonds, Black the spades and clubs. Aces are high, 2s are low.</li>
       <li><b>The board is 5×5.</b> Your home row is the edge nearest you.</li>
-      <li><b>To start,</b> both players draw three cards and secretly place one in the middle of their home row. The lower card moves first. A tie goes again in the next home-row space.</li>
+      <li><b>To start,</b> both players draw three cards and secretly place one in the middle of their home row. The lower card moves first. On a tie, each player places another card on either side of their first one, and the lower card goes first.</li>
       <li><b>On your turn,</b> draw back up to three cards, then play one. It can go on an empty space or on top of a lower card, yours or theirs. Same ranks can’t cover each other.</li>
       <li><b>Every card must link back to your home row:</b> it goes in your home row, or next to a space you hold that links home (up, down, left or right, not diagonally). Take a space in the middle of their line and you can cut them off.</li>
       <li><b>Nothing good to play?</b> Discard a card instead.</li>
@@ -63,7 +63,7 @@
 <div id="toast" role="status" aria-live="polite" hidden></div>
 <footer id="foot"><a class="home" href="../">← More games on Game Night</a> · Players connect to each other directly through the free PeerJS service. Nothing is stored online.</footer>
 
-<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js" integrity="sha384-nlUQ8ZqCbvStErob+biJNzSgltf6urV3VGqhfIfzhmg9RXmpeRm76ELw0pYnKlTR" crossorigin="anonymous"></script>
 <script>
   // The game is split into JavaScript modules, which browsers refuse to load from a file on disk.
   if (location.protocol === 'file:') {

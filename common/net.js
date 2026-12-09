@@ -7,17 +7,28 @@
 // A game passes its rules to init() as `game`:
 //   newGame(room, hostId), addPlayer(S, id, name), act(S, id, action) → error | null,
 //   viewFor(S, id), normalizeState(S), MAX_PLAYERS, STATE_VERSION,
-//   and optionally expire(S, now) → changed, for games with a clock in S.deadline.
+//   and optionally:
+//     expire(S, now) → changed      for games with a clock in S.deadline
+//     shiftClock(S, ms)             moves the game's timestamps onto another browser's clock
+//     removable(S, id) → boolean    whether an offline player can be dropped to make room
 // act() must accept { type: 'handoff', id } from the host (see handOff below).
 //
+// Who's who: each browser tab has a secret token (me.cid) that only it and the
+// host know, and the host gives each player a separate public id. Views and
+// actions only ever use public ids, so knowing someone's id doesn't let you
+// connect as them. The host keeps the token → id map in S.secrets.
+//
 // Messages
-//   player → host:  { t: 'hello', cid, name } | { t: 'act', a } | { t: 'ping' } | { t: 'handoff-ok' }
-//   host → player:  { t: 'state', v } | { t: 'err', msg } | { t: 'kicked' } | { t: 'pong' } | { t: 'handoff', s }
+//   player → host:  { t: 'hello', cid, name } | { t: 'act', a } | { t: 'ping' } | { t: 'bye' }
+//                   | { t: 'handoff-ok', n }
+//   host → player:  { t: 'state', v } | { t: 'err', msg } | { t: 'pong' } | { t: 'kicked' } | { t: 'full' }
+//                   | { t: 'replaced' } | { t: 'handoff', s, n, at } | { t: 'handoff-go', n } | { t: 'handoff-cancel', n }
 //
 // Handing off: the host sends the whole game to another player ('handoff'),
-// who saves it and answers 'handoff-ok'. The old host then lets go of the
-// room code, the new host claims it, and everyone else's usual reconnect
-// finds the new host under the same code.
+// who keeps it and answers 'handoff-ok'. The host then says 'handoff-go' and
+// lets go of the room code; only then does the new host claim it, so a
+// hand-off that timed out ('handoff-cancel') can never leave two hosts.
+// Everyone else's usual reconnect finds the new host under the same code.
 //
 // The page hears about changes through the handlers passed to init():
 //   onUpdate({ view?, status? })  new view and/or connection banner text
@@ -37,13 +48,16 @@ const HEARTBEAT_EVERY = 5000;
 const HOST_DROP_AFTER = 150000; // host marks a silent player offline after this long
 const PING_TIMEOUT = 20000; // a player gives up on an unanswered ping after this long
 const JOIN_TIMEOUT = 15000; // how long one attempt to reach the host may take
-const TIMER_GRACE = 1500; // lets an encryptor's own auto-send arrive before the host fills in blanks
+const TIMER_GRACE = 1500; // lets a player's own last-second action arrive before the host enforces the clock
 const HANDOFF_TIMEOUT = 8000; // how long the new host has to confirm a hand-off
+const RECENT = 15000; // a player heard from this recently is a good pick to hand the game to
+const TOKEN = /^[A-Za-z0-9]{8,40}$/; // a player's secret token
 
 const ui = { onUpdate() {}, onError() {}, onFail() {}, onRoom() {}, onLeft() {} };
 
-let me = null; // { cid, name, room, host }
+let me = null; // { cid (secret token), name, room, host }
 let S = null; // the full game state, on the host only
+let claimed = false; // host: this browser holds the room code, so its copy of the game is the real one
 let joined = false; // a player has received at least one view
 let peer = null;
 let hostConn = null; // player → host connection
@@ -53,10 +67,31 @@ let pingAt = 0;
 let retryTimer = null;
 let joinTries = 0;
 let expiryTimer = null;
-let handoff = null; // host: { id, name, leaving, timer } while a hand-off is under way
+let handoff = null; // host: { id, name, leaving, n, timer } while a hand-off is under way
+let incoming = null; // player: { s, n, shift, timer } a game offered to us, until the old host says go
+let gen = 0; // bumped whenever this tab starts or leaves a room; callbacks from an older attempt do nothing
 
 const rnd = (n) => Math.floor(Math.random() * n);
-const clean = (s, max) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+const clean = (s, max) => (typeof s === 'string' ? s : '').replace(/\s+/g, ' ').trim().slice(0, max);
+const has = (o, k) => !!o && Object.hasOwn(o, k);
+const tell = (c, m) => {
+  try {
+    c.send(m);
+  } catch {
+    // a broken connection is cleaned up by its close event or the heartbeat
+  }
+};
+const shut = (c, after = 0) => {
+  const go = () => {
+    try {
+      c.close();
+    } catch {
+      // ignore
+    }
+  };
+  if (after) setTimeout(go, after);
+  else go();
+};
 
 /** Sets up networking for one game: init({ game, idPrefix, keys, onUpdate, onError, … }). */
 export function init({ game, idPrefix, keys, ...handlers }) {
@@ -64,7 +99,8 @@ export function init({ game, idPrefix, keys, ...handlers }) {
   PREFIX = idPrefix;
   KEYS = keys;
   Object.assign(ui, handlers);
-  setInterval(heartbeat, HEARTBEAT_EVERY);
+  const t = setInterval(heartbeat, HEARTBEAT_EVERY);
+  t?.unref?.(); // lets the Node tests exit
 }
 
 export const hasPeerLibrary = () => typeof Peer !== 'undefined';
@@ -91,26 +127,69 @@ function reconnectPeer() {
   }
 }
 
+/** Stops whatever this tab was doing in a room, without forgetting it. */
+function teardown() {
+  gen++;
+  clearTimeout(retryTimer);
+  clearTimeout(expiryTimer);
+  if (handoff) clearTimeout(handoff.timer);
+  if (incoming) clearTimeout(incoming.timer);
+  handoff = null;
+  incoming = null;
+  try {
+    if (peer) peer.destroy();
+  } catch {
+    // ignore
+  }
+  peer = null;
+  hostConn = null;
+  conns.clear();
+  S = null;
+  claimed = false;
+  joined = false;
+}
+
 // ---------------------------------------------------------------- host
+
+/** The host's own public id. */
+const myId = () => (S && me && has(S.secrets, me.cid) ? S.secrets[me.cid] : null);
 
 /**
  * Opens a room. With resume, reloads the saved game for that code and
  * reclaims the code. `given` is a game handed over by the previous host.
  */
 export function host(player, room, resume, given = null) {
+  teardown();
+  const g = gen;
   me = player;
   S = given ? G.normalizeState(given) : null;
   if (resume && !S) {
     const saved = load(local, KEYS.host(room));
     if (saved && saved.v === G.STATE_VERSION && saved.room === room) S = G.normalizeState(saved);
   }
+  if (S && !S.secrets) {
+    // saved before players had secret tokens: their old ids stand in for both
+    S.secrets = {};
+    for (const id of Object.keys(S.players)) if (TOKEN.test(id)) S.secrets[id] = id;
+  }
   if (!S) {
     removeAllStartingWith(local, KEYS.hostPrefix); // drop older saved games
-    S = G.newGame(room, me.cid);
+    const id = newPlayerId();
+    S = G.newGame(room, id);
+    S.secrets = { [me.cid]: id };
   }
-  S.host = me.cid;
-  if (!S.players[me.cid]) G.addPlayer(S, me.cid, me.name);
-  for (const id in S.players) S.players[id].online = id === me.cid; // others reconnect on their own
+  if (!myId()) S.secrets[me.cid] = newPlayerId();
+  const id = myId();
+  S.host = id;
+  if (!has(S.players, id)) G.addPlayer(S, id, me.name);
+  const now = Date.now();
+  for (const pid of Object.keys(S.players)) {
+    // everyone else reconnects on their own
+    const p = S.players[pid];
+    p.online = pid === id;
+    if (pid !== id && p.offlineAt == null) p.offlineAt = now;
+    if (pid === id) delete p.offlineAt;
+  }
   me.room = S.room;
   me.host = true;
   rememberMe();
@@ -120,25 +199,31 @@ export function host(player, room, resume, given = null) {
 
   let tries = 0;
   const open = () => {
-    if (!me || !me.host || !S) return; // left while waiting to retry
-    peer = new Peer(PREFIX + S.room.toLowerCase(), PEER_OPTIONS);
-    peer.on('open', () => status(''));
-    peer.on('connection', (c) => {
-      c.on('data', (m) => onHostMessage(c, m));
-      c.on('close', () => dropConnection(c));
-      c.on('error', () => dropConnection(c));
+    if (g !== gen) return; // left, or started something else, while waiting to retry
+    const p = (peer = new Peer(PREFIX + S.room.toLowerCase(), PEER_OPTIONS));
+    p.on('open', () => {
+      if (g !== gen || p !== peer) return;
+      claimed = true;
+      status('');
+      commit(); // saves the game now that this browser holds the code
     });
-    peer.on('disconnected', () => {
-      if (peer && !peer.destroyed) {
+    p.on('connection', (c) => {
+      c.on('data', (m) => g === gen && onHostMessage(c, m));
+      c.on('close', () => g === gen && dropConnection(c));
+      c.on('error', () => g === gen && dropConnection(c));
+    });
+    p.on('disconnected', () => {
+      if (g === gen && p === peer && !p.destroyed) {
         status('Lost the signal server. Reconnecting…');
-        setTimeout(reconnectPeer, 2000);
+        setTimeout(() => g === gen && reconnectPeer(), 2000);
       }
     });
-    peer.on('error', (e) => {
+    p.on('error', (e) => {
+      if (g !== gen || p !== peer) return;
       if (e.type === 'unavailable-id') {
-        peer.destroy();
+        p.destroy();
         if (resume && tries++ < 30) {
-          // after a reload the old connection can hold the code for a few seconds
+          // after a reload or a hand-off the old connection can hold the code for a few seconds
           status('Reclaiming your room code…');
           setTimeout(open, 3000);
         } else if (!resume) {
@@ -149,7 +234,7 @@ export function host(player, room, resume, given = null) {
           ui.onRoom(S.room);
           commit();
           setTimeout(open, 200);
-        } else status('Couldn’t reclaim this room code. Leave and create a new room.');
+        } else status('This room is open in another tab or browser. Leave and rejoin it there, or create a new room.');
       } else if (SIGNAL_ERRORS.includes(e.type)) status('Can’t reach the signal server. Retrying…');
       else console.warn('peer error', e.type, e);
     });
@@ -160,17 +245,11 @@ export function host(player, room, resume, given = null) {
 /** Saves the game and sends everyone their view. Call after every change. */
 function commit() {
   if (!S) return;
-  save(local, KEYS.host(S.room), S);
-  for (const [id, c] of conns) {
-    if (c.open) {
-      try {
-        c.send({ t: 'state', v: G.viewFor(S, id) });
-      } catch {
-        // a broken connection is cleaned up by its close event or the heartbeat
-      }
-    }
-  }
-  ui.onUpdate({ view: G.viewFor(S, me.cid) });
+  // Until this browser holds the room code, another tab may be running this
+  // game, so don't overwrite its save.
+  if (claimed) save(local, KEYS.host(S.room), S);
+  for (const [id, c] of conns) if (c.open) tell(c, { t: 'state', v: G.viewFor(S, id) });
+  ui.onUpdate({ view: G.viewFor(S, myId()) });
   scheduleExpiry();
 }
 
@@ -178,74 +257,109 @@ function commit() {
 function scheduleExpiry() {
   clearTimeout(expiryTimer);
   if (!S || !S.deadline || !G.expire) return;
+  const g = gen;
   expiryTimer = setTimeout(() => {
-    if (S && G.expire(S, Date.now())) commit();
+    if (g !== gen || !S || handoff) return;
+    if (G.expire(S, Date.now())) commit();
     else scheduleExpiry();
   }, Math.max(0, S.deadline - Date.now()) + TIMER_GRACE);
 }
 
+/** Applies an action without letting a malformed one break the host. */
+function apply(id, a) {
+  try {
+    return G.act(S, id, a);
+  } catch (e) {
+    console.warn('action failed', e);
+    return 'That didn’t work.';
+  }
+}
+
 function onHostMessage(c, m) {
   if (!S || !m || typeof m !== 'object') return;
-
-  if (m.t === 'hello') {
-    if (handoff) {
-      try { c.close(); } catch { /* ignore */ } // they'll retry and find the new host
-      return;
-    }
-    const id = clean(m.cid, 40);
-    if (!id || id === me.cid) {
-      try { c.close(); } catch { /* ignore */ }
-      return;
-    }
-    const old = conns.get(id);
-    if (old && old !== c) {
-      try { old.close(); } catch { /* ignore */ } // same player reconnected: keep the newest connection
-    }
-    let p = S.players[id];
-    if (!p) {
-      if (Object.keys(S.players).length >= G.MAX_PLAYERS) {
-        try { c.send({ t: 'err', msg: 'This room is full.' }); } catch { /* ignore */ }
-        return;
-      }
-      G.addPlayer(S, id, m.name);
-      p = S.players[id];
-    } else {
-      const name = clean(m.name, 20);
-      if (name) p.name = name;
-    }
-    c.cid = id;
-    c.seen = Date.now();
-    conns.set(id, c);
-    p.online = true;
-    commit();
-    return;
-  }
+  if (m.t === 'hello') return hello(c, m);
 
   const id = c.cid;
   if (!id || conns.get(id) !== c) return; // not introduced yet, or replaced
   c.seen = Date.now();
-  if (m.t === 'ping') {
-    try { c.send({ t: 'pong' }); } catch { /* ignore */ }
+  if (m.t === 'ping') return tell(c, { t: 'pong' });
+  if (m.t === 'handoff-ok') {
+    if (handoff && handoff.id === id && m.n === handoff.n && !handoff.going) {
+      clearTimeout(handoff.timer);
+      handoff.going = true;
+      tell(c, { t: 'handoff-go', n: m.n });
+      setTimeout(finishHandoff, 400); // lets the go message leave before the connections close
+    } else tell(c, { t: 'handoff-cancel', n: m.n }); // too late: this hand-off was called off
     return;
   }
-  if (m.t === 'handoff-ok') {
-    if (handoff && handoff.id === id) finishHandoff();
+  if (m.t === 'bye') {
+    // left on purpose: their place is free at once
+    conns.delete(id);
+    shut(c, 300);
+    if (has(S.players, id)) {
+      S.players[id].online = false;
+      S.players[id].offlineAt = 0;
+      commit();
+    }
     return;
   }
   if (m.t === 'act') {
-    if (handoff) {
-      try { c.send({ t: 'err', msg: 'The host is changing. Try again in a moment.' }); } catch { /* ignore */ }
-      return;
-    }
-    if (!S.players[id]) {
-      try { c.send({ t: 'kicked' }); } catch { /* ignore */ }
-      return;
-    }
-    const err = G.act(S, id, m.a);
-    if (err) {
-      try { c.send({ t: 'err', msg: err }); } catch { /* ignore */ }
-    } else afterAction(m.a);
+    if (handoff) return tell(c, { t: 'err', msg: 'The host is changing. Try again in a moment.' });
+    if (!has(S.players, id)) return tell(c, { t: 'kicked' });
+    const err = apply(id, m.a);
+    if (err) tell(c, { t: 'err', msg: err });
+    else afterAction(m.a);
   }
+}
+
+/** A player introduces themselves with their secret token. */
+function hello(c, m) {
+  if (handoff) return shut(c); // they'll retry and find the new host
+  if (c.cid) return; // one player per connection
+  const token = typeof m.cid === 'string' && TOKEN.test(m.cid) ? m.cid : null;
+  if (!token || token === me.cid) return shut(c);
+  let id = has(S.secrets, token) ? S.secrets[token] : null;
+  if (id && !has(S.players, id)) {
+    // the host removed this player: don't let them back in
+    tell(c, { t: 'kicked' });
+    return shut(c, 300);
+  }
+  if (!id) {
+    if (Object.keys(S.players).length >= G.MAX_PLAYERS && !makeRoom()) {
+      tell(c, { t: 'full' });
+      return shut(c, 300);
+    }
+    id = newPlayerId();
+    S.secrets[token] = id;
+    G.addPlayer(S, id, clean(m.name, 20));
+  } else {
+    const name = clean(m.name, 20);
+    if (name) S.players[id].name = name;
+  }
+  const old = conns.get(id);
+  if (old && old !== c) {
+    // the same player connected again (a reload, or the same room in another tab): keep the newest
+    tell(old, { t: 'replaced' });
+    shut(old, 300);
+  }
+  c.cid = id;
+  c.seen = Date.now();
+  conns.set(id, c);
+  S.players[id].online = true;
+  delete S.players[id].offlineAt;
+  commit();
+}
+
+/** The room is full: drop someone who left and isn't needed, if the game allows it. */
+function makeRoom() {
+  if (!G.removable) return false;
+  const gone = Object.keys(S.players)
+    .filter((id) => id !== S.host && !S.players[id].online && G.removable(S, id))
+    .sort((a, b) => (S.players[a].offlineAt ?? 0) - (S.players[b].offlineAt ?? 0))[0];
+  if (!gone) return false;
+  delete S.players[gone];
+  for (const t of Object.keys(S.secrets)) if (S.secrets[t] === gone) delete S.secrets[t]; // they may come back as someone new
+  return true;
 }
 
 function afterAction(a) {
@@ -253,11 +367,9 @@ function afterAction(a) {
     const id = String(a.id);
     const c = conns.get(id);
     if (c) {
-      try { c.send({ t: 'kicked' }); } catch { /* ignore */ }
+      tell(c, { t: 'kicked' });
       conns.delete(id);
-      setTimeout(() => {
-        try { c.close(); } catch { /* ignore */ }
-      }, 300);
+      shut(c, 300);
     }
   }
   commit();
@@ -266,8 +378,9 @@ function afterAction(a) {
 function dropConnection(c) {
   if (c.cid && conns.get(c.cid) === c) {
     conns.delete(c.cid);
-    if (S && S.players[c.cid]) {
+    if (S && has(S.players, c.cid)) {
       S.players[c.cid].online = false;
+      S.players[c.cid].offlineAt = Date.now();
       commit();
     }
   }
@@ -281,25 +394,28 @@ export function handOff(id, leaving = false) {
   if (!me || !me.host || !S || handoff) return;
   const c = conns.get(id);
   if (!c || !c.open) return ui.onError('That player isn’t connected right now.');
-  const err = G.act(S, me.cid, { type: 'handoff', id });
+  const err = apply(myId(), { type: 'handoff', id });
   if (err) return ui.onError(err);
   const name = S.players[id].name;
+  const n = newPlayerId(); // ties the answers to this hand-off
   clearTimeout(expiryTimer); // the new host runs the clock from here
-  handoff = { id, name, leaving, timer: setTimeout(abortHandoff, HANDOFF_TIMEOUT) };
+  handoff = { id, name, leaving, n, timer: setTimeout(abortHandoff, HANDOFF_TIMEOUT) };
   status(`Handing the game to ${name}…`);
   try {
-    c.send({ t: 'handoff', s: S });
+    c.send({ t: 'handoff', s: S, n, at: Date.now() });
   } catch {
     abortHandoff();
   }
 }
 
 function abortHandoff() {
-  if (!handoff || !S) return;
+  if (!handoff || !S || handoff.going) return;
   clearTimeout(handoff.timer);
-  const name = handoff.name;
+  const { id, name, n } = handoff;
   handoff = null;
-  S.host = me.cid;
+  const c = conns.get(id);
+  if (c) tell(c, { t: 'handoff-cancel', n });
+  S.host = myId();
   status('');
   commit();
   ui.onError(`Couldn’t reach ${name}. You’re still the host.`);
@@ -307,40 +423,34 @@ function abortHandoff() {
 
 /** The new host has the game: let go of the room code so they can claim it. */
 function finishHandoff() {
-  clearTimeout(handoff.timer);
+  if (!handoff || !S) return;
   const { name, leaving } = handoff;
-  handoff = null;
   const player = { cid: me.cid, name: me.name, room: null, host: false };
   const room = S.room;
-  clearTimeout(expiryTimer);
-  for (const c of conns.values()) {
-    try { c.close(); } catch { /* ignore */ }
-  }
-  conns.clear();
-  try {
-    if (peer) peer.destroy();
-  } catch {
-    // ignore
-  }
-  peer = null;
-  S = null;
+  for (const c of conns.values()) shut(c);
+  teardown();
   if (leaving) {
     leave();
     ui.onError(`${name} is hosting the game now.`);
   } else {
-    me.host = false;
+    me = player;
+    me.room = room;
     status(`${name} is hosting now. Reconnecting…`);
     ui.onError(`${name} is hosting the game now.`);
-    setTimeout(() => join(player, room, true), 1500);
+    const g = gen;
+    setTimeout(() => g === gen && join(player, room, true), 1500);
   }
 }
 
 /** Leaves the room. A host with someone online to take over hands the game to them first. */
 export function leaveRoom() {
   if (me && me.host && S && !handoff) {
-    const next = Object.keys(S.players)
-      .filter((id) => id !== me.cid && S.players[id].online && conns.get(id)?.open)
-      .sort((a, b) => (S.players[a].team ? 0 : 1) - (S.players[b].team ? 0 : 1) || S.players[a].seq - S.players[b].seq)[0];
+    const now = Date.now();
+    const self = myId();
+    const ready = Object.keys(S.players)
+      .filter((id) => id !== self && S.players[id].online && conns.get(id)?.open)
+      .sort((a, b) => (conns.get(b).seen || 0) - (conns.get(a).seen || 0)); // the most recently heard from first
+    const next = ready.find((id) => now - (conns.get(id).seen || 0) < RECENT) || ready[0];
     if (next) return handOff(next, true);
   }
   leave();
@@ -350,8 +460,9 @@ export function leaveRoom() {
 
 /** Joins someone else's room. `waitForHost`: keep trying while a new host takes over. */
 export function join(player, room, waitForHost = false) {
+  teardown();
+  const g = gen;
   me = player;
-  S = null;
   joined = waitForHost; // a missing host is then a reason to retry, not to give up
   joinTries = 0;
   me.room = room;
@@ -359,11 +470,13 @@ export function join(player, room, waitForHost = false) {
   rememberMe();
   ui.onRoom(room);
   status(waitForHost ? 'Waiting for the new host…' : 'Connecting to the room…');
-  peer = new Peer(PEER_OPTIONS);
-  peer.on('open', connectToHost);
-  peer.on('error', (e) => {
+  const p = (peer = new Peer(PEER_OPTIONS));
+  p.on('open', () => g === gen && connectToHost());
+  p.on('error', (e) => {
+    if (g !== gen) return;
     if (e.type === 'peer-unavailable') {
-      if (joined) {
+      if (incoming) takeOver(); // the old host let go of the room code without saying go
+      else if (joined) {
         status('The host is offline. Retrying…');
         retry(4000);
       } else fail(`There’s no open room called ${room}. Check the code with your host.`);
@@ -375,8 +488,8 @@ export function join(player, room, waitForHost = false) {
       }
     } else console.warn('peer error', e.type, e);
   });
-  peer.on('disconnected', () => {
-    if (peer && !peer.destroyed) setTimeout(reconnectPeer, 2000);
+  p.on('disconnected', () => {
+    if (g === gen && !p.destroyed) setTimeout(() => g === gen && reconnectPeer(), 2000);
   });
 }
 
@@ -387,10 +500,11 @@ function connectToHost() {
     retry(3000);
     return;
   }
+  const g = gen;
   const c = peer.connect(PREFIX + me.room.toLowerCase(), { reliable: true, serialization: 'json' });
   const timeout = setTimeout(() => {
-    if (c.open) return;
-    try { c.close(); } catch { /* ignore */ }
+    if (g !== gen || c.open) return;
+    shut(c);
     if (!joined && ++joinTries > 2) {
       fail('Couldn’t connect to the host. One of your networks may block direct connections; try another network or a phone hotspot.');
     } else {
@@ -401,12 +515,14 @@ function connectToHost() {
 
   c.on('open', () => {
     clearTimeout(timeout);
+    if (g !== gen) return shut(c);
     hostConn = c;
     lastHeard = Date.now();
     pingAt = 0;
-    c.send({ t: 'hello', cid: me.cid, name: me.name });
+    tell(c, { t: 'hello', cid: me.cid, name: me.name });
   });
   c.on('data', (m) => {
+    if (g !== gen || c !== hostConn) return;
     lastHeard = Date.now();
     if (!m || typeof m !== 'object') return;
     if (m.t === 'state' && m.v) {
@@ -416,49 +532,71 @@ function connectToHost() {
     else if (m.t === 'kicked') {
       leave();
       ui.onError('The host removed you from the room.');
-    } else if (m.t === 'handoff') becomeHost(c, m.s);
+    } else if (m.t === 'full') fail('This room is full.');
+    else if (m.t === 'replaced') {
+      // this player connected again from another tab: that one carries on
+      teardown();
+      me = null;
+      ui.onLeft();
+      ui.onFail('You’re in this room in another tab, so this one has stepped out.');
+    } else if (m.t === 'handoff') offered(c, m);
+    else if (m.t === 'handoff-go' && incoming && m.n === incoming.n) takeOver();
+    else if (m.t === 'handoff-cancel' && incoming && m.n === incoming.n) {
+      clearTimeout(incoming.timer);
+      incoming = null;
+    }
   });
   c.on('close', () => {
     clearTimeout(timeout);
-    if (hostConn === c) {
+    if (g === gen && hostConn === c) {
       hostConn = null;
       if (me && me.room) {
-        status('Lost the host. Reconnecting…');
-        retry(3000);
+        status(incoming ? 'Taking over as host…' : 'Lost the host. Reconnecting…');
+        retry(incoming ? 1000 : 3000);
       }
     }
   });
   c.on('error', () => {});
 }
 
-/** The host handed us the game: save it, confirm, then take over the room code. */
-function becomeHost(c, s) {
-  if (!me || !s || typeof s !== 'object' || s.room !== me.room || s.host !== me.cid || s.v !== G.STATE_VERSION) return;
-  save(local, KEYS.host(s.room), s);
-  try {
-    c.send({ t: 'handoff-ok' });
-  } catch {
-    return; // the old host gives up and stays host
-  }
+/** The host offered us the game: keep it and say we're ready, then wait for go. */
+function offered(c, m) {
+  const s = m.s;
+  if (!me || !s || typeof s !== 'object' || s.room !== me.room || s.v !== G.STATE_VERSION) return;
+  if (!has(s.secrets, me.cid) || s.host !== s.secrets[me.cid]) return;
+  if (incoming) clearTimeout(incoming.timer);
+  const g = gen;
+  incoming = {
+    s,
+    n: m.n,
+    shift: typeof m.at === 'number' ? Date.now() - m.at : 0, // our clock minus the old host's
+    timer: setTimeout(() => {
+      if (g === gen) incoming = null; // the old host gave up on us
+    }, HANDOFF_TIMEOUT + 4000),
+  };
+  tell(c, { t: 'handoff-ok', n: m.n });
+}
+
+/** The old host has let go: claim the room code and run the game from here. */
+function takeOver() {
+  if (!incoming || !me) return;
+  const { s, shift } = incoming;
   const player = { cid: me.cid, name: me.name };
-  hostConn = null; // so this connection closing doesn't start a reconnect
-  clearTimeout(retryTimer);
+  const room = s.room;
+  if (shift) {
+    for (const id of Object.keys(s.players)) if (s.players[id].offlineAt) s.players[id].offlineAt += shift;
+    G.shiftClock?.(s, shift);
+  }
+  teardown();
   status('Taking over as host…');
-  setTimeout(() => {
-    try {
-      if (peer) peer.destroy();
-    } catch {
-      // ignore
-    }
-    peer = null;
-    host(player, s.room, true, s); // claims the room code once the old host has let go
-    ui.onError('You’re the host now. Keep this tab open: it runs the game.');
-  }, 300);
+  host(player, room, true, s); // claims the room code once the old host has let go
+  ui.onError('You’re the host now. Keep this tab open: it runs the game.');
 }
 
 function retry(ms) {
   clearTimeout(retryTimer);
-  retryTimer = setTimeout(connectToHost, ms);
+  const g = gen;
+  retryTimer = setTimeout(() => g === gen && connectToHost(), ms);
 }
 
 function fail(msg) {
@@ -477,7 +615,7 @@ export function send(a, { quiet = false } = {}) {
       if (!quiet) ui.onError('The host is changing. Try again in a moment.');
       return;
     }
-    const err = G.act(S, me.cid, a);
+    const err = apply(myId(), a);
     if (err) ui.onError(err);
     else afterAction(a);
   } else if (hostConn && hostConn.open) {
@@ -489,22 +627,24 @@ export function send(a, { quiet = false } = {}) {
   } else if (!quiet) ui.onError('Reconnecting to the host…');
 }
 
+/** Leaves the room and forgets it. */
 export function leave() {
-  clearTimeout(retryTimer);
-  clearTimeout(expiryTimer);
-  if (handoff) clearTimeout(handoff.timer);
-  handoff = null;
-  try {
-    if (peer) peer.destroy();
-  } catch {
-    // ignore
+  const c = hostConn;
+  if (c && c.open && !(me && me.host)) {
+    // tell the host, so they don't wait for us; give the message a moment to leave
+    tell(c, { t: 'bye' });
+    const p = peer;
+    peer = null;
+    setTimeout(() => {
+      try {
+        p?.destroy();
+      } catch {
+        // ignore
+      }
+    }, 300);
   }
-  peer = null;
-  hostConn = null;
-  conns.clear();
-  S = null;
+  teardown();
   me = null;
-  joined = false;
   remove(session, KEYS.me);
   remove(local, KEYS.last);
   ui.onLeft();
@@ -520,9 +660,10 @@ function heartbeat() {
     for (const [id, c] of conns) {
       if (now - (c.seen || 0) > HOST_DROP_AFTER) {
         conns.delete(id);
-        try { c.close(); } catch { /* ignore */ }
-        if (S.players[id]) {
+        shut(c);
+        if (has(S.players, id)) {
           S.players[id].online = false;
+          S.players[id].offlineAt = now;
           changed = true;
         }
       }
@@ -533,12 +674,12 @@ function heartbeat() {
     if (pingAt && lastHeard < pingAt && now - pingAt > PING_TIMEOUT) {
       const c = hostConn;
       hostConn = null;
-      try { c.close(); } catch { /* ignore */ }
+      shut(c);
       status('Lost the host. Reconnecting…');
       retry(1000);
     } else if (!pingAt || lastHeard >= pingAt) {
       pingAt = now;
-      try { hostConn.send({ t: 'ping' }); } catch { /* ignore */ }
+      tell(hostConn, { t: 'ping' });
     }
   }
 }

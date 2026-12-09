@@ -7,8 +7,16 @@ import { state, render, toast, showError, showRejoin, setHash, clockText, clueWa
 import { clean, clueProblem, TIMEOUT_CLUE } from './rules.js';
 import { session, local, load, savedName, KEYS } from './storage.js';
 import { play, soundOn, setSound, unlockAudio } from './sound.js';
+import { coerceView } from '../../common/dom.js';
 
 const $ = (s) => document.querySelector(s);
+const TEAM = ['A', 'B'];
+// What the fields of a view may hold, so a doctored view can't put markup on the page (see coerceView).
+const VIEW_SHAPE = {
+  numbers: ['round', 'maxRounds', 'deadlineIn', 'intercepts', 'fumbles', 'code', 'decode', 'intercept', 'r', 'n', 'ts',
+    'timer', 'customCount', 'poolSize', 'games', 'draws', 'won', 'played', 'clued', 'decoded', 'intercepted', 'A', 'B'],
+  oneOf: { myTeam: TEAM, team: TEAM, winner: TEAM, phase: ['lobby', 'clue', 'guess', 'reveal', 'tiebreak', 'over'], after: ['next', 'tiebreak', 'over'] },
+};
 const NO_LIBRARY = 'The connection library didn’t load. Check your internet connection and reload.';
 
 net.init({
@@ -17,6 +25,7 @@ net.init({
   keys: KEYS,
   onUpdate(patch) {
     const before = state.view;
+    if (patch.view) patch = { ...patch, view: coerceView(patch.view, VIEW_SHAPE) };
     Object.assign(state, patch);
     if ('view' in patch) {
       const v = patch.view;
@@ -42,7 +51,7 @@ net.init({
 
 // ---------------------------------------------------------------- sound cues
 
-const lastMessageTs = (list) => (list.length ? list[list.length - 1] : null);
+const lastMessage = (list) => (list.length ? list[list.length - 1] : null);
 
 /** Plays a cue for whatever changed between two views. */
 function soundsFor(before, after) {
@@ -59,8 +68,8 @@ function soundsFor(before, after) {
   }
   const channels = (v) => [v.chat, k ? v.teams[k].chat : []];
   const fresh = channels(after).some((list, i) => {
-    const m = lastMessageTs(list);
-    const old = lastMessageTs(channels(before)[i]);
+    const m = lastMessage(list);
+    const old = lastMessage(channels(before)[i]);
     return m && m.from !== after.me && (!old || m.ts > old.ts);
   });
   if (fresh) play('chat');
@@ -199,7 +208,10 @@ document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-act],[data-pick]');
   if (!b || b.disabled) return;
   if (b.dataset.pick) {
-    net.send({ type: 'pick', k: b.dataset.pick, i: +b.dataset.i, v: +b.dataset.v });
+    // Send the number to set (0 clears), so two teammates tapping the same one agree.
+    const V = state.view, i = +b.dataset.i, v = +b.dataset.v;
+    const now = V?.myTeam ? V.teams[V.myTeam].draft?.[b.dataset.pick]?.[i] : null;
+    net.send({ type: 'pick', k: b.dataset.pick, i, v: now === v ? 0 : v });
     return;
   }
   const a = b.dataset.act;
@@ -208,7 +220,7 @@ document.addEventListener('click', (e) => {
   else if (a === 'rejoin') rejoin();
   else if (a === 'team') net.send({ type: 'team', team: b.dataset.team });
   else if (a === 'watch') net.send({ type: 'team', team: null });
-  else if (a === 'kick') net.send({ type: 'kick', id: b.dataset.id });
+  else if (a === 'kick') confirmThen('kick:' + b.dataset.id, () => net.send({ type: 'kick', id: b.dataset.id }));
   else if (a === 'handoff') confirmThen('handoff:' + b.dataset.id, () => net.handOff(b.dataset.id));
   else if (a === 'copy') copyInvite();
   else if (a === 'leave') askToLeave();

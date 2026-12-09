@@ -23,6 +23,7 @@ export const MIN_WORDS = 8; // a game deals 4 words to each team
 export const MAX_CUSTOM_WORDS = 100;
 export const TIMEOUT_CLUE = '—'; // stands in for a clue that wasn't written in time
 export const NOTE_MAX = 60; // characters per team note
+export const TAKEOVER_AFTER = 20000; // ms an encryptor must be gone before a teammate can take over
 export const STATE_VERSION = 1; // bump if the saved state's shape changes incompatibly
 
 const TN = TEAM_NAMES;
@@ -46,8 +47,9 @@ export function shuffled(list) {
   return a;
 }
 
-/** Collapse whitespace, trim and cap the length. Applied to every string a player sends. */
-export const clean = (s, max) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+/** Collapse whitespace, trim and cap the length. Applied to every string a player sends; anything else becomes ''. */
+export const clean = (s, max) => (typeof s === 'string' || typeof s === 'number' ? String(s) : '').replace(/\s+/g, ' ').trim().slice(0, max);
+const has = (o, k) => !!o && Object.hasOwn(o, k);
 
 const sameCode = (a, b) => !!a && !!b && a.length === b.length && a.every((x, i) => x === b[i]);
 const signed = (n) => (n > 0 ? '+' + n : n < 0 ? '−' + -n : '0');
@@ -144,6 +146,21 @@ export function normalizeState(S) {
   for (const k of TEAMS) if (!Array.isArray(S.teams[k].notes)) S.teams[k].notes = ['', '', '', ''];
   return S;
 }
+
+/** Moves the game's timestamps onto another browser's clock (after a host hand-off). */
+export function shiftClock(S, ms) {
+  if (S.deadline) S.deadline += ms;
+  for (const list of [S.chat, S.teams.A.chat, S.teams.B.chat]) for (const m of list) m.ts += ms;
+}
+
+/** Whether an offline player can be dropped to make room: anyone in the lobby, or someone who was watching. */
+export const removable = (S, id) => S.phase === 'lobby' || S.players[id].team === null;
+
+/** Whether a player has been gone long enough for someone to take their place. */
+const goneAWhile = (p, now) => !p || (!p.online && now - (p.offlineAt ?? 0) >= TAKEOVER_AFTER);
+
+/** Whether anyone on the team other than `id` is connected. */
+const othersOnline = (S, team, id) => members(S, team).some((m) => m !== id && S.players[m].online);
 
 /** Player ids on a team (or watching, with team null), in the order they joined it. */
 export function members(S, team) {
@@ -312,24 +329,56 @@ function decideWhatsNext(S) {
   }
 }
 
-const normalizeWord = (s) => clean(s, 40).toLowerCase().replace(/[^a-z0-9]/g, '');
+/** Lower case without accents, so "Café" and "cafe" (or "Москва" and "москва") compare equal. Works for any alphabet. */
+const fold = (s) => clean(s, 80).normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+const normalizeWord = (s) => fold(s).replace(/[^\p{L}\p{N}]/gu, '');
 
-/** Forgiving word comparison for the tiebreak: ignores case, spaces, punctuation and plural -s/-es. */
+/** Whether `b` is `a` or its plural: -s, -es, or y → -ies (cherry, cherries). */
+const pluralOf = (a, b) => a === b || b === a + 's' || b === a + 'es' || (a.length > 2 && a.endsWith('y') && b === a.slice(0, -1) + 'ies');
+
+/** Forgiving word comparison for the tiebreak: ignores case, accents, spaces, punctuation and plurals. */
 export function wordsMatch(a, b) {
   a = normalizeWord(a);
   b = normalizeWord(b);
-  return !!a && (a === b || a + 's' === b || b + 's' === a || a + 'es' === b || b + 'es' === a);
+  return !!a && !!b && (pluralOf(a, b) || pluralOf(b, a));
+}
+
+// Endings that make another form of the same word: foggy, runner, baked, cherries.
+const SUFFIXES = ['s', 'es', 'ies', 'y', 'ly', 'er', 'ers', 'est', 'ed', 'ing', 'ings', 'ish', 'ness', 'ful', 'less'];
+
+/** Whether clue token `c` is word `w` or a form of it (fog → foggy, bake → baking, cherry → cherries). */
+function formOf(c, w) {
+  if (c === w) return true;
+  const stems = [w];
+  if (w.length >= 3) stems.push(w + w.at(-1)); // a doubled last letter: fog → fogg-y, run → runn-ing
+  if (w.length >= 3 && w.endsWith('e')) stems.push(w.slice(0, -1)); // bake → bak-ing
+  if (w.length >= 3 && w.endsWith('y')) stems.push(w.slice(0, -1) + 'i'); // cherry → cherri-es
+  return stems.some((st) => c.length > st.length && c.startsWith(st) && SUFFIXES.includes(c.slice(st.length)));
 }
 
 // Small words that don't give anything away, even when a secret phrase contains them.
 const STOP_WORDS = new Set(['a', 'an', 'the', 'of', 'in', 'on', 'at', 'to', 'by', 'and', 'or', 'for', 'with', 'my', 'our', 'your', 'its', 'is']);
-const tokens = (s) => String(s ?? '').toLowerCase().split(/[^a-z0-9]+/).filter((t) => t && !STOP_WORDS.has(t));
+const tokens = (s) => fold(s).split(/[^\p{L}\p{N}]+/u).filter((t) => t && !STOP_WORDS.has(t));
+
+/**
+ * Whether clue token `c` gives away secret word `w`: it's the word or a form
+ * of it ("bananas", "foggy"), contains it ("firetruck" for fire, "beehive"
+ * for bee), or is the start or end of it ("ham" or "burger" for hamburger,
+ * "cycle" for bicycle).
+ */
+function givesAway(c, w) {
+  if (formOf(c, w) || formOf(w, c)) return true;
+  if (w.length >= 4 && c.includes(w)) return true;
+  // a short word at either end of a longer one: "beehive", "foxhole", but not "start" for art
+  if (w.length === 3 && c.length - w.length >= 3 && (c.startsWith(w) || c.endsWith(w))) return true;
+  const rest = w.length - c.length;
+  return (w.startsWith(c) || w.endsWith(c)) && ((c.length >= 3 && rest >= 3) || (c.length >= 4 && rest >= 2));
+}
 
 /**
  * The team's own secret word that a clue gives away, or null. A clue can't be
- * one of the words or its plural ("bananas"), contain one ("firetruck" for
- * fire, "houseboat" for lake house), or be the start or end of one ("ham" or
- * "burger" for hamburger).
+ * one of the words or a form of it, contain one, or be the start or end of
+ * one (see givesAway). Spelling a word out ("b e e") counts too.
  */
 export function clueProblem(clue, words) {
   const ct = tokens(clue);
@@ -338,14 +387,9 @@ export function clueProblem(clue, words) {
   for (const word of words || []) {
     const wt = tokens(word);
     const whole = wt.join('');
-    if (whole.length >= 4 && joined.includes(whole)) return word;
-    for (const w of wt) {
-      for (const c of ct) {
-        if (wordsMatch(c, w)) return word;
-        if (w.length >= 4 && c.includes(w)) return word;
-        if (c.length >= 3 && w.length - c.length >= 3 && (w.startsWith(c) || w.endsWith(c))) return word;
-      }
-    }
+    if (!whole) continue;
+    if ((whole.length >= 4 && joined.includes(whole)) || formOf(joined, whole)) return word;
+    for (const w of wt) for (const c of ct) if (givesAway(c, w)) return word;
   }
   return null;
 }
@@ -427,7 +471,7 @@ const ACTIONS = {
   kick(S, a, { isHost, phase }) {
     if (!isHost) return 'Only the host can remove players.';
     const target = String(a.id);
-    if (target === S.host || !S.players[target]) return 'Can’t remove that player.';
+    if (target === S.host || !has(S.players, target)) return 'Can’t remove that player.';
     delete S.players[target];
     if (phase === 'clue') {
       for (const t of TEAMS) {
@@ -487,10 +531,14 @@ const ACTIONS = {
     } else startClock(S, now);
   },
 
-  takeover(S, a, { id, T, phase }) {
+  takeover(S, a, { id, T, phase, now }) {
     if (phase !== 'clue' || !T || T.clues) return 'You can’t take over right now.';
     if (T.enc === id) return;
-    if (S.players[T.enc]?.online) return 'Your encryptor is still connected.';
+    const enc = has(S.players, T.enc) ? S.players[T.enc] : null;
+    if (enc?.online) return 'Your encryptor is still connected.';
+    if (!goneAWhile(enc, now)) {
+      return `${enc.name} only just dropped out. If they’re not back in ${Math.ceil((TAKEOVER_AFTER - (now - (enc.offlineAt ?? 0))) / 1000)} seconds, you can take over.`;
+    }
     T.enc = id;
   },
 
@@ -501,28 +549,30 @@ const ACTIONS = {
     T.enc = next;
   },
 
-  pick(S, a, { id, T, phase }) {
+  // Sets clue i's number to v ({ k: 'decode' | 'intercept', i: 0-2, v: 1-4 }), or clears it with v: 0.
+  // Sending the number to set, not a toggle, means two teammates tapping the same one agree.
+  pick(S, a, { id, k, T, phase }) {
     if (phase !== 'guess' || !T) return 'It’s not time to guess yet.';
     if (T.locked) return 'Your team has locked in. Unlock to change it.';
     const which = a.k;
     if (which !== 'decode' && which !== 'intercept') return 'Unknown guess.';
     if (which === 'intercept' && S.round < INTERCEPT_FROM) return 'No intercepts in round 1.';
-    if (which === 'decode' && T.enc === id) return 'You wrote these clues, so your team decodes them.';
-    if (!isInt(a.i, 0, 2) || !isInt(a.v, 1, 4)) return 'Unknown guess.';
-    // Picking the same digit again clears it; picking one used on another clue moves it here.
+    if (which === 'decode' && T.enc === id && othersOnline(S, k, id)) return 'You wrote these clues, so your team decodes them.';
+    if (!isInt(a.i, 0, 2) || !isInt(a.v, 0, 4)) return 'Unknown guess.';
+    // A number already used on another clue moves here.
     const d = T.draft[which].slice();
-    if (d[a.i] === a.v) d[a.i] = 0;
-    else {
+    if (a.v) {
       const j = d.indexOf(a.v);
       if (j >= 0) d[j] = 0;
-      d[a.i] = a.v;
     }
+    d[a.i] = a.v;
     T.draft[which] = d;
   },
 
+  // The encryptor can't lock in while a teammate is connected to do it; if they're the only one left, they can.
   lock(S, a, { id, k, T, phase, now }) {
     if (phase !== 'guess' || !T) return 'It’s not time to guess yet.';
-    if (T.enc === id) return 'You wrote the clues, so your teammates lock in.';
+    if (T.enc === id && othersOnline(S, k, id)) return 'You wrote the clues, so your teammates lock in.';
     if (T.locked) return;
     const full = (x) => x.every((v) => v > 0);
     const canIntercept = S.round >= INTERCEPT_FROM;
@@ -533,15 +583,16 @@ const ACTIONS = {
     else startClock(S, now);
   },
 
-  unlock(S, a, { id, T, phase }) {
+  unlock(S, a, { id, k, T, phase }) {
     if (phase !== 'guess' || !T || !T.locked) return 'Nothing to unlock.';
-    if (T.enc === id) return 'You wrote the clues, so your teammates decide this.';
+    if (T.enc === id && othersOnline(S, k, id)) return 'You wrote the clues, so your teammates decide this.';
     T.locked = null;
     if (!TEAMS.some((t) => S.teams[t].locked)) S.deadline = null; // nobody is waiting any more
   },
 
-  next(S, a, { phase }) {
+  next(S, a, { T, phase }) {
     if (phase !== 'reveal') return; // someone else already moved on
+    if (!T) return 'The players move the game on.';
     if (S.after === 'next') startRound(S);
     else if (S.after === 'tiebreak') {
       S.phase = 'tiebreak';
@@ -570,7 +621,7 @@ const ACTIONS = {
   handoff(S, a, { id, isHost }) {
     if (!isHost) return 'Only the host can hand off the game.';
     const target = String(a.id);
-    if (target === id || !S.players[target]) return 'Pick another player to host.';
+    if (target === id || !has(S.players, target)) return 'Pick another player to host.';
     if (!S.players[target].online) return `${S.players[target].name} is offline.`;
     S.host = target;
   },
@@ -602,7 +653,7 @@ const ACTIONS = {
  * opts.words overrides the word pool (tests); opts.now overrides the clock.
  */
 export function act(S, id, a, opts = {}) {
-  const p = S.players[id];
+  const p = has(S.players, id) ? S.players[id] : null;
   if (!p || !a || typeof a !== 'object') return 'You’re not in this room.';
   const handler = Object.hasOwn(ACTIONS, a.type) ? ACTIONS[a.type] : null;
   if (!handler) return 'Unknown action.';
@@ -623,14 +674,14 @@ export function act(S, id, a, opts = {}) {
 
 /** What one player is allowed to see. This is all the host ever sends them. */
 export function viewFor(S, id, now = Date.now()) {
-  const p = S.players[id];
+  const p = has(S.players, id) ? S.players[id] : null;
   const my = p ? p.team : null;
   const ph = S.phase;
   const live = ph === 'clue' || ph === 'guess';
   const ended = ph === 'reveal' || ph === 'tiebreak' || ph === 'over';
 
   const players = {};
-  for (const pid in S.players) {
+  for (const pid of Object.keys(S.players)) {
     const q = S.players[pid];
     players[pid] = { name: q.name, team: q.team, online: q.online };
   }
