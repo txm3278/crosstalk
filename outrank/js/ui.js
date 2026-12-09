@@ -525,7 +525,7 @@ function opening(/** @type {View} */ V) {
   const placed = V.opening.mine;
   const other = V.opening.down[OTHER[mine]];
   const text = placed
-    ? `You placed the ${short(placed)} face down. ${other ? '' : `${signal()}Waiting for ${SN[OTHER[mine]]}.`}`
+    ? `${other ? '' : signal()}You placed the ${short(placed)} face down.${other ? '' : ` Waiting for ${SN[OTHER[mine]]}.`}`
     : first
       ? 'Pick a card to place face down in the middle of your home row. The lower card goes first, and the higher one holds its space.'
       : 'It’s a tie! Pick another card, then click the glowing space on either side of your first card where you want it. The lower card goes first.';
