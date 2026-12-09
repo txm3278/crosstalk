@@ -10,6 +10,8 @@
 // The host keeps the full state `S`. act() applies one player's action;
 // viewFor() builds what one player may see (never the other player's hand).
 
+import { claimStatsRow } from '../../common/scoreboard.js';
+
 export const SEATS = ['R', 'B'];
 export const OTHER = { R: 'B', B: 'R' };
 export const SEAT_NAMES = { R: 'Red', B: 'Black' };
@@ -277,6 +279,7 @@ export function addPlayer(S, id, name) {
   let seat = null;
   if (S.phase === 'lobby' || S.phase === 'over') seat = SEATS.find((s) => !seated(S, s)) || null;
   S.players[id] = { name: clean(name, 20) || 'Player', seat, online: true, seq: ++S.seq };
+  claimStatsRow(S.stats.players, S.players, id); // someone back as a new player keeps their row
 }
 
 const cardsLeft = (S, seat) => S.hands[seat].length + S.decks[seat].length;

@@ -23,6 +23,18 @@ const registry = new Map(); // peer id → Peer
 let anon = 0;
 let drop = null; // drop the next message of this type
 let failSignIns = 0; // this many new peers can't reach the signal server
+let releaseDelay = 0; // ms the signal server takes to free a closed peer's id
+let hangs = 0; // this many connection attempts neither open nor fail
+
+/** Makes the next `n` connection attempts hang, as one can when the signal server still lists a closed peer. */
+export const hangConnects = (n = 1) => {
+  hangs = n;
+};
+
+/** Makes the signal server take `ms` to free the id of a peer that closed, as the real one does. */
+export const setReleaseDelay = (ms) => {
+  releaseDelay = ms;
+};
 
 /** Makes the next `n` new peers fail to sign in to the signal server. */
 export const failSignIn = (n = 1) => {
@@ -38,6 +50,8 @@ export function resetNetwork() {
   registry.clear();
   drop = null;
   failSignIns = 0;
+  releaseDelay = 0;
+  hangs = 0;
   window.localStorage.clear();
   window.sessionStorage.clear();
 }
@@ -108,10 +122,14 @@ export class Peer extends Emitter {
     mine.other = theirs;
     theirs.other = mine;
     this.conns.push(mine);
+    if (hangs > 0) {
+      hangs--;
+      return mine;
+    }
     setTimeout(() => {
       const target = registry.get(id);
       if (this.destroyed) return;
-      if (!target) return this.emit('error', { type: 'peer-unavailable' });
+      if (!target || target.destroyed) return this.emit('error', { type: 'peer-unavailable' }); // gone, if not yet freed
       target.conns.push(theirs);
       target.emit('connection', theirs);
       mine.open = theirs.open = true;
@@ -124,7 +142,9 @@ export class Peer extends Emitter {
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;
-    if (registry.get(this.id) === this) registry.delete(this.id);
+    const free = () => registry.get(this.id) === this && registry.delete(this.id);
+    if (releaseDelay) setTimeout(free, releaseDelay);
+    else free();
     for (const c of this.conns) c.close();
   }
 }

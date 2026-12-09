@@ -25,7 +25,7 @@
 //                   | { t: 'handoff-ok', n }
 //   host → player:  { t: 'state', v, b } | { t: 'err', msg } | { t: 'pong' } | { t: 'kicked' } | { t: 'full' }
 //                   | { t: 'replaced' } | { t: 'outdated', who } | { t: 'handoff', s, n, at, b }
-//                   | { t: 'handoff-go', n } | { t: 'handoff-cancel', n }
+//                   | { t: 'handoff-go', n } | { t: 'handoff-cancel', n } | { t: 'moving', name }
 //
 // Versions: b is the site's build number (version.js). The host only lets in
 // players on its own build. A player on an older page is told 'outdated' with
@@ -38,7 +38,14 @@
 // who keeps it and answers 'handoff-ok'. The host then says 'handoff-go' and
 // lets go of the room code; only then does the new host claim it, so a
 // hand-off that timed out ('handoff-cancel') can never leave two hosts.
-// Everyone else's usual reconnect finds the new host under the same code.
+// Everyone else is told the host is 'moving', and looks for the new host under
+// the same code every RETRY_FAST ms until they find it; the new host retries
+// the code just as often while the old one lets go of it.
+//
+// A host who leaves with nobody connected yet (say, just after being handed
+// the game, while the others reconnect) waits up to LEAVE_WAIT for someone to
+// hand the game to, so it isn't lost. A player whose host stays missing is
+// told the host's page seems closed, and that the game is saved there.
 //
 // The page hears about changes through the handlers passed to init():
 //   onUpdate({ view?, status? })  new view and/or connection banner text
@@ -56,8 +63,13 @@ let PREFIX = ''; // PeerJS ids are global, so each game namespaces its own, e.g.
 let G = null; // the game's rules
 /** @type {Keys} */
 let KEYS = null; // the game's storage keys, from keysFor()
+// Servers that tell each browser its public address, so two browsers behind home routers can connect
+// directly. PeerJS's default list also named relay (TURN) servers, eu-0 and us-0.turn.peerjs.com, for
+// networks that block direct connections, but those names no longer resolve (checked December 2026),
+// so this list replaces it. A relay server would go here too.
+const ICE_SERVERS = [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun.cloudflare.com:3478' }];
 /** @type {PeerOptions} */
-const PEER_OPTIONS = { debug: 0 };
+const PEER_OPTIONS = { debug: 0, config: { iceServers: ICE_SERVERS } };
 const SIGNAL_ERRORS = ['network', 'server-error', 'socket-error', 'socket-closed'];
 const HEARTBEAT_EVERY = 5000;
 // The host marks a silent player offline after this long. Background tabs may ping only once a minute,
@@ -67,10 +79,21 @@ const PING_TIMEOUT = 20000; // a player gives up on an unanswered ping after thi
 const JOIN_TIMEOUT = 15000; // how long one attempt to reach the host may take
 const TIMER_GRACE = 1500; // lets a player's own last-second action arrive before the host enforces the clock
 const HANDOFF_TIMEOUT = 8000; // how long the new host has to confirm a hand-off
+const RECLAIM_FAST = 400; // ms between the first tries to claim the room code after a hand-off or a reload
+const RECLAIM_FAST_TRIES = 15; // after these, every RECLAIM_SLOW ms
+const RECLAIM_SLOW = 3000;
+const RECLAIM_TRIES = 45; // about a minute and a half in all; then another tab must hold the code
+const RETRY_FAST = 600; // ms between a player's tries to reach a host that's moving
+const MOVE_WINDOW = 20000; // how long after hearing the host is moving a player keeps trying that fast
+const HOST_GONE_AFTER = 20000; // a host missing this long has probably closed their page
+const LEAVE_WAIT = 15000; // a host leaving with nobody connected waits this long for someone to hand the game to
+const BACK_SOON = 60000; // a player who dropped this recently is likely to reconnect
 const RECENT = 15000; // a player heard from this recently is a good pick to hand the game to
 const TOKEN = /^[A-Za-z0-9]{8,40}$/; // a player's secret token
 const UPDATED_KEY = 'gn-updated-at'; // sessionStorage: when this tab last reloaded to update, so it can't loop
 const HOST_BEHIND = 'The host’s page is out of date. Ask them to reload it; you’ll join as soon as they have.';
+const HOST_GONE = 'The host’s page seems to be closed. The game is saved in their browser: when they open the room again, you’ll pick up where you left off. This page keeps trying.';
+const HOST_TIP = 'You’re hosting: this tab runs the game, so keep it open. To go, use Leave and the game moves to another player.';
 
 /** @type {Handlers} */
 const ui = { onUpdate() {}, onError() {}, onFail() {}, onRoom() {}, onLeft() {} };
@@ -101,6 +124,12 @@ let lastSent = { json: '', at: 0 }; // the last action sent, to drop the second 
 const DOUBLE_CLICK = 600; // ms
 let lastSavedAt = 0; // when this browser last noted that it's in the room (for Rejoin buttons)
 const SAVE_EVERY = 60000;
+let movingAt = 0; // player: when we heard the host is handing the game to someone (0: not moving)
+let movingTo = ''; // … and the new host's name
+let hostMissing = 0; // player: when the host's room code stopped answering (0: it answers)
+let leaveWait = null; // host: { timer } while waiting for someone to hand the game to before leaving
+let hostTipShown = false; // host: this tab has explained that it runs the game
+let attempt = 0; // player: counts tries to reach the host, so an older try's timeout does nothing
 
 const rnd = (n) => Math.floor(Math.random() * n);
 const clean = (s, max) => (typeof s === 'string' ? s : '').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -174,8 +203,10 @@ function teardown() {
   clearTimeout(expiryTimer);
   if (handoff) clearTimeout(handoff.timer);
   if (incoming) clearTimeout(incoming.timer);
+  if (leaveWait) clearTimeout(leaveWait.timer);
   handoff = null;
   incoming = null;
+  leaveWait = null;
   try {
     if (peer) peer.destroy();
   } catch {
@@ -264,10 +295,10 @@ export function host(player, room, resume, given = null) {
       if (g !== gen || p !== peer) return;
       if (e.type === 'unavailable-id') {
         p.destroy();
-        if (resume && tries++ < 30) {
-          // after a reload or a hand-off the old connection can hold the code for a few seconds
+        if (resume && tries < RECLAIM_TRIES) {
+          // after a reload or a hand-off the old connection can hold the code for a moment: try often at first
           status('Reclaiming your room code…');
-          setTimeout(open, 3000);
+          setTimeout(open, tries++ < RECLAIM_FAST_TRIES ? RECLAIM_FAST : RECLAIM_SLOW);
         } else if (!resume) {
           // someone else has this code: pick another
           S.room = newRoomCode();
@@ -289,7 +320,7 @@ export function host(player, room, resume, given = null) {
 
 /** Saves the game and sends everyone their view. Call after every change. */
 function commit() {
-  if (!S) return;
+  if (!S || handoff?.going) return; // the game is the new host's now: their copy is the one that counts
   // Until this browser holds the room code, another tab may be running this
   // game, so don't overwrite its save.
   if (claimed) save(local, KEYS.host(S.room), S);
@@ -334,6 +365,8 @@ function onHostMessage(c, m) {
       clearTimeout(handoff.timer);
       handoff.going = true;
       tell(c, { t: 'handoff-go', n: m.n });
+      // everyone else: look for the new host straight away
+      for (const other of conns.values()) if (other !== c) tell(other, { t: 'moving', name: handoff.name });
       setTimeout(finishHandoff, 400); // lets the go message leave before the connections close
     } else tell(c, { t: 'handoff-cancel', n: m.n }); // too late: this hand-off was called off
     return;
@@ -391,6 +424,10 @@ function hello(c, m) {
     id = newPlayerId();
     S.secrets[token] = id;
     G.addPlayer(S, id, clean(m.name, 20));
+    if (!hostTipShown) {
+      hostTipShown = true;
+      ui.onError(HOST_TIP);
+    }
   } else {
     const name = clean(m.name, 20);
     if (name) S.players[id].name = name;
@@ -407,6 +444,7 @@ function hello(c, m) {
   S.players[id].online = true;
   delete S.players[id].offlineAt;
   commit();
+  if (leaveWait) handOff(id, true); // we were only waiting for someone to take the game
 }
 
 /** Takes a player out of the room. Their token goes too: if they come back, they're someone new. */
@@ -473,6 +511,8 @@ export function handOff(id, leaving = false) {
   const err = apply(myId(), { type: 'handoff', id });
   if (err) return ui.onError(err);
   const name = S.players[id].name;
+  if (leaveWait) clearTimeout(leaveWait.timer);
+  leaveWait = null;
   const n = newPlayerId(); // ties the answers to this hand-off
   clearTimeout(expiryTimer); // the new host runs the clock from here
   handoff = { id, name, leaving, n, timer: setTimeout(abortHandoff, HANDOFF_TIMEOUT) };
@@ -517,16 +557,31 @@ function finishHandoff() {
   } else {
     me = player;
     me.room = room;
+    movingAt = Date.now();
+    movingTo = name;
     status(`${name} is hosting now. Reconnecting…`);
     ui.onError(`${name} is hosting the game now.`);
     const g = gen;
-    setTimeout(() => g === gen && join(player, room, true), 1500);
+    setTimeout(() => g === gen && join(player, room, true), 300);
   }
 }
 
-/** Leaves the room. A host with someone online to take over hands the game to them first. */
+/** Players other than the host who dropped moments ago, and are likely to reconnect (after a hand-off or a reload). */
+function backSoon(now = Date.now()) {
+  const self = myId();
+  return Object.keys(S.players).filter((id) => {
+    const p = S.players[id];
+    return id !== self && !p.bot && !p.online && p.offlineAt > 0 && now - p.offlineAt < BACK_SOON;
+  });
+}
+
+/**
+ * Leaves the room. A host with someone online to take over hands the game to
+ * them first; with nobody connected yet but someone likely to reconnect, the
+ * host waits up to LEAVE_WAIT for them. Leave again to go at once.
+ */
 export function leaveRoom() {
-  if (me && me.host && S && !handoff) {
+  if (me && me.host && S && !handoff && !leaveWait) {
     const now = Date.now();
     const self = myId();
     const ready = Object.keys(S.players)
@@ -534,9 +589,19 @@ export function leaveRoom() {
       .sort((a, b) => (conns.get(b).seen || 0) - (conns.get(a).seen || 0)); // the most recently heard from first
     const next = ready.find((id) => now - (conns.get(id).seen || 0) < RECENT) || ready[0];
     if (next) return handOff(next, true);
+    if (backSoon(now).length) {
+      const g = gen;
+      leaveWait = { timer: setTimeout(() => g === gen && leave(), LEAVE_WAIT) };
+      status('Waiting for another player to reconnect, so the game can carry on without you. Leave again to go now.');
+      return;
+    }
   }
   leave();
 }
+
+/** Whether this tab is hosting a game that others are playing (or are about to reconnect to): closing it would stop their game. */
+export const hostingForOthers = () =>
+  !!(me && me.host && S && (backSoon().length || Object.keys(S.players).some((id) => id !== myId() && S.players[id].online && !S.players[id].bot)));
 
 // ---------------------------------------------------------------- player
 
@@ -547,6 +612,7 @@ export function join(player, room, waitForHost = false) {
   me = player;
   joined = waitForHost; // a missing host is then a reason to retry, not to give up
   joinTries = 0;
+  if (!waitForHost) hostMissing = 0;
   me.room = room;
   me.host = false;
   rememberMe();
@@ -560,10 +626,8 @@ export function join(player, room, waitForHost = false) {
       if (g !== gen || p !== peer) return;
       if (e.type === 'peer-unavailable') {
         if (incoming) takeOver(); // the old host let go of the room code without saying go
-        else if (joined) {
-          status('The host is offline. Retrying…');
-          retry(4000);
-        } else fail(`There’s no open room called ${room}. Check the code with your host.`);
+        else if (joined) hostAway();
+        else fail(`There’s no open room called ${room}. Check the code with your host.`);
       } else if (SIGNAL_ERRORS.includes(e.type)) {
         if (!joined && ++joinTries > 3) fail('Can’t reach the connection service. Check your internet and try again.');
         else {
@@ -593,14 +657,17 @@ function connectToHost() {
     return;
   }
   const g = gen;
+  const mine = ++attempt;
   const c = peer.connect(PREFIX + me.room.toLowerCase(), { reliable: true, serialization: 'json' });
   const timeout = setTimeout(() => {
     if (g !== gen || c.open) return;
     shut(c);
+    // a later try took over (this one found no host, say), or got through: it has its own timeout
+    if (mine !== attempt || (hostConn && hostConn.open)) return;
     if (!joined && ++joinTries > 2) {
       fail('Couldn’t connect to the host. One of your networks may block direct connections; try another network or a phone hotspot.');
     } else {
-      status('Still trying to reach the host…');
+      status(joined ? missingText('Still trying to reach the host…') : 'Still trying to reach the host…');
       retry(1000);
     }
   }, JOIN_TIMEOUT);
@@ -608,6 +675,7 @@ function connectToHost() {
   c.on('open', () => {
     clearTimeout(timeout);
     if (g !== gen) return shut(c);
+    c.openedAt = Date.now();
     hostConn = c;
     lastHeard = Date.now();
     pingAt = 0;
@@ -625,6 +693,9 @@ function connectToHost() {
       }
       hostBehind = false;
       joined = true;
+      if (movingAt && c.openedAt < movingAt) return ui.onUpdate({ view: m.v }); // the old host, still letting go: keep looking
+      hostMissing = 0;
+      movingAt = 0;
       ui.onUpdate({ view: m.v, status: '' });
     } else if (m.t === 'outdated') {
       if (m.who === 'host') {
@@ -647,6 +718,10 @@ function connectToHost() {
     else if (m.t === 'handoff-cancel' && incoming && m.n === incoming.n) {
       clearTimeout(incoming.timer);
       incoming = null;
+    } else if (m.t === 'moving') {
+      movingAt = Date.now();
+      movingTo = clean(m.name, 20);
+      status(`${movingTo || 'Someone else'} is taking over as host…`);
     }
   });
   c.on('close', () => {
@@ -654,12 +729,37 @@ function connectToHost() {
     if (g === gen && hostConn === c) {
       hostConn = null;
       if (me && me.room) {
-        status(incoming ? 'Taking over as host…' : hostBehind ? HOST_BEHIND : 'Lost the host. Reconnecting…');
-        retry(incoming ? 1000 : hostBehind ? 8000 : 3000);
+        const moving = Date.now() - movingAt < MOVE_WINDOW;
+        if (incoming) status('Taking over as host…');
+        else if (hostBehind) status(HOST_BEHIND);
+        else status(moving ? `${movingTo || 'Someone else'} is taking over as host…` : 'Lost the host. Reconnecting…');
+        retry(incoming ? 1000 : hostBehind ? 8000 : moving ? RETRY_FAST : 3000);
       }
     }
   });
   c.on('error', () => {});
+}
+
+/**
+ * The host's room code isn't answering. Just after a hand-off, look again
+ * soon; otherwise every few seconds, saying once it's been a while that the
+ * host's page seems closed (another network problem would show differently).
+ */
+function hostAway() {
+  const now = Date.now();
+  if (now - movingAt < MOVE_WINDOW) {
+    status(`Waiting for ${movingTo || 'the new host'}…`);
+    return retry(RETRY_FAST);
+  }
+  status(missingText('The host is offline. Retrying…'));
+  retry(now - hostMissing > 120000 ? 10000 : 4000);
+}
+
+/** What to tell a player while the host isn't answering: `meanwhile` at first, then that their page seems closed. */
+function missingText(meanwhile) {
+  const now = Date.now();
+  hostMissing ||= now;
+  return now - hostMissing >= HOST_GONE_AFTER ? HOST_GONE : meanwhile;
 }
 
 /** The host offered us the game: keep it and say we're ready, then wait for go. */
@@ -693,6 +793,7 @@ function takeOver() {
   teardown();
   status('Taking over as host…');
   host(player, room, true, s); // claims the room code once the old host has let go
+  hostTipShown = true;
   ui.onError('You’re the host now. Keep this tab open: it runs the game.');
 }
 

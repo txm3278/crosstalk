@@ -27,7 +27,7 @@ jobs:
           BASE: ${{ github.base_ref }}
         run: |
           git fetch --no-tags --depth=1 origin "$BASE"
-          changed=$(git diff --name-only FETCH_HEAD HEAD -- common/net.js crosstalk/js/rules.js outrank/js/rules.js | xargs)
+          changed=$(git diff --name-only FETCH_HEAD HEAD -- common/net.js common/scoreboard.js crosstalk/js/rules.js outrank/js/rules.js | xargs)
           if [ -n "$changed" ] && git diff --quiet FETCH_HEAD HEAD -- common/version.js; then
             echo "::error file=common/version.js::This changes $changed but not the build number. Bump BUILD in common/version.js, so pages still running the old code update before they join a room."
             exit 1

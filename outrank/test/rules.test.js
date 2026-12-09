@@ -858,3 +858,15 @@ describe('the practice bot', () => {
   });
 });
 
+describe('the scoreboard', () => {
+  test('a player who leaves and comes back as someone new keeps their wins', () => {
+    const S = lobby();
+    S.stats.players.b = { name: 'Bo', played: 2, won: 2, spaces: 30 };
+    S.stats.games = 2;
+    delete S.players.b; // Bo left the room
+    addPlayer(S, 'b2', 'Bo');
+    assert.equal(viewFor(S, 'b2').stats.players.b2.won, 2);
+    assert.ok(!viewFor(S, 'b2').stats.players.b);
+  });
+});
+

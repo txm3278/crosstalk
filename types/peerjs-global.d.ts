@@ -11,6 +11,7 @@ interface PeerDataConnection {
   // set by net.js on the host side
   cid?: string;
   seen?: number;
+  openedAt?: number; // player: when this connection to the host opened
 }
 interface PeerOptions { debug?: 0 | 1 | 2 | 3; host?: string; port?: number; path?: string; secure?: boolean; key?: string; config?: RTCConfiguration }
 declare class Peer {

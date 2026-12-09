@@ -6,4 +6,4 @@
 // Bump it in any pull request that changes common/net.js or a game's
 // js/rules.js. The pull-request check fails if you forget.
 // Pages from before build numbers send none, which counts as 1.
-export const BUILD = 7;
+export const BUILD = 8;

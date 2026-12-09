@@ -189,6 +189,15 @@ export function startPage(o) {
   document.addEventListener('pointerdown', unlockAudio, { capture: true });
   document.addEventListener('keydown', unlockAudio, { capture: true });
 
+  // The host's tab runs the game: closing it while others play stops their game (it's saved, and carries
+  // on when the host comes back). Browsers show their own wording for this, so the host is also told
+  // in the page, when the first player joins (see HOST_TIP in net.js).
+  addEventListener('beforeunload', (e) => {
+    if (!net.hostingForOthers()) return;
+    e.preventDefault();
+    e.returnValue = ''; // older browsers show the prompt only with this
+  });
+
   // ---------------------------------------------------------------- start up
 
   const nameBefore = savedName();
