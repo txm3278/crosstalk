@@ -1,17 +1,18 @@
 // Starts a game page. Connects net.js to the screen, and handles what every
-// game's page does the same way: the landing form (create, join, rejoin, and
-// the symbol shown by your name), the invite (copy, share, QR code), leaving,
-// handing the game over, removing a player, the sound switch, rejoining after
-// a reload, taking the room to another game (with a heads-up first), changing
-// your symbol during a game, quick reactions, checking the connection when a
-// phone wakes up, and keeping the host's screen on. Each game's main.js calls
-// startPage() once, then handles its own buttons and forms.
+// game's page does the same way: the landing form (create, join, rejoin, the
+// symbol shown by your name, and invite links opened in the tab or pasted into
+// the code box), the invite (copy, share, QR code), leaving, handing the game
+// over, removing a player, the sound switch, rejoining after a reload, taking
+// the room to another game (with a heads-up first, and a way to stay behind),
+// changing your symbol during a game, quick reactions, checking the connection
+// when a phone wakes up, and keeping the host's screen on. Each game's main.js
+// calls startPage() once, then handles its own buttons and forms.
 import * as net from './net.js';
-import { session, local, load, save, remove, savedName, recentRoom, noteMovedOn } from './storage.js';
+import { session, load, save, remove, savedName, recentRoom, noteMovedOn } from './storage.js';
 import { setSound, soundOn, unlockAudio } from './sound.js';
-import { toast, showError, setHash, showRejoin, armed, inviteLink, canShare } from './page.js';
+import { toast, showError, setHash, showRejoin, armed, justArmed, inviteLink, canShare, takePastedCodes } from './page.js';
 import { MARKS, MARK_NAMES, cleanMark, savedMark, saveMark } from './profile.js';
-import { GAMES, roomToReopen, tokenFor } from './games.js';
+import { GAMES, roomToReopen, reopenable, tokenFor } from './games.js';
 import { keepAwake } from './awake.js';
 import { REACTIONS, isReaction } from './chat.js';
 import { announceMessage } from './dom.js';
@@ -24,8 +25,13 @@ const NO_LIBRARY = 'The connection library didn’t load. Check your internet co
 // { game, room, host (true: create it), name, mark, hostName, at }. Read once, by that game's page.
 const GO_KEY = 'gn-go';
 const GO_FRESH = 60000; // ms: an older note is stale (the tab went somewhere else first)
+// sessionStorage: where the others went, after this tab chose to stay behind, so the first page can still
+// offer to join them after a reload. { game, room, host, name, from (the game stayed in), at }
+const OTHERS_KEY = 'gn-others';
+const OTHERS_FRESH = 30 * 60000; // ms it's offered for
 const HEADS_UP = 6000; // ms everyone has to see where the room is going, and to choose to stay, before it goes
 const HEADS_UP_LATE = 8000; // a heads-up whose go hasn't come this long after its time is dropped (the host's page went, say)
+const STAY_KEPT = 5 * 60000; // … but a choice to stay is kept this long after that, in case the go is only late
 const seconds = (n) => `${n} second${n === 1 ? '' : 's'}`;
 
 /**
@@ -53,7 +59,7 @@ export function startPage(o) {
       state.viewAt = Date.now();
       o.onView?.(before, state.view);
     }
-    if (state.view) hideJoinOthers(); // in a room again
+    if (state.view) hideJoinOthers(true); // in a room again
     render();
     // While this tab is still trying to get into a room, it can stop (and keep the room for Rejoin).
     const cancel = document.getElementById('cancel');
@@ -118,10 +124,8 @@ export function startPage(o) {
       return;
     }
     if (!net.hasPeerLibrary()) return showError(NO_LIBRARY);
-    // Same person rejoining the same room on this browser gets their old seat back.
-    const last = load(local, keys.last);
-    const sameSeat = last && last.room === code && !last.host && last.cid && last.name === name;
-    net.join({ cid: sameSeat ? last.cid : net.newPlayerId(), name, mark: savedMark(), room: null, host: false }, code);
+    // Same person rejoining the same room on this browser gets their old seat back (tokenFor in games.js).
+    net.join({ cid: tokenFor(keys, code, name) || net.newPlayerId(), name, mark: savedMark(), room: null, host: false }, code);
   }
 
   /** Goes back into a room as the same player: as its host, or to its host. */
@@ -170,9 +174,11 @@ export function startPage(o) {
     const g = GAMES.find((x) => x.path === path);
     if (!g || g === here) return;
     save(session, GO_KEY, { ...plan, game: path, room, at: Date.now() });
-    noteMovedOn(keys); // the room here is empty now: the home page stops offering it, until the room comes back
+    remove(session, OTHERS_KEY);
+    noteMovedOn(keys, load(session, keys.me)); // the room here is empty now: the home page stops offering it, until the room comes back
     net.stepOut(); // the others are going too; a reload of this page won't go back into the old room
-    location.assign(new URL(`../${path}#${room}`, location.href).href);
+    // in place of this page, so Back doesn't come back to an invite to the room that just left
+    location.replace(new URL(`../${path}#${room}`, location.href).href);
   }
 
   // The heads-up before the room moves (see Moving on in net.js). The host's page counts down and
@@ -180,14 +186,27 @@ export function startPage(o) {
   // to stay. Only one move at a time.
   let moving = null; // host: { title, timer } while the room is about to move
   let soon = null; // player: { game, room, host, title, back, until, stay, timer } the host's heads-up
+  let stayed = null; // player: { game, room, until } a choice to stay, kept a while after its heads-up went
 
   /** Takes the heads-up away, on either side, and forgets the move. */
   function dropMove() {
     clearTimeout(moving?.timer);
     clearTimeout(soon?.timer);
-    moving = soon = null;
+    moving = soon = stayed = null;
     hideHeadsUp();
   }
+
+  /** Player: no go came in time (the host's page went, say). The heads-up goes, but a choice to stay is kept a while. */
+  function dropSoon() {
+    const keep = soon?.stay ? { game: soon.game, room: soon.room, until: Date.now() + STAY_KEPT } : null;
+    dropMove();
+    stayed = keep;
+  }
+
+  /** Player: whether they chose to stay behind when the room goes to `x.room` in `x.game`. */
+  const choseToStay = (x) =>
+    (!!soon && soon.stay && soon.game === x.game && soon.room === x.room) ||
+    (!!stayed && stayed.game === x.game && stayed.room === x.room && Date.now() < stayed.until);
 
   /**
    * Host: takes everyone in the room to the game at `path` (moveRoomBox in games.js), after a
@@ -207,8 +226,13 @@ export function startPage(o) {
     moving = {
       title: g.title,
       timer: setTimeout(() => {
+        const late = Date.now() - until > net.GO_LATE; // this page was paused (a phone asleep, say)
         dropMove();
-        if (!net.moveRoomNow()) return; // called off meanwhile
+        if (!net.moveRoomNow()) {
+          // called off meanwhile, or now, being late: the others' heads-up has gone, so they'd go without warning
+          if (late) toast(`The move to ${g.title} is off: this page was paused when it was time to go. Try again.`);
+          return;
+        }
         // a moment for the message to leave before this page (and the room with it) goes
         setTimeout(() => travel(path, room, { host: true, name: host.name || savedName() || 'Host', mark: host.mark, cid: again?.cid }), 400);
       }, HEADS_UP),
@@ -236,12 +260,12 @@ export function startPage(o) {
     const g = GAMES.find((x) => x.path === s.game);
     if (!g || g === here) return;
     // the same heads-up again (after reconnecting, say) keeps the choice to stay
-    const stay = !!soon && soon.stay && soon.game === s.game && soon.room === s.room;
+    const stay = choseToStay(s);
     clearTimeout(soon?.timer);
     soon = {
       ...s, title: g.title, stay, until: Date.now() + s.wait,
-      back: !!tokenFor(g.keys, s.room), // a room this browser was in earlier tonight
-      timer: setTimeout(dropMove, s.wait + HEADS_UP_LATE),
+      back: !!tokenFor(g.keys, s.room, s.name), // a room this tab was in earlier tonight
+      timer: setTimeout(dropSoon, s.wait + HEADS_UP_LATE),
     };
     closeMarkPicker(); // it would keep the heads-up out of reach
     showSoon();
@@ -263,9 +287,10 @@ export function startPage(o) {
     showSoon();
   }
 
-  /** The move is off: the host called it off, or handed the game on. */
+  /** The move is off: the host called it off, handed the game on, or started a game. */
   function calledOff() {
     const what = moving || soon;
+    stayed = null;
     if (!what) return;
     dropMove();
     toast(`The move to ${what.title} is off. Everyone stays here.`);
@@ -275,19 +300,28 @@ export function startPage(o) {
   function follow(go) {
     const g = GAMES.find((x) => x.path === go.game);
     if (!g || g === here) return;
-    const stay = !!soon && soon.stay && soon.game === go.game && soon.room === go.room;
+    const stay = choseToStay(go);
     dropMove();
     if (!stay) return travel(go.game, go.room, { host: false, name: go.name, mark: go.mark, hostName: go.host });
     // Staying: the room here goes with its host, so this page goes back to its first page, with a way
-    // to join the others later.
-    noteMovedOn(keys);
+    // to join the others later (after a reload too), ready to press. The code box no longer means a room.
+    noteMovedOn(keys, load(session, keys.me));
     net.stepOut();
     toLanding();
-    showJoinOthers(go, g);
+    $('#code').value = '';
+    if (invited) joinLabel();
+    const note = { game: go.game, room: go.room, host: go.host, name: go.name, from: here?.path, at: Date.now() };
+    save(session, OTHERS_KEY, note);
+    othersNoted = true;
+    showJoinOthers(note, g);
+    othersBox?.querySelector('button')?.focus();
   }
 
   let othersBox = null;
-  /** On the landing page, after staying behind: where the others went, and a button to join them. */
+  /**
+   * On the landing page, after staying behind: where the others went, and a button to join them.
+   * @param {{ game: string, room: string, host: string, name: string }} go @param {typeof GAMES[number]} g
+   */
   function showJoinOthers(go, g) {
     hideJoinOthers();
     const form = $('#enter');
@@ -309,9 +343,23 @@ export function startPage(o) {
     form.prepend(box);
     othersBox = box;
   }
-  function hideJoinOthers() {
+  let othersNoted = true; // there may be a note of where the others went (OTHERS_KEY) from before a reload
+  /** Takes the box away; with `forget`, its note too (in a room again: the offer's over). */
+  function hideJoinOthers(forget = false) {
+    if (forget && othersNoted) {
+      othersNoted = false;
+      remove(session, OTHERS_KEY);
+    }
     othersBox?.remove();
     othersBox = null;
+  }
+
+  /** The others' room to offer on the first page, from before a reload, or null. */
+  function othersToOffer() {
+    const n = load(session, OTHERS_KEY);
+    const g = n && typeof n === 'object' && GAMES.find((x) => x.path === n.game);
+    const ok = g && here && g !== here && n.from === here.path && typeof n.room === 'string' && /^[A-Z]{5}$/.test(n.room) && Date.now() - n.at < OTHERS_FRESH;
+    return ok ? { note: { ...n, host: o.clean(n.host, 20), name: o.clean(n.name, 20) }, g } : null;
   }
 
   /**
@@ -322,15 +370,28 @@ export function startPage(o) {
   function arrive(go) {
     const name = o.clean(go.name, 20), mark = cleanMark(go.mark);
     if (go.host) {
-      const again = roomToReopen(keys);
-      if (again && again.room === go.room && again.cid === go.cid) net.host({ cid: again.cid, name, mark, room: null, host: true }, go.room, true);
+      // The room moveTo picked, as the player it picked: not whatever this browser's last room is by now,
+      // which another tab may have changed during the heads-up. Opening it afresh would wipe its saved game.
+      if (go.cid && reopenable(keys, go.room, go.cid)) net.host({ cid: go.cid, name, mark, room: null, host: true }, go.room, true);
       else net.host({ cid: net.newPlayerId(), name, mark, room: null, host: true }, go.room, false);
     } else {
-      net.join({ cid: tokenFor(keys, go.room) || net.newPlayerId(), name, mark, room: null, host: false }, go.room, true, o.clean(go.hostName, 20) || 'the host');
+      net.join({ cid: tokenFor(keys, go.room, name) || net.newPlayerId(), name, mark, room: null, host: false }, go.room, true, o.clean(go.hostName, 20) || 'the host');
     }
   }
 
   // ---------------------------------------------------------------- reactions
+
+  let restTimer = null;
+  /**
+   * This player sent as many reactions as the host passes on at once (net.js): the row dims (base.css)
+   * for the `ms` until the next can go, rather than more vanishing without a word.
+   */
+  function restReactions(ms) {
+    if (!document.body.classList.contains('reactrest')) announceMessage('Wait a moment before the next reaction.');
+    document.body.classList.add('reactrest');
+    clearTimeout(restTimer);
+    restTimer = setTimeout(() => document.body.classList.remove('reactrest'), ms);
+  }
 
   /** Someone in the room (perhaps this player) sent a reaction: it floats up over the page for a moment. */
   function reacted(r) {
@@ -405,10 +466,14 @@ export function startPage(o) {
 
   // ---------------------------------------------------------------- two-click confirms
 
-  /** The first click arms the button for 3 seconds ("Sure? …"), the second runs `then`. */
+  /**
+   * The first click arms the button for 3 seconds ("Sure? …"), the second runs `then`. A second click
+   * straight after the first is a double click, so it's let go: "Sure?" is there to be read first.
+   */
   function confirmThen(key, then) {
     const L = state.local;
     if (armed(L.arm, key)) {
+      if (justArmed(L.arm)) return;
       L.arm = null;
       then();
       return;
@@ -440,8 +505,10 @@ export function startPage(o) {
       const path = b.dataset.game;
       confirmThen('move:' + path, () => moveTo(path));
     } else if (a === 'mymark') changeMark();
-    else if (a === 'react' && isReaction(b.dataset.emoji)) net.react(b.dataset.emoji);
-    else if (a === 'sound') {
+    else if (a === 'react' && isReaction(b.dataset.emoji)) {
+      const wait = net.react(b.dataset.emoji);
+      if (wait) restReactions(wait);
+    } else if (a === 'sound') {
       setSound(!soundOn());
       render();
     }
@@ -485,6 +552,25 @@ export function startPage(o) {
     if (or) or.textContent = 'or start a room of your own';
     joinLabel();
   }
+  /** Whatever the address names as a room (#CODE): five letters, or ''. */
+  const codeInAddress = () => location.hash.slice(1).toUpperCase().replace(/[^A-Z]/g, '');
+
+  // An invite link opened in a tab already on this first page changes only the address's #CODE: the page
+  // doesn't load again, so it takes the new code itself. Not in a room (or on the way into one), whose
+  // code the address shows.
+  addEventListener('hashchange', () => {
+    const code = codeInAddress();
+    if (state.view || state.status || code.length !== 5) return;
+    $('#code').value = code;
+    invite();
+    showError('');
+    (o.clean($('#name').value, 20) ? joinButton : $('#name')).focus();
+  });
+  // An invite link pasted into the code box: its code goes in, not the start of the link.
+  takePastedCodes($('#code'), () => {
+    if (invited) joinLabel();
+    showError('');
+  });
 
   // Coming back into view: a wake lock goes when the page is hidden, so take it again (awake.js);
   // and a phone that slept may have lost its connection without a word, so check it now rather
@@ -513,7 +599,7 @@ export function startPage(o) {
 
   const nameBefore = savedName();
   if (nameBefore) $('#name').value = nameBefore;
-  const hashCode = location.hash.slice(1).toUpperCase().replace(/[^A-Z]/g, '');
+  const hashCode = codeInAddress();
   if (hashCode.length === 5) {
     $('#code').value = hashCode;
     invite();
@@ -529,24 +615,31 @@ export function startPage(o) {
       // ignore
     }
   }
-  // On the way here from another game's room? That comes first: this tab may also have been in a room
-  // of this game earlier, which a reload would otherwise rejoin. The note is used once.
-  const go = load(session, GO_KEY);
-  remove(session, GO_KEY);
-  const arriving =
-    go && here && go.game === here.path && go.room === hashCode && Date.now() - go.at < GO_FRESH && o.clean(go.name, 20) ? go : null;
-  const recent = recentRoom(keys);
-  const me = load(session, keys.me); // this tab was in a game before a reload
-  // A link to another room, opened in this tab, means that room: the earlier one stays on offer as Rejoin.
-  const sameRoom = me && (hashCode.length !== 5 || hashCode === me.room);
-  if (arriving && net.hasPeerLibrary()) arrive(arriving);
-  else if (sameRoom && me.room && me.cid && net.hasPeerLibrary()) resume(me);
-  else if (askedToRejoin && recent && recent.room === hashCode && net.hasPeerLibrary()) resume(recent);
-  else {
-    showRejoin(keys);
-    render();
-    if (hashCode.length === 5) (nameBefore ? joinButton : $('#name')).focus();
-  }
+  // Going into a room waits until the game's own page has finished loading: a host reopening a room
+  // draws the first view at once, and the game's onView must not run before the rest of its main.js has
+  // (a variable it reads that isn't set up yet would stop the room from opening at all).
+  queueMicrotask(() => {
+    // On the way here from another game's room? That comes first: this tab may also have been in a room
+    // of this game earlier, which a reload would otherwise rejoin. The note is used once.
+    const go = load(session, GO_KEY);
+    remove(session, GO_KEY);
+    const arriving =
+      go && here && go.game === here.path && go.room === hashCode && Date.now() - go.at < GO_FRESH && o.clean(go.name, 20) ? go : null;
+    const recent = recentRoom(keys);
+    const me = load(session, keys.me); // this tab was in a game before a reload
+    // A link to another room, opened in this tab, means that room: the earlier one stays on offer as Rejoin.
+    const sameRoom = me && (hashCode.length !== 5 || hashCode === me.room);
+    if (arriving && net.hasPeerLibrary()) arrive(arriving);
+    else if (sameRoom && me.room && me.cid && net.hasPeerLibrary()) resume(me);
+    else if (askedToRejoin && recent && recent.room === hashCode && net.hasPeerLibrary()) resume(recent);
+    else {
+      showRejoin(keys);
+      render();
+      const others = othersToOffer(); // stayed behind when the room here went, before a reload
+      if (others) showJoinOthers(others.note, others.g);
+      if (hashCode.length === 5) (nameBefore ? joinButton : $('#name')).focus();
+    }
+  });
 
   return { confirmThen };
 }

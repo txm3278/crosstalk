@@ -1,8 +1,8 @@
 // Screen pieces every game page shares: toasts, the landing page's error line
-// and Rejoin button, the room code in the address bar, two-click confirms,
-// the waiting room's invite box (copy, share, QR code), the waiting signal and
-// the winners' confetti. Nothing here touches the network, so each game's
-// ui.js can use it in Node tests.
+// and Rejoin button, the room code in the address bar, room codes pasted as
+// links, two-click confirms, the waiting room's invite box (copy, share, QR
+// code), the waiting signal and the winners' confetti. Nothing here touches
+// the network, so each game's ui.js can use it in Node tests.
 import { esc } from './dom.js';
 import { roomToOffer } from './storage.js';
 import { qrSvg } from './qr.js';
@@ -11,18 +11,37 @@ import { qrSvg } from './qr.js';
 const $ = (s) => document.querySelector(s);
 
 let toastTimer = null;
+let escapeCloses = null; // the page whose Escape key closes toasts (set up once, with the first)
 /**
  * Shows a short message for a few seconds: longer ones stay up longer, so there's time to read them.
- * On a phone it can cover the header (and its Leave button), so tapping it closes it at once.
+ * On a phone it can cover the header (and its Leave button), so tapping it closes it at once, and so
+ * does Escape. The × in its corner says so; it's only a picture of that (the whole message is the button),
+ * so screen readers hear the message alone.
  */
 export function toast(msg) {
   const t = $('#toast');
-  t.textContent = msg;
+  const text = document.createElement('span');
+  text.textContent = msg;
+  const x = document.createElement('button');
+  x.type = 'button';
+  x.className = 'tx';
+  x.tabIndex = -1;
+  x.setAttribute('aria-hidden', 'true');
+  x.textContent = '×';
+  t.textContent = '';
+  t.append(text, x);
   t.hidden = false;
   t.classList.remove('out');
   t.onclick = () => closeToast(t);
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => closeToast(t), Math.max(3800, String(msg).length * 60));
+  if (escapeCloses !== document) {
+    escapeCloses = document;
+    document.addEventListener('keydown', (e) => {
+      const now = $('#toast');
+      if (e.key === 'Escape' && now && !now.hidden && !now.classList.contains('out')) closeToast(now);
+    });
+  }
 }
 
 /** Fades the toast out (base.css), then hides it. */
@@ -76,6 +95,45 @@ export function showRejoin(keys) {
 
 /** Whether the two-click button `key` had its first click in the last 3 seconds (see confirmThen in setup.js). */
 export const armed = (arm, key) => !!arm && arm.key === key && Date.now() - arm.at < 3000;
+
+/**
+ * Whether a two-click button had its first click only a moment ago: a second click this soon is the
+ * other half of a double click, not a yes to "Sure?", which needs reading first.
+ */
+export const justArmed = (arm) => !!arm && Date.now() - arm.at < CONFIRM_GAP;
+const CONFIRM_GAP = 400; // ms
+
+/**
+ * The room code in text pasted into a code box: the five letters after # in an invite link (or anywhere
+ * in a message with one), five letters on their own, or a code in capitals in a message ("Room code:
+ * ABCDE"). '' if there isn't one.
+ */
+export function codeIn(text) {
+  const s = String(text ?? '');
+  const hash = s.lastIndexOf('#');
+  if (hash >= 0) {
+    const after = /^[A-Za-z]{5}/.exec(s.slice(hash + 1));
+    if (after) return after[0].toUpperCase();
+  }
+  const letters = s.replace(/[^A-Za-z]/g, '');
+  if (letters.length === 5) return letters.toUpperCase();
+  return s.match(/(?:^|[^A-Za-z])([A-Z]{5})(?![A-Za-z])/g)?.at(-1)?.slice(-5) || '';
+}
+
+/**
+ * Lets a room-code box take an invite link pasted into it (its maxlength would cut the link to "https"):
+ * the code from it goes in the box instead, then `then` runs. Anything else pastes as usual.
+ * @param {HTMLInputElement | null} input @param {() => void} [then]
+ */
+export function takePastedCodes(input, then = () => {}) {
+  input?.addEventListener('paste', (e) => {
+    const code = codeIn(e.clipboardData?.getData('text'));
+    if (!code) return;
+    e.preventDefault();
+    input.value = code;
+    then();
+  });
+}
 
 /** The invite link for a room: this page with the room code after #. */
 export const inviteLink = (room) => `${location.origin}${location.pathname}#${room}`;

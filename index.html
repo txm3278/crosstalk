@@ -127,11 +127,11 @@
 </main>
 <footer class="hubfoot">Players connect to each other directly through the free PeerJS service. Whoever creates a room keeps their tab open: their browser runs the game. Nothing is stored online.</footer>
 <script type="module">
-  import { showRooms, showResults, showTonight, setUpJoinByCode } from './common/home.js';
-  showRooms();
+  import { showCards, setUpJoinByCode } from './common/home.js';
+  showCards();
   setUpJoinByCode();
-  showTonight();
-  showResults();
+  // Back from a game can bring this page back as it was left: fill the cards in again, as they are now
+  addEventListener('pageshow', (e) => e.persisted && showCards());
 </script>
 </body>
 </html>

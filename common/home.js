@@ -3,10 +3,24 @@
 // that's over; the link's ?rejoin tells the game page to go straight back in,
 // see setup.js), the box for joining with just a room code, the summary of
 // tonight's games to send to the group, and the card of this browser's past
-// games with its export.
+// games with its export. The cards are filled in again when Back brings the
+// page back as it was left (showCards), since games may have been played since.
 import { roomToOffer, local, remove } from './storage.js';
 import { GAMES } from './games.js';
 import { results, resultsSummary, resultsCsv, isPractice, tonight, nightSummary } from './records.js';
+import { takePastedCodes } from './page.js';
+
+/** Fills in (or again) the Still playing, Tonight and past-games cards, from what this browser has now. */
+export function showCards() {
+  showRooms();
+  showTonight();
+  showResults();
+}
+
+/** Empties a list that's filled in again. */
+const empty = (el) => {
+  if (el) el.textContent = '';
+};
 
 /**
  * The rooms to offer, newest first: [{ path, title, room, name, at }]. A room this browser left
@@ -25,11 +39,14 @@ export function forgetRoom(path) {
   if (g) remove(local, g.keys.last);
 }
 
-/** Fills in the card (the element with id "back"), or leaves it hidden. Built with text nodes: names came from players. */
+/** Fills in the card (the element with id "back"), or hides it. Built with text nodes: names came from players. */
 export function showRooms(box = document.getElementById('back')) {
   const rooms = roomsToRejoin();
-  if (!box || !rooms.length) return;
+  if (!box) return;
   const list = box.querySelector('ul');
+  empty(list);
+  box.hidden = !rooms.length;
+  if (!rooms.length) return;
   for (const r of rooms) {
     const a = document.createElement('a');
     a.href = `${r.path}?rejoin#${r.room}`;
@@ -88,6 +105,8 @@ export function setUpJoinByCode(form = document.getElementById('joincode')) {
       // ignore
     }
   });
+  takePastedCodes(input, () => say('')); // an invite link pasted in: its code, not "HTTPS"
+
   // Back from the room's page can bring this page back as it was left: "Opening it…", the button greyed out
   addEventListener('pageshow', (e) => {
     if (!e.persisted) return;
@@ -140,12 +159,15 @@ export function tallyText(t) {
 }
 
 /**
- * Fills in the card of past games (the element with id "past"), or leaves it hidden when this browser
- * has none. Built with text nodes: names and summaries came from other players.
+ * Fills in the card of past games (the element with id "past"), or hides it when this browser has
+ * none. Built with text nodes: names and summaries came from other players.
  */
 export function showResults(box = document.getElementById('past'), list = results()) {
-  if (!box || !list.length) return;
+  if (!box) return;
+  box.hidden = !list.length;
+  if (!list.length) return;
   const tallies = box.querySelector('.tallies');
+  empty(tallies);
   for (const t of resultsSummary(list)) {
     // games against the practice bot on a line of their own, so a win against it isn't counted as one against people
     const li = document.createElement('li');
@@ -155,6 +177,7 @@ export function showResults(box = document.getElementById('past'), list = result
     tallies.append(li);
   }
   const latest = box.querySelector('.latest');
+  empty(latest);
   for (const r of list.slice(0, LATEST)) {
     const li = document.createElement('li');
     const outcome = document.createElement('span');
@@ -170,8 +193,8 @@ export function showResults(box = document.getElementById('past'), list = result
     li.append(outcome, ' ', when, what);
     latest.append(li);
   }
-  const exp = box.querySelector('[data-act=export]');
-  exp.addEventListener('click', () => {
+  const exp = /** @type {HTMLElement} */ (box.querySelector('[data-act=export]'));
+  exp.onclick = () => {
     const blob = new Blob([resultsCsv(results(), titleOf)], { type: 'text/csv;charset=utf-8' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -180,8 +203,7 @@ export function showResults(box = document.getElementById('past'), list = result
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  });
-  box.hidden = false;
+  };
 }
 
 // ---------------------------------------------------------------- tonight
@@ -195,9 +217,12 @@ export function showResults(box = document.getElementById('past'), list = result
  */
 export function showTonight(box = document.getElementById('tonight'), list = results(), now = Date.now(), nav = globalThis.navigator) {
   const night = nightSummary(tonight(list, now), titleOf);
-  if (!box || !night) return;
+  if (!box) return;
+  box.hidden = !night;
+  if (!night) return;
   box.querySelector('.when').textContent = night.heading;
   const lines = box.querySelector('.lines');
+  empty(lines);
   for (const line of night.lines) {
     const li = document.createElement('li');
     li.textContent = line;
@@ -207,7 +232,9 @@ export function showTonight(box = document.getElementById('tonight'), list = res
   const say = (text) => {
     msg.textContent = text;
   };
-  box.querySelector('[data-act=copy-night]').addEventListener('click', () => {
+  say('');
+  // set, not added: filled in again, the buttons copy the night as it is now, once
+  box.querySelector('[data-act=copy-night]').onclick = () => {
     try {
       nav.clipboard.writeText(night.text).then(
         () => say('Copied. Paste it in the group chat.'),
@@ -216,13 +243,10 @@ export function showTonight(box = document.getElementById('tonight'), list = res
     } catch {
       say('Your browser didn’t allow copying.');
     }
-  });
+  };
   const share = box.querySelector('[data-act=share-night]');
-  if (typeof nav?.share === 'function') {
-    share.hidden = false;
-    share.addEventListener('click', () => {
-      nav.share({ title: night.heading, text: night.text }).catch(() => {}); // closing the share sheet isn't a problem
-    });
-  }
-  box.hidden = false;
+  share.hidden = typeof nav?.share !== 'function';
+  share.onclick = () => {
+    nav.share({ title: night.heading, text: night.text }).catch(() => {}); // closing the share sheet isn't a problem
+  };
 }

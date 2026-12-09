@@ -70,6 +70,13 @@ describe('the heads-up before the room moves', () => {
     assert.equal(bar.parentNode, null);
   });
 
+  test('while it’s up, reactions floating up rise from above it (base.css), not behind it', () => {
+    show();
+    assert.ok(doc.body.classList.contains('huup'));
+    hideHeadsUp();
+    assert.equal(doc.body.classList.contains('huup'), false);
+  });
+
   test('keys pressed in it stay in it, so a game’s own keys don’t act behind it', () => {
     show();
     const heard = [];
@@ -168,6 +175,17 @@ describe('the symbol picker', () => {
     assert.equal(doc.body.querySelectorAll('dialog').length, 1, 'built once');
   });
 
+  test('focus goes back to your button as it closes, even in a browser that says close late, or not at all', () => {
+    const mine = myButton();
+    openMarkPicker({ current: '', onPick() {} });
+    const dlg = doc.body.querySelector('dialog');
+    dlg.close = function () {
+      this.open = false; // and no 'close' event
+    };
+    symbols()[0].click();
+    assert.equal(doc.activeElement, mine);
+  });
+
   test('Close, or a click outside the box, closes it with no change', () => {
     myButton();
     const picked = [];
@@ -186,11 +204,37 @@ describe('the symbol picker', () => {
 });
 
 describe('toasts', () => {
-  test('a tap closes one at once; otherwise it goes by itself', () => {
+  const toastBox = () => {
     const t = doc.createElement('div');
     t.id = 'toast';
     t.hidden = true;
     doc.body.append(t);
+    return t;
+  };
+
+  test('one says it can be closed, which a tap or Escape does; screen readers hear the message alone', () => {
+    const t = toastBox();
+    toast('<b>Ana</b> is hosting the game now.');
+    assert.equal(t.querySelector('span').textContent, '<b>Ana</b> is hosting the game now.');
+    const x = t.querySelector('button');
+    assert.equal(x.textContent, '×');
+    assert.equal(x.getAttribute('aria-hidden'), 'true');
+    x.click(); // the whole message is the button: the × only shows it
+    tick(250);
+    assert.equal(t.hidden, true);
+    toast('Again');
+    toast('And again'); // one way to close it, however many there have been
+    doc.body.dispatchEvent(event('keydown', { key: 'Enter' }));
+    tick(250);
+    assert.equal(t.hidden, false);
+    doc.body.dispatchEvent(event('keydown', { key: 'Escape' }));
+    tick(250);
+    assert.equal(t.hidden, true);
+    assert.equal(t.querySelectorAll('span').length, 1, 'one message at a time');
+  });
+
+  test('a tap closes one at once; otherwise it goes by itself', () => {
+    const t = toastBox();
     toast('Ana is hosting the game now.');
     assert.equal(t.hidden, false);
     t.onclick();

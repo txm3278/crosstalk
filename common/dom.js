@@ -1,8 +1,8 @@
 // Screen helpers shared by the games. Each game rebuilds its screen from the
 // latest view on every change; these keep that from getting in the way:
 // keyboard focus comes back to the same control, screen readers hear what
-// changed, and a rebuild waits while a dropdown is open or a phone keyboard
-// is still composing a word.
+// changed, and a rebuild waits while a dropdown is open, a phone keyboard is
+// still composing a word, or a button is being pressed.
 
 // The data attributes that tell one control from another, in the order they're matched.
 // The random-game tests check that no two controls on any screen share all of these (focusClashes).
@@ -17,6 +17,13 @@ export function focusKey(el) {
   return parts.length ? '#game ' + el.tagName.toLowerCase() + parts.join('') : null;
 }
 
+// The kinds of <input> that are pressed, like a button, rather than typed in.
+const PRESSED = ['button', 'submit', 'reset', 'checkbox', 'radio', 'image', 'color', 'file', 'range'];
+/** Whether keys pressed in this control are typing (a text field, a dropdown) rather than pressing it. */
+const typedIn = (el) =>
+  el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || !!el.isContentEditable ||
+  (el.tagName === 'INPUT' && !PRESSED.includes(String(el.getAttribute?.('type') || 'text').toLowerCase()));
+
 /** What to put back after a rebuild: the focused control, its caret, and its typed text if it's a live field. */
 export function rememberFocus() {
   const el = /** @type {HTMLInputElement} */ (document.activeElement);
@@ -27,19 +34,22 @@ export function rememberFocus() {
     start: el.selectionStart,
     end: el.selectionEnd,
     live: el.matches('[data-live]') ? el.value : null,
+    typing: typedIn(el),
   };
 }
 
 /**
- * Puts focus back after a rebuild. If the control is gone (a played card's
+ * Puts focus back after a rebuild. If a button is gone (a played card's
  * space, a Lock button that became Unlock), focus moves to the first match of
- * `fallback` instead of dropping to the page.
+ * `fallback` instead of dropping to the page. Not for a text field that went
+ * (a note box as the round's results come in): the next Space or Enter,
+ * meant for the text, would press that button.
  */
 export function restoreFocus(f, fallback = '') {
   if (!f) return;
   let el = /** @type {HTMLInputElement | null} */ (document.querySelector(f.key));
   if (!el || el.disabled) {
-    el = fallback ? document.querySelector(fallback) : null;
+    el = fallback && !f.typing ? document.querySelector(fallback) : null;
     if (el) el.focus({ preventScroll: true });
     return;
   }
@@ -115,47 +125,70 @@ export function announce(text) {
   if (text && region.textContent !== text) region.textContent = text;
 }
 
+export const PRESS_MAX = 2000; // ms a press holds rebuilds at most, in case the pointer's coming up is never heard
+const PRESS_AFTER = 500; // ms after the pointer comes up that a press still holds, waiting for its click
+
 /**
  * Holds rebuilds while the player is using a dropdown in the game, so it
- * doesn't snap shut, and while a phone keyboard is composing a word.
- * A dropdown's hold ends when it changes, loses focus, or is closed with
- * Escape, Enter or Tab, and after 5 seconds at most: closing one without a
- * change fires no event at all. Composing holds for up to 15 seconds.
+ * doesn't snap shut; while a phone keyboard is composing a word; and while a
+ * button in the game is being pressed. A dropdown's hold ends when it
+ * changes, loses focus, or is closed with Escape, Enter or Tab, and after 5
+ * seconds at most: closing one without a change fires no event at all.
+ * Composing holds for up to 15 seconds.
+ * A press holds from the pointer going down until its click (or, with no
+ * click, shortly after the pointer comes up), and PRESS_MAX ms at most.
+ * Pressing a button takes focus from a text field, whose change can bring a
+ * new view straight back (on the host's own page): a rebuild then would
+ * replace the button before the pointer came up, and the click would be lost.
  * Returns held(): true means skip this rebuild; `rerender` runs once released.
  */
 export function holdWhileBusy(rerender) {
-  let on = false;
+  const holds = new Map(); // what's holding rebuilds → the timer that ends it at the latest
   let pending = false;
-  let timer = null;
-  const release = () => {
-    if (!on) return;
-    on = false;
-    clearTimeout(timer);
-    if (pending) {
-      pending = false;
-      rerender();
-    }
+  const flush = () => {
+    if (holds.size || !pending) return;
+    pending = false;
+    rerender();
   };
-  const hold = (ms) => {
-    on = true;
-    clearTimeout(timer);
-    timer = setTimeout(release, ms);
+  const release = (why) => {
+    if (!holds.has(why)) return;
+    clearTimeout(holds.get(why));
+    holds.delete(why);
+    flush();
+  };
+  const hold = (why, ms) => {
+    clearTimeout(holds.get(why));
+    holds.set(why, setTimeout(() => release(why), ms));
   };
   const isSelect = (e) => e.target && e.target.matches && e.target.matches('#game select');
+  const inGame = (e) => !!e.target?.closest?.('#game');
   const CLOSE_KEYS = ['Escape', 'Enter', 'Tab'];
   document.addEventListener('pointerdown', (e) => {
-    if (isSelect(e)) hold(5000);
-    else if (on) setTimeout(release); // clicked elsewhere: any dropdown is shut
-  });
-  document.addEventListener('keydown', (e) => isSelect(e) && !CLOSE_KEYS.includes(e.key) && hold(5000));
-  document.addEventListener('keyup', (e) => isSelect(e) && CLOSE_KEYS.includes(e.key) && setTimeout(release));
-  document.addEventListener('change', (e) => isSelect(e) && setTimeout(release));
-  document.addEventListener('focusout', (e) => isSelect(e) && setTimeout(release));
-  document.addEventListener('compositionstart', (e) => /** @type {Element} */ (e.target).closest?.('#game') && hold(15000));
-  document.addEventListener('compositionend', () => setTimeout(release));
+    if (isSelect(e)) return hold('select', 5000);
+    if (holds.has('select')) setTimeout(() => release('select')); // clicked elsewhere: any dropdown is shut
+    if (inGame(e)) hold('press', PRESS_MAX);
+  }, true);
+  // On a phone the click (and the text field's change) can come a moment after the finger is lifted.
+  const lifted = () => holds.has('press') && hold('press', PRESS_AFTER);
+  document.addEventListener('pointerup', lifted, true);
+  document.addEventListener('pointercancel', () => setTimeout(() => release('press')), true);
+  // The click goes ahead first: its own handler may redraw at once (and focus what that drew), which the
+  // hold mustn't stop. Anything held back meanwhile is drawn just after.
+  document.addEventListener('click', () => {
+    if (!holds.has('press')) return;
+    clearTimeout(holds.get('press'));
+    holds.delete('press');
+    setTimeout(flush);
+  }, true);
+  document.addEventListener('keydown', (e) => isSelect(e) && !CLOSE_KEYS.includes(e.key) && hold('select', 5000));
+  document.addEventListener('keyup', (e) => isSelect(e) && CLOSE_KEYS.includes(e.key) && setTimeout(() => release('select')));
+  document.addEventListener('change', (e) => isSelect(e) && setTimeout(() => release('select')));
+  document.addEventListener('focusout', (e) => isSelect(e) && setTimeout(() => release('select')));
+  document.addEventListener('compositionstart', (e) => inGame(e) && hold('compose', 15000));
+  document.addEventListener('compositionend', () => setTimeout(() => release('compose')));
   return () => {
-    if (on) pending = true;
-    return on;
+    if (holds.size) pending = true;
+    return holds.size > 0;
   };
 }
 

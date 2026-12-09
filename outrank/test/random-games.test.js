@@ -160,7 +160,10 @@ describe('random games', () => {
             if (S.phase !== 'over') assert.ok(!('grade' in m) && !('better' in m) && !('loss' in m) && !('rate' in m), `seed ${g}, step ${step}: ${id} saw a rating mid-game`);
             if ('rate' in m) assert.fail(`seed ${g}, step ${step}: ${id} was sent a move’s rating as the host keeps it`);
             if (m.better) assert.ok(S.history[i].rate.by === id && S.final[m.seat] === id, `seed ${g}, step ${step}: ${id} saw a better move that wasn’t theirs`);
-            if (S.phase === 'over' && S.history[i].rate) assert.equal(m.grade, S.history[i].rate.g, 'everyone sees every grade');
+            // every grade, except a face-down discard's: how it rated would say which card it was
+            const faceDown = m.kind === 'discard' && m.seat !== played;
+            if (S.phase === 'over' && S.history[i].rate) assert.equal(m.grade, faceDown ? undefined : S.history[i].rate.g, `seed ${g}, step ${step}: ${id}’s grades`);
+            assert.ok(!('loss' in m), 'how far a move fell short stays on the host');
           }
           for (const m of [v.last, ...v.log]) assert.ok(!m || !('rate' in m || 'grade' in m), 'the log carries no ratings');
           if (step % 3 === 0) {
@@ -179,7 +182,7 @@ describe('random games', () => {
       }
       assert.deepEqual(shapeProblems(kinds, VIEW_SHAPE), [], 'view fields VIEW_SHAPE in ui.js doesn’t cover');
       assert.ok(games > 0, 'at least one game reached the end');
-      for (const k of ['grade', 'better', 'why', 'drawOffer', 'nudgeTo']) assert.ok(kinds.has(k), `the random games reached a view with ${k}`);
+      for (const k of ['grade', 'better', 'why', 'drawOffer', 'nudgeTo', 'tally']) assert.ok(kinds.has(k), `the random games reached a view with ${k}`);
     });
   }
 });

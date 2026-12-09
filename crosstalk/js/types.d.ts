@@ -35,6 +35,8 @@ export interface TeamView {
   tbLast: string[] | null; // guesses the team unlocked to change
   notes: string[] | null;
   soloIn: number | null; // the encryptor alone: ms until they may decide for the team
+  takeoverIn: number | null; // a teammate of an encryptor who dropped out: ms until they may take over (0 = now)
+  awayIn: number | null; // in the tiebreak, with nobody on the team online: ms until the host may settle it without them (0 = now)
   ready: boolean; // after a round's results: the team said it's ready to move on
   readyBy: string | null; // who said so
   nudges: number; // nudges sent to this round's encryptor
@@ -62,7 +64,9 @@ export interface View {
   };
   deadlineIn: number | null;
   pausedLeft: number | null; // ms left on a clock the host has paused
+  held: boolean; // the host paused the clock, even if it hasn't started in this step yet
   players: Record<string, { name: string; team: TeamKey | null; online: boolean; mark: string }>; // mark: a symbol the player picked, or ''
+  gone: { id: string; name: string }[]; // players the host removed from a team during this game
   spectators: string[];
   seers: string[]; // people watching whom the host lets see both teams' secrets this game
   teams: Record<TeamKey, TeamView>;

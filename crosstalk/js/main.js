@@ -3,20 +3,23 @@
 // countdown and sound cues.
 import * as net from '../../common/net.js';
 import * as rules from './rules.js';
-import { state, render, clockText, clueWarning, cleanView, recapText, chatTab, pageTitle, resultRecord, resultAgain, pickAction, guessKey } from './ui.js';
-import { clean, clueProblem, TIMEOUT_CLUE } from './rules.js';
+import { state, render, clockText, clueWarning, cleanView, recapText, chatTab, pageTitle, resultRecord, resultAgain, notedBefore, pickAction, guessKey, forgetOldClues } from './ui.js';
+import { clean, clueProblem, TIMEOUT_CLUE, TEAMS } from './rules.js';
 import { toast, copyText } from '../../common/page.js';
 import { startPage } from '../../common/setup.js';
 import { announceMessage } from '../../common/dom.js';
 import { getAttention, setTitle } from '../../common/attention.js';
 import { newMessages } from '../../common/chat.js';
-import { noteResult, sawItEnd } from '../../common/records.js';
+import { noteResult, sawItEnd, results } from '../../common/records.js';
 import { play } from '../../common/sound.js';
 import { load, save } from '../../common/storage.js';
 import { KEYS, PREFS_KEY } from './keys.js';
 
 /** @type {(s: string) => any} */
 const $ = (s) => document.querySelector(s);
+
+let noted = null; // the finished game this tab saw end and noted, as noted last
+let looked = ''; // the finished game this tab looked for among this browser's past games, so that's done once
 
 const { confirmThen } = startPage({
   // a new room starts with the settings this browser's host used last time
@@ -32,9 +35,11 @@ const { confirmThen } = startPage({
   onView(before, v) {
     // Each device counts down on its own clock from "ms left" in the view.
     state.deadlineAt = v && v.deadlineIn != null ? Date.now() + v.deadlineIn : null;
-    // An encryptor waiting to decode alone: redraw when the wait is over, since the host sends nothing then.
-    const solo = v?.myTeam ? v.teams[v.myTeam]?.soloIn : null;
-    if (solo > 0) setTimeout(() => state.view === v && render(), solo + 50);
+    // Waits the host counts: an encryptor's to decode alone, a teammate's to take over from an encryptor
+    // who dropped out, the host's to settle a tiebreak. Redraw as each is over, since the host sends nothing then.
+    const mine = v?.myTeam ? v.teams[v.myTeam] : null;
+    const waits = v ? [mine?.soloIn, mine?.takeoverIn, ...TEAMS.map((t) => v.teams[t]?.awayIn)] : [];
+    for (const w of waits) if (w > 0) setTimeout(() => state.view === v && render(), w + 50);
     soundsFor(before, v);
     readOutChat(before, v);
     nudged(before, v);
@@ -49,13 +54,20 @@ const { confirmThen } = startPage({
 
 // ---------------------------------------------------------------- past games
 
-let noted = null; // the finished game this tab saw end and noted, as noted last
-
 /**
  * This browser's past games: the ones this tab saw end. While the result is up, the best-clue vote
  * can change the game's highlight for the night's summary, so the same game is noted again then.
+ * After a reload on the result screen, this tab didn't see the game end; but if this browser noted
+ * it before, that record is kept up to date the same way.
  */
 function keepResult(before, v) {
+  if (!sawItEnd(before, v) && v?.phase === 'over') {
+    const key = resultRecord(v).key;
+    if (noted?.key !== key && looked !== key) {
+      looked = key;
+      noted = notedBefore(results(), v) ?? noted;
+    }
+  }
   const r = sawItEnd(before, v) ? resultRecord(v) : resultAgain(noted, v);
   if (!r) return;
   noted = r;
@@ -135,6 +147,10 @@ function onTheClock(V) {
 }
 
 setInterval(() => {
+  // waits counted down on the page, such as "You can take over in 14 s" (the screen is redrawn when one is over)
+  for (const el of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('#game [data-wait]'))) {
+    el.textContent = String(Math.max(1, Math.ceil((+el.dataset.wait - Date.now()) / 1000)));
+  }
   const V = state.view;
   if (!V || state.deadlineAt == null) return;
   const left = Math.max(0, state.deadlineAt - Date.now());
@@ -154,6 +170,7 @@ setInterval(() => {
 function sendTypedCluesIfOutOfTime(V) {
   const k = V.myTeam;
   if (V.phase !== 'clue' || !k || V.teams[k].enc !== V.me || V.teams[k].sent) return;
+  forgetOldClues(V, state.local); // only clues typed for this code (a redraw can be held up a moment)
   if (state.local.autoSent === V.round) return;
   state.local.autoSent = V.round;
   const words = V.teams[k].words;
@@ -205,6 +222,7 @@ document.addEventListener('click', (e) => {
   else if (a === 'encryptor') confirmThen('encryptor:' + b.dataset.id, () => net.send({ type: 'encryptor', id: b.dataset.id }));
   else if (a === 'endgame') confirmThen('endgame', () => net.send({ type: 'reset' }));
   else if (a === 'seer') confirmThen('seer:' + b.dataset.id, () => net.send({ type: 'seer', id: b.dataset.id }));
+  else if (a === 'tbsettle') confirmThen('tbsettle', () => net.send({ type: 'tbsettle' }));
   else if (a === 'recap' && state.view) copyText(recapText(state.view), 'Game recap copied. Paste it into your group chat.', 'Your browser didn’t allow copying. Open “The whole game as text” and copy it from there.');
   else if (a === 'copylist' && state.view?.settings.custom) {
     const list = state.view.settings.custom;
@@ -226,6 +244,14 @@ document.addEventListener('click', (e) => {
     net.send({ type: 'vote', clue: state.view.myVote === clue ? null : clue });
   }
 });
+
+// Folding sections stay open or shut across redraws: the game as text (for this game), and the rules during a game.
+// The toggle event doesn't bubble, so it's caught on its way down.
+document.addEventListener('toggle', (e) => {
+  const el = /** @type {HTMLDetailsElement} */ (e.target);
+  if (el.id === 'recap') state.local.recapOpen = el.open ? state.view?.gameNo : null;
+  else if (el.id === 'gamehelp') state.local.helpOpen = el.open;
+}, true);
 
 /** The team messages so far count as read, for the phone lock bar's badge (teamUnread in ui.js). */
 function markTeamRead() {

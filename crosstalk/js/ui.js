@@ -30,13 +30,13 @@ const $ = (s) => document.querySelector(s);
 export const VIEW_SHAPE = {
   numbers: ['round', 'maxRounds', 'deadlineIn', 'intercepts', 'fumbles', 'code', 'decode', 'intercept', 'r', 'n', 'ts',
     'timer', 'customCount', 'poolSize', 'games', 'draws', 'won', 'played', 'clued', 'decoded', 'intercepted', 'A', 'B', 'soloIn', 'nudges', 'pausedLeft',
-    'stakes', 'unused', 'right', 'tried', 'gameNo'],
+    'stakes', 'unused', 'right', 'tried', 'gameNo', 'takeoverIn', 'awayIn'],
   oneOf: { myTeam: TEAMS, team: TEAMS, myAsk: TEAMS, winner: TEAMS, phase: ['lobby', 'clue', 'guess', 'reveal', 'tiebreak', 'over'], after: ['next', 'tiebreak', 'over'], clockFrom: CLOCK_FROM },
   text: ['room', 'host', 'me', 'id', 'name', 'spectators', 'seers', 'members', 'enc', 'words', 'clues', 'notes', 'guess', 'packs', 'custom', 'reason', 'from', 'text',
     'readyBy', 'nudgeBy', 'by', 'dec', 'icp', 'tbLast', 'mark', 'clue', 'myVote'],
-  flags: ['online', 'sent', 'locked', 'decOk', 'icpOk', 'late', 'tbIn', 'm', 'typo', 'ready', 'pause', 'okA', 'okB'],
+  flags: ['online', 'sent', 'locked', 'decOk', 'icpOk', 'late', 'tbIn', 'm', 'typo', 'ready', 'pause', 'okA', 'okB', 'held'],
   maps: ['players', 'teams', 'result', 'tbResult'],
-  groups: ['settings', 'stats', 'wins', 'chat', 'history', 'draft', 'pickBy', 'myLock', 'tb', 'asks', 'myPred', 'predRound', 'predTally', 'votes'],
+  groups: ['settings', 'stats', 'wins', 'chat', 'history', 'draft', 'pickBy', 'myLock', 'tb', 'asks', 'myPred', 'predRound', 'predTally', 'votes', 'gone'],
 };
 /** Cleans a view from the host before anything is drawn from it. */
 export const cleanView = (view) => coerceView(view, VIEW_SHAPE);
@@ -46,7 +46,8 @@ const ROUND_INPUTS = ['clue0', 'clue1', 'clue2', 'tb0', 'tb1', 'tb2', 'tb3'];
 
 // ---------------------------------------------------------------- small pieces
 
-const nameOf = (/** @type {View} */ V, id) => V.players[id]?.name || 'Someone';
+/** A player's name; for someone the host removed from a team during the game, the name they had then. */
+const nameOf = (/** @type {View} */ V, id) => V.players[id]?.name || (V.gone || []).find((x) => x.id === id)?.name || 'Someone';
 /** A player's name as HTML, after the symbol they picked (if any). */
 const nameHtml = (/** @type {View} */ V, id) => `${markHtml(V.players[id]?.mark)}${esc(nameOf(V, id))}`;
 /** Intercepts that win, and fumbles that lose, this game. */
@@ -105,6 +106,15 @@ export function clueWarning(clue, words) {
 
 /** Ms left of a wait the host sent in the latest view (counted on this device's clock). */
 const waitLeft = (ms) => Math.max(0, ms - (Date.now() - state.viewAt));
+
+/**
+ * The seconds left of a wait the host sent in the latest view, as HTML that counts down on the page
+ * (main.js; the screen is redrawn when the wait is over), or '' once it's over.
+ */
+const waitSecs = (ms) => {
+  const left = ms == null ? 0 : waitLeft(ms);
+  return left > 0 ? `<b data-wait="${esc(state.viewAt + ms)}">${Math.ceil(left / 1000)}</b>` : '';
+};
 
 /** Seconds as m:ss. */
 export const clockText = (secs) => `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
@@ -169,10 +179,16 @@ function playerItem(/** @type {View} */ V, id) {
 function clock(/** @type {View} */ V) {
   const host = isHost(V);
   const add = `<button class="btn sm" data-act="clock" data-op="add">+${ADD_TIME} s</button>`;
+  const resume = '<button class="btn sm" data-act="clock" data-op="resume">Resume</button>';
   if (V.pausedLeft != null) {
     const secs = Math.ceil(V.pausedLeft / 1000);
     return `<p class="clock paused" role="timer">The host paused the clock with <b>${clockText(secs)}</b> left
-      ${host ? `<span class="clockctl"><button class="btn sm" data-act="clock" data-op="resume">Resume</button>${add}</span>` : ''}</p>`;
+      ${host ? `<span class="clockctl">${resume}${add}</span>` : ''}</p>`;
+  }
+  // paused in an earlier step, in one whose clock waits for a team to finish: it won't start until the host resumes
+  if (V.held) {
+    return `<p class="clock paused" role="timer">The host paused the clock. It won’t start until they resume.
+      ${host ? `<span class="clockctl">${resume}</span>` : ''}</p>`;
   }
   if (V.deadlineIn == null || state.deadlineAt == null) return '';
   const waiting = TEAMS.filter((t) => (V.phase === 'clue' ? !V.teams[t].sent : !V.teams[t].locked));
@@ -240,13 +256,15 @@ function settingsPanel(/** @type {View} */ V, /** @type {Local} */ L) {
       <em class="lvl ${esc(p.level)}" title="How hard its words are to clue without giving them away">${esc(p.level)}</em></label>`;
   });
   const typed = L.customWords ?? (S.custom || []).join(', ');
+  // "Copy my list" is always there, if only greyed out, so nothing below it moves as the words are
+  // saved: that happens as you click away from the box, perhaps on the Start button.
   return `<div class="settings">
     <h3 class="sethead">Game settings <small>only you can change these, and this browser remembers them for your next room</small></h3>
     <div><h3>Word packs</h3><div class="packs">${packs.join('')}</div></div>
     <div><h3><label for="customWords">Your own words</label> <small>optional</small></h3>
       <textarea id="customWords" data-keep rows="3" placeholder="Inside jokes, names, places… separated by commas or new lines">${esc(typed)}</textarea>
       <p class="hint">${S.customCount ? `${esc(S.customCount)} of your own words saved.` : 'Saved when you click away.'} Other players only see how many you added, unless you make one of them host. ${esc(S.poolSize)} words in play${unusedNote(S)}.</p>
-      ${S.customCount ? '<div class="actions"><button class="btn ghost sm" type="button" data-act="copylist">Copy my list</button></div>' : ''}</div>
+      <div class="actions"><button class="btn ghost sm" type="button" data-act="copylist"${S.customCount ? '' : ' disabled title="Add some words of your own first"'}>Copy my list</button></div></div>
     <div class="setrow">
       <label class="sel">Play to <select id="stakes">${STAKES_CHOICES.map((n) => `<option value="${n}"${n === stakes ? ' selected' : ''}>${n} intercepts or fumbles${n === WIN_TOKENS ? '' : ' (longer)'}</option>`).join('')}</select></label>
       <label class="sel">Rounds <select id="rounds">${ROUND_CHOICES.map((n) => `<option value="${n}"${n === V.maxRounds ? ' selected' : ''}>${n || 'No limit'}</option>`).join('')}</select></label>
@@ -344,11 +362,17 @@ function cluePhase(/** @type {View} */ V, /** @type {Local} */ L) {
       ${O.sent ? '' : nudgeButton(V, o)}${clock(V)}<div class="tx t${k}">${rows.join('')}</div>${status}${intelBox(V)}`;
   }
 
-  const offline = V.players[T.enc] && !V.players[T.enc].online;
+  // An encryptor who dropped out: a teammate can take over once they've been gone a little while
+  // (rules.js), so a blip doesn't count. Until then, how long is left, counting down.
+  const away = T.takeoverIn != null;
+  const wait = waitSecs(T.takeoverIn);
+  const takeover = !away ? ''
+    : `<div class="actions"><span class="bad">${esc(nameOf(V, T.enc))} is offline.</span>${wait
+      ? `<span class="mute">You can take over as encryptor in ${wait} s, if they’re not back by then.</span>`
+      : `<button class="btn team t${k}" data-act="takeover">Take over as encryptor</button>`}</div>`;
   return `<h2>${esc(nameOf(V, T.enc))} is writing your clues</h2>
     <p class="wait mute">${signal()}They’re looking at your team’s secret code. Work on your notes about ${TN[o]}’s words while you wait.</p>
-    ${offline ? '' : nudgeButton(V, k)}${clock(V)}
-    ${offline ? `<div class="actions"><span class="bad">${esc(nameOf(V, T.enc))} is offline.</span><button class="btn team t${k}" data-act="takeover">Take over as encryptor</button></div>` : ''}
+    ${away ? '' : nudgeButton(V, k)}${clock(V)}${takeover}
     ${status}${intelBox(V)}`;
 }
 
@@ -515,7 +539,7 @@ function guessPhase(/** @type {View} */ V, /** @type {Local} */ L) {
     ${clock(V)}
     ${iAmEncryptor && T.code ? `<div class="mycode">Your code was ${ticket(T.code)}</div>` : ''}
     ${decode}${intercept}
-    ${!decides ? '' : `<div class="actions lockbar"><span class="prog">${progress}</span>${locked
+    ${!decides ? '' : `<div class="actions lockbar"><span class="prog" id="lockprog" tabindex="-1">${progress}</span>${locked
       ? '<button class="btn ghost" data-act="unlock">Unlock to change</button>'
       : lockButton}${toChat}</div>`}
     ${statusLine(V, (X) => [X.locked ? 'locked in' : 'thinking', X.locked])}`;
@@ -525,14 +549,21 @@ function resultCard(/** @type {View} */ V, t) {
   const r = V.result[t], o = OPP[t], words = V.teams[t].words;
   const clues = r.clues.map((c, i) => `<li><b>${esc(r.code[i])}</b>${esc(c)}${words ? ` <small>(${esc(words[r.code[i] - 1])})</small>` : ''}</li>`);
   const late = r.late ? ' Time ran out.' : '';
-  const decoded = r.decOk ? `✓ ${TN[t]} decoded it.` : `✗${late} ${TN[t]} guessed ${codeText(r.decode)}. One fumble.`;
+  // an encryptor out of time with nothing typed sends only blanks: say so, rather than what the team picked for them
+  const blank = r.clues.every((c) => c === TIMEOUT_CLUE);
+  const decoded = r.decOk ? `✓ ${TN[t]} decoded it.`
+    : blank ? '✗ No clues were sent in time. One fumble.'
+    : `✗${late} ${TN[t]} guessed ${codeText(r.decode)}. One fumble.`;
+  // The intercept is marked for whoever reads it: good news for the other team is bad news for this
+  // one. Someone on the team that tried to intercept sees their own success as a ✓, and their miss as a ✗.
+  const good = V.myTeam === o ? r.icpOk : !r.icpOk;
   const intercepted = !r.intercept
     ? `${TN[o]} couldn’t intercept in round 1.`
-    : r.icpOk ? `✗ ${TN[o]} intercepted it! One intercept for ${TN[o]}.` : `✓ ${TN[o]} guessed ${codeText(r.intercept)} and missed.`;
+    : `${good ? '✓' : '✗'} ${r.icpOk ? `${TN[o]} intercepted it! One intercept for ${TN[o]}.` : `${TN[o]} guessed ${codeText(r.intercept)} and missed.`}`;
   return `<div class="res t${t}"><h3>${TN[t]}’s code<small>Clues by ${esc(nameOf(V, r.enc))}</small></h3>
     ${ticket(r.code, null, true)}<ul class="rclues">${clues.join('')}</ul>
     <p class="${r.decOk ? 'ok' : 'bad'}">${decoded}</p>
-    <p class="${r.intercept ? (r.icpOk ? 'bad' : 'ok') : 'mute'}">${intercepted}</p></div>`;
+    <p class="${r.intercept ? (good ? 'ok' : 'bad') : 'mute'}">${intercepted}</p></div>`;
 }
 
 function revealPhase(/** @type {View} */ V) {
@@ -542,6 +573,8 @@ function revealPhase(/** @type {View} */ V) {
   let moveOn = '';
   if (!V.settings.pause) {
     if (k) moveOn = `<div class="actions"><button class="btn" data-act="next">${next}</button><span class="mute">Anyone can move on.</span></div>`;
+    // a host who is watching moves everyone on as the host (rules.js), since only players move on themselves
+    else if (isHost(V)) moveOn = `<div class="actions"><button class="btn" data-act="next" data-force="1">${next}</button><span class="mute">Anyone on a team can move on, and so can you, as the host.</span></div>`;
   } else {
     // Both teams say when they're ready, so nobody skips the results before the other team has read them.
     const T = k ? V.teams[k] : null;
@@ -579,6 +612,21 @@ function predictions(/** @type {View} */ V) {
   return `<div class="preds"><h3>Watchers’ guesses at the codes</h3><ul>${items.join('')}</ul></div>`;
 }
 
+/**
+ * For the host in the tiebreak, which has no clock: once one team is in and nobody on the other has
+ * been online for a while, a way to settle it without them (they name none of the words). Until the
+ * wait is over, how long is left.
+ */
+function settleBar(/** @type {View} */ V) {
+  const waiting = TEAMS.filter((t) => !V.teams[t].tbIn);
+  if (!isHost(V) || waiting.length !== 1 || V.teams[waiting[0]].awayIn == null) return '';
+  const t = waiting[0];
+  const wait = waitSecs(V.teams[t].awayIn);
+  if (wait) return `<p class="mute">Nobody on ${TN[t]} is online. If they’re not back in ${wait} s, you can settle the tiebreak without them.</p>`;
+  return `<div class="actions"><button class="btn ghost" data-act="tbsettle">${armed(state.local.arm, 'tbsettle') ? 'Sure? Settle it' : 'Settle the tiebreak'}</button>
+    <span class="mute">Nobody on ${TN[t]} is online, so they name none of ${TN[OPP[t]]}’s words.</span></div>`;
+}
+
 function tiebreakPhase(/** @type {View} */ V) {
   const k = V.myTeam, o = OPP[k], T = V.teams[k];
   const status = statusLine(V, (X) => [X.tbIn ? 'locked in' : 'thinking', X.tbIn]);
@@ -587,7 +635,7 @@ function tiebreakPhase(/** @type {View} */ V) {
     const by = T.tb.by ? `${T.tb.by === V.me ? 'You' : esc(nameOf(V, T.tb.by))} locked in your guesses for ${TN[o]}’s words` : `Your guesses for ${TN[o]}’s words`;
     return `<h2>Locked in</h2><p class="mute">${signal()}${by}: ${guesses}. Waiting for ${TN[o]}.</p>
       <div class="actions"><button class="btn ghost" data-act="tbunlock">Unlock to change</button>
-      <span class="mute">Anyone on your team can, until ${TN[o]} locks in too.</span></div>${status}`;
+      <span class="mute">Anyone on your team can, until ${TN[o]} locks in too.</span></div>${settleBar(V)}${status}`;
   }
   return `<h2>Tiebreak: name ${TN[o]}’s four words</h2>
     <p class="mute">${esc(V.reason)} The team that names more of the other team’s words wins. Plurals count, and so does one letter missing or two swapped in a word of five letters or more.</p>
@@ -672,7 +720,8 @@ function awards(/** @type {View} */ V) {
     <div class="votes">${rows}</div>${leading}` : ''}</section>`;
 }
 
-function overPhase(/** @type {View} */ V) {
+/** The end of a game. `next`: for someone watching, a choice of team for the next game, above the buttons that start it. */
+function overPhase(/** @type {View} */ V, next = '') {
   const w = V.winner, r = V.tbResult;
   const tiebreak = !r ? '' : `<div class="results">${TEAMS.map((t) => {
     const o = OPP[t], guess = V.teams[t].tb?.guess || [];
@@ -681,12 +730,14 @@ function overPhase(/** @type {View} */ V) {
   }).join('')}</div>`;
   const k = V.myTeam;
   const you = w && k ? `<p class="you">${k === w ? 'You won!' : 'You lost.'}</p>` : '';
+  // for the host, beside the buttons that start the next game: who's joining a team for it
+  const picked = isHost(V) ? (V.asks || []).filter((x) => V.players[x.id]).map((x) => `${esc(nameOf(V, x.id))} joins ${TN[x.team]} when the next game starts.`).join(' ') : '';
   return `<div class="banner ${w ? 't' + esc(w) : ''}">${w && k === w ? confetti() : ''}<h2>${w ? `${TN[w]} wins!` : 'It’s a draw'}</h2>${you}<p>${esc(V.reason)}</p></div>${tiebreak}
     ${awards(V)}
     <p class="mute" style="margin-top:14px">Both teams’ words are now revealed on the boards below.</p>
-    <details class="recap"><summary>The whole game as text</summary><pre>${esc(recapText(V))}</pre></details>
+    <details class="recap" id="recap"${state.local.recapOpen === V.gameNo ? ' open' : ''}><summary id="recapsum">The whole game as text</summary><pre>${esc(recapText(V))}</pre></details>
     <div class="actions"><button class="btn ghost" data-act="recap">Copy the game recap</button><span class="mute">To paste into a group chat.</span></div>
-    <div class="actions">${isHost(V)
+    ${next}${picked ? `<p class="mute">${picked}</p>` : ''}<div class="actions">${isHost(V)
     ? `<button class="btn" data-act="again">Play again</button><button class="btn ghost" data-act="again" data-shuffle="1">Shuffle teams and play again</button>
       <button class="btn ghost" data-act="reset">Back to the waiting room</button>`
     : `<p class="mute">${esc(nameOf(V, V.host))} can start the next game.</p>`}</div>
@@ -753,12 +804,32 @@ export function resultAgain(noted, /** @type {View | null} */ V) {
   return r.key === noted.key && JSON.stringify(r.highlight) !== JSON.stringify(noted.highlight) ? r : null;
 }
 
+/**
+ * This finished game's record among this browser's past games (`list`, from records.js), or null.
+ * A tab reloaded on the result screen didn't see the game end, but if this browser noted it before,
+ * the vote can still change its highlight: main.js keeps that record up to date, as resultAgain does.
+ * @param {import('../../common/records.js').Result[]} list
+ * @returns {import('../../common/records.js').Result | null}
+ */
+export function notedBefore(list, /** @type {View | null} */ V) {
+  if (V?.phase !== 'over') return null;
+  const key = resultRecord(V).key;
+  return list.find((r) => r.game === 'crosstalk/' && r.key === key) || null;
+}
+
 // ---------------------------------------------------------------- phases (watching)
 
 function watchingPhase(/** @type {View} */ V) {
-  // Joining a team mid-game shows you its words, so the host lets people in.
+  // Joining a team mid-game shows you its words, so the host lets people in. After a game the words
+  // are out, so anyone watching picks a team for the next one, and joins it when that starts (rules.js).
   const sees = seesAll(V);
-  const join = sees
+  const join = V.phase === 'over'
+    ? V.myAsk
+      ? `<div class="watchbar"><span>You’ll join ${TN[V.myAsk]} when the next game starts.</span>
+        <button class="btn ghost sm" data-act="watch">Keep watching</button></div>`
+      : `<div class="watchbar"><span>You’re watching. Play in the next game:</span>
+        ${TEAMS.map((t) => `<button class="btn team sm t${t}" data-act="team" data-team="${t}">Join ${TN[t]}</button>`).join('')}</div>`
+    : sees
     ? `<div class="watchbar"><span>The host lets you see both teams’ words, codes and picks, so you’re watching until this game ends. Keep them to yourself!</span></div>`
     : V.myAsk
     ? `<div class="watchbar"><span>${signal()}Waiting for ${esc(nameOf(V, V.host))} to let you into ${TN[V.myAsk]}.</span>
@@ -792,21 +863,30 @@ function watchingPhase(/** @type {View} */ V) {
     body = `<h2>Teams are cracking codes</h2>${guessNote}${clock(V)}${tx.join('')}${statusLine(V, (X) => [X.locked ? 'locked in' : 'thinking', X.locked])}`;
   } else if (V.phase === 'reveal') body = revealPhase(V);
   else if (V.phase === 'tiebreak') {
-    body = `<h2>Tiebreak</h2><p class="mute">${esc(V.reason)} Each team is naming the other team’s words.</p>${statusLine(V, (X) => [X.tbIn ? 'locked in' : 'thinking', X.tbIn])}`;
-  } else if (V.phase === 'over') body = overPhase(V);
-  return (V.phase === 'over' ? '' : join) + body;
+    body = `<h2>Tiebreak</h2><p class="mute">${esc(V.reason)} Each team is naming the other team’s words.</p>${settleBar(V)}${statusLine(V, (X) => [X.tbIn ? 'locked in' : 'thinking', X.tbIn])}`;
+  } else if (V.phase === 'over') return overPhase(V, join); // the banner first; the choice of team for the next game further down
+  return join + body;
 }
 
-/** For the host: people watching who asked to join a team mid-game. */
+/**
+ * For the host: people watching who asked to join a team mid-game. If someone of the same name could
+ * see both teams' words earlier in the game (and left, say, to come back as someone new), the host is
+ * told. After a game, nobody asks: people watching pick a team for the next game themselves (overPhase).
+ */
 function asksBar(/** @type {View} */ V) {
   const asks = (V.asks || []).filter((x) => V.players[x.id]);
-  if (!asks.length) return '';
-  return asks.map((x) => `<div class="watchbar ask"><span>${esc(nameOf(V, x.id))} wants to join ${TN[x.team]}. They’ll see that team’s words.</span>
+  if (!asks.length || V.phase === 'over') return '';
+  const same = (a, b) => nameOf(V, a).trim().toLowerCase() === nameOf(V, b).trim().toLowerCase();
+  return asks.map((x) => {
+    const saw = V.seers.some((s) => s !== x.id && same(s, x.id))
+      ? ` <b>Careful: someone called ${esc(nameOf(V, x.id))} could see both teams’ words earlier this game.</b>` : '';
+    return `<div class="watchbar ask"><span>${esc(nameOf(V, x.id))} wants to join ${TN[x.team]}. They’ll see that team’s words.${saw}</span>
     <button class="btn team sm t${x.team}" data-act="letin" data-id="${esc(x.id)}" data-ok="1">Let them in</button>
-    <button class="btn ghost sm" data-act="letin" data-id="${esc(x.id)}" data-ok="0">No</button></div>`).join('');
+    <button class="btn ghost sm" data-act="letin" data-id="${esc(x.id)}" data-ok="0">No</button></div>`;
+  }).join('');
 }
 
-const PHASES = { clue: cluePhase, guess: guessPhase, reveal: revealPhase, tiebreak: tiebreakPhase, over: overPhase };
+const PHASES = { clue: cluePhase, guess: guessPhase, reveal: revealPhase, tiebreak: tiebreakPhase, over: (V) => overPhase(V) };
 
 /** For the host during a game: end it and go back to the waiting room (two clicks). */
 const endGameBar = () => `<div class="actions endgame"><button class="btn ghost sm" data-act="endgame">${armed(state.local.arm, 'endgame') ? 'Sure? End this game' : 'End this game'}</button></div>`;
@@ -860,12 +940,13 @@ function chat(/** @type {View} */ V, /** @type {Local} */ L) {
   };
   const messages = lists[tab].map((m) => {
     const p = V.players[m.from];
-    return `<p class="msg"><b class="${p?.team ? 't' + esc(p.team) : ''}">${markHtml(p?.mark)}${esc(p ? p.name : 'Someone')}</b> ${esc(m.text)}</p>`;
+    return `<p class="msg"><b class="${p?.team ? 't' + esc(p.team) : ''}">${markHtml(p?.mark)}${esc(nameOf(V, m.from))}</b> ${esc(m.text)}</p>`;
   }).join('');
   const empty = tab === 'team' ? `Only ${TN[k]} can read this. Talk tactics here.` : 'Everyone in the room can read this.';
+  // data-ch: which channel the log shows, so a redraw keeps its scroll position only on the same one (render)
   return `<section class="card chat ${k ? 't' + k : ''}">
     <div class="tabs" role="group" aria-label="Chat channel">${k ? tabButton('team', `${TN[k]} chat`) : ''}${tabButton('all', 'Everyone')}</div>
-    <div id="chatlog" class="chatlog">${messages || `<p class="mute">${empty}</p>`}</div>
+    <div id="chatlog" class="chatlog" data-ch="${tab}">${messages || `<p class="mute">${empty}</p>`}</div>
     ${reactionsBar()}
     <form id="chatform" class="chatin" autocomplete="off">
       <input id="chatin" type="text" maxlength="240" aria-label="Message" placeholder="${tab === 'team' ? 'Message your team' : 'Message everyone'}" value="${esc(L.chatin || '')}" data-keep>
@@ -903,14 +984,22 @@ function scoreboard(/** @type {View} */ V) {
     ${canClear ? '<div class="actions"><button class="btn ghost sm" data-act="clearStats">Clear scoreboard</button></div>' : ''}</section>`;
 }
 
-const howTo = (/** @type {View} */ V) => `<section class="card howto"><h3 class="ct">How a round works</h3><ol>
+const howToBody = (/** @type {View} */ V) => `<ol>
   <li>Each team has four secret words, numbered 1 to 4.</li>
   <li>An encryptor gets a code like 3·1·4 and writes a clue for each of those words, in order.</li>
   <li>Your team guesses your code. From round 2, you also try to guess the other team’s.</li>
   <li>Guess theirs right: one intercept. Miss your own: one fumble.</li>
-  <li>${stakesRule(V)}</li></ol>
+  <li>${stakesRule(V)}</li>
+  <li>If the rounds run out, or both teams finish in the same round, the score is intercepts minus fumbles. Still tied? Each team names the other team’s four words. If everyone on a team has gone, the host can settle it without them.</li></ol>
   <p class="mute">On a keyboard, when guessing: click a clue and type its number, 1 to 4. The next clue is then ready for its number, so 3, 1, 4 puts in a whole code, and Enter locks in.</p>
-  <p class="mute">People watching can guess both codes each round, just for fun. After the game come the awards: the trickiest clue (one its own team got and the other team put on the wrong number; if several did, the one whose word already had the most clues), the most intercepted encryptor, and everyone’s vote for the best clue.</p></section>`;
+  <p class="mute">People watching can guess both codes each round, just for fun. After the game come the awards: the trickiest clue (one its own team got and the other team put on the wrong number; if several did, the one whose word already had the most clues), the most intercepted encryptor, and everyone’s vote for the best clue.</p>`;
+
+/** The rules, in the waiting room. */
+const howTo = (/** @type {View} */ V) => `<section class="card howto"><h3 class="ct">How a round works</h3>${howToBody(V)}</section>`;
+
+/** The same during a game, folded away, for anyone who came in late or wants to check. Its id keeps it open or shut across redraws (main.js). */
+const howToFolded = (/** @type {View} */ V, /** @type {Local} */ L) =>
+  `<details class="card howto" id="gamehelp"${L.helpOpen ? ' open' : ''}><summary class="ct" id="helpsum">How a round works</summary>${howToBody(V)}</details>`;
 
 const prefs = () =>
   `<div class="prefs"><button class="btn ghost sm" data-act="sound" aria-pressed="${soundOn()}">${soundOn() ? 'Sound on' : 'Sound off'}</button></div>`;
@@ -931,6 +1020,39 @@ export function pageTitle(/** @type {View | null} */ V) {
 // ---------------------------------------------------------------- render
 
 const held = holdWhileBusy(() => render());
+
+/**
+ * Clears the clue fields once they no longer go with the code on screen: the job came back to this
+ * player in the same round with a fresh code (passed on, then back), or they stopped writing clues.
+ * Clues typed for another code mustn't show, nor be sent when the clock runs out (main.js).
+ */
+export function forgetOldClues(/** @type {View} */ V, /** @type {Local} */ L) {
+  const T = V.myTeam ? V.teams[V.myTeam] : null;
+  const code = V.phase === 'clue' && T && T.enc === V.me && !T.sent && T.code ? `${V.gameNo}:${V.round}:${T.code.join('')}` : null;
+  if (Object.hasOwn(L, 'cluesFor') && L.cluesFor !== code) {
+    for (const i of [0, 1, 2]) delete L['clue' + i];
+    L.autoSent = null;
+  }
+  L.cluesFor = code;
+}
+
+/**
+ * Where the chat log scrolls to after a redraw. `was` is how it was before ({ ch, top, atBottom }), or
+ * null. Someone who scrolled up to read earlier messages stays there; otherwise (at the latest
+ * messages, or on another channel now) it goes to the bottom, so new messages show.
+ * @param {{ ch: string | undefined, top: number, atBottom: boolean } | null} was
+ * @param {{ dataset: DOMStringMap, scrollHeight: number }} log the chat log now
+ */
+export const chatScrollTop = (was, log) => (was && !was.atBottom && was.ch === log.dataset.ch ? was.top : log.scrollHeight);
+
+/**
+ * Where focus goes when the control that had it went away in a redraw (`key`, from rememberFocus). A
+ * clue row or the Lock in button, gone as the team locked in, hands it to the lock bar's "Locked in"
+ * (`lockBar`: it's on screen), not to Unlock beside it, where a second Enter (or one held down) would
+ * take the answers back. Otherwise, the panel's next button along (Lock in → Unlock, say).
+ */
+export const focusAfter = (key, lockBar) =>
+  (lockBar && /^#row-|\[data-act="lock"\]/.test(key || '') ? '#lockprog' : '#game .panel .actions button:not([disabled])');
 
 export function render() {
   const V = state.view, L = state.local;
@@ -956,11 +1078,12 @@ export function render() {
     for (const id of ROUND_INPUTS) delete L[id];
     L.autoSent = null;
   }
+  forgetOldClues(V, L);
 
-  // Remember focus, cursor and chat scroll so the rebuild doesn't disturb typing.
+  // Remember focus, cursor and chat scroll so the rebuild doesn't disturb typing or reading.
   const focus = rememberFocus();
   const log = $('#chatlog');
-  const chatAtBottom = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+  const chatWas = log ? { ch: log.dataset.ch, top: log.scrollTop, atBottom: log.scrollHeight - log.scrollTop - log.clientHeight < 60 } : null;
 
   // Animate the panel when the step changes, not on every update, and let a rebuild part way through
   // carry the animation on rather than cut it short (fresh() in dom.js).
@@ -977,13 +1100,14 @@ export function render() {
   let boards = '';
   if (V.phase !== 'lobby') boards = k ? board(V, k, true) + board(V, OPP[k], false) : board(V, 'A', false) + board(V, 'B', false);
   const showScores = V.phase === 'lobby' || V.phase === 'over';
-  const side = chat(V, L) + (V.phase === 'lobby' ? howTo(V) : playersCard(V)) + (showScores ? scoreboard(V) : '') + prefs();
+  const help = V.phase === 'lobby' ? howTo(V) : V.phase === 'over' ? '' : howToFolded(V, L);
+  const side = chat(V, L) + (V.phase === 'lobby' ? '' : playersCard(V)) + help + (showScores ? scoreboard(V) : '') + prefs();
 
   game.innerHTML = `${header(V, L)}<main class="wrap">
     <div class="mainc"><section class="panel ${k ? 't' + k : ''}${arrive ? ' arrive' : ''}"${arrive ? arrive.style : ''}>${main}</section>${boards}</div>
     <aside class="side">${side}</aside></main>`;
 
-  restoreFocus(focus, '#game .panel .actions button:not([disabled])'); // a button that went away (Lock → Unlock): the next one along
+  restoreFocus(focus, focusAfter(focus?.key, !!$('#lockprog')));
   // The encryptor's clue form just appeared: start them in the first clue, unless they're typing elsewhere.
   const first = $('#clue0');
   if (!first) L.cluesFocused = null; // so the next clue form, even a new game's round 1, starts in its first clue too
@@ -994,5 +1118,5 @@ export function render() {
   }
   announce($('#game .panel h2')?.textContent);
   const newLog = $('#chatlog');
-  if (newLog && chatAtBottom) newLog.scrollTop = newLog.scrollHeight;
+  if (newLog) newLog.scrollTop = chatScrollTop(chatWas, newLog);
 }
