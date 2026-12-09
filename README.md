@@ -33,7 +33,7 @@ The host sets these in the waiting room before starting:
 - **Watching:** anyone can watch instead of playing, and people who arrive mid-game start out watching. Watchers never see secret words or team chat, and can join a team at any time.
 - **Tonight's scoreboard:** wins for each team and each player's record, kept across games in the same room until the host clears it.
 - **Sounds:** short cues for your turn, results and chat. Each player can turn them off.
-- **Clue check:** an encryptor can't send a clue that gives away one of their own words, such as the word itself, a plural, or part of it ("ham" for hamburger).
+- **Clue check:** an encryptor can't send a clue that gives away one of their own words, such as the word itself, another form of it ("foggy" for fog), or part of it ("ham" for hamburger, "beehive" for bee). It works in any alphabet and ignores accents.
 - **Team notes:** each team keeps shared notes on what the other team's words might be. They show beside the other team's past clues and on the intercept buttons.
 - **Hand off hosting:** the host can make another player the host, and leaving hands the game over automatically, so the game keeps going.
 
@@ -41,12 +41,12 @@ The host sets these in the waiting room before starting:
 
 1. Red against Black. Each player gets half a deck: Red has the hearts and diamonds, Black the spades and clubs. Aces are high.
 2. The board is 5×5, and your home row is the edge nearest you.
-3. To start, both players secretly place a card in the middle of their home row. The lower card moves first; a tie goes again.
+3. To start, both players secretly place a card in the middle of their home row. The lower card moves first. On a tie, each player places another card on either side of their first one.
 4. On your turn, draw back up to three cards, then play one on an empty space or on top of a lower card (yours or theirs). Or discard one.
 5. Every card must link back to your home row through spaces you hold: up, down, left or right, not diagonally.
 6. When both players run out of cards, whoever holds the most spaces wins.
 
-The first two people in the room play; anyone else watches, and can take over a seat if a player drops out. The host can swap colors between games, and a scoreboard keeps track of the night.
+The first two people in the room play; anyone else watches, and can take over a seat if a player has been gone for 30 seconds (or left on purpose). The host can end a game that can't go on, swap colors between games, and a scoreboard keeps track of the night.
 
 ## How it's built
 
@@ -55,7 +55,8 @@ Plain HTML, CSS and JavaScript modules. There is no build step: GitHub Pages ser
 | Path | What it does |
 | --- | --- |
 | `index.html` | The Game Night home page, listing the games |
-| `common/net.js` | Connections, shared by every game: the host's browser runs the game and sends each player their own view. Also hands the game to another player when the host leaves |
+| `common/net.js` | Connections, shared by every game: the host's browser runs the game and sends each player their own view. Also hands the game to another player when the host leaves. Each tab has a secret token that only it and the host know; everyone else only ever sees a separate public id, so nobody can connect as someone else |
+| `common/dom.js` | Screen helpers: keeps keyboard focus and typing across redraws, tells screen readers what changed, and cleans up views from the host before they're drawn |
 | `common/storage.js` | Saved state in the browser, with a key prefix per game |
 | `common/sound.js` | Sound effects, made with Web Audio (no audio files) |
 | `common/base.css` | The shared look: colors, fonts, buttons, header, chat, player lists |
@@ -64,11 +65,12 @@ Plain HTML, CSS and JavaScript modules. There is no build step: GitHub Pages ser
 | `<game>/js/ui.js` | Draws the game screen from a view |
 | `<game>/js/main.js` | Starts the game and handles clicks and forms |
 | `<game>/test/rules.test.js` | Tests for the rules |
+| `common/test/net.test.js` | Tests for the connections, with a stand-in for PeerJS (`common/testing/fake-peer.js`) |
 
 ### Adding a game
 
 1. Make a folder for it, with an `index.html` that loads `../common/base.css` and the PeerJS script.
-2. Write `js/rules.js` with `newGame`, `addPlayer`, `act`, `viewFor`, `normalizeState`, `MAX_PLAYERS` and `STATE_VERSION`. `act` must handle `{ type: 'handoff', id }` so the host can pass the game on. Outrank's rules are a short example.
+2. Write `js/rules.js` with `newGame`, `addPlayer`, `act`, `viewFor`, `normalizeState`, `MAX_PLAYERS` and `STATE_VERSION`. `act` must handle `{ type: 'handoff', id }` so the host can pass the game on. Optionally add `shiftClock` (moves timestamps after a hand-off), `removable` (which offline players can make room in a full room) and `expire` (for a game clock). Outrank's rules are a short example.
 3. In `js/main.js`, call `net.init({ game: rules, idPrefix: '<game>-v1-', keys: keysFor('<xx>-'), ... })` with a prefix of its own.
 4. Add tests next to it, and a card for it on the home page.
 

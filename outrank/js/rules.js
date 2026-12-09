@@ -16,8 +16,9 @@ export const SEAT_NAMES = { R: 'Red', B: 'Black' };
 export const SIZE = 5; // the board is SIZE × SIZE
 export const HAND = 3; // cards in hand at the start of each turn
 export const HOME = { R: SIZE - 1, B: 0 }; // each player's home row (Red's is row 4, Black's row 0)
-export const OPENING_SPOTS = [2, 1, 3, 0, 4]; // home-row columns for the opening card, then for each tie after it
+export const OPENING_COL = 2; // the first opening card goes in the middle of the home row
 export const MAX_PLAYERS = 12; // two players; everyone else watches
+export const TAKEOVER_AFTER = 30000; // ms a player must be gone before someone watching can take their seat mid-game
 export const CHAT_MAX = 60;
 export const STATE_VERSION = 1;
 
@@ -28,7 +29,8 @@ const SUIT_NAMES = { h: 'hearts', d: 'diamonds', s: 'spades', c: 'clubs' };
 export const SUIT_SYMBOLS = { h: '♥', d: '♦', s: '♠', c: '♣' };
 
 export const rnd = (n) => Math.floor(Math.random() * n);
-export const clean = (s, max) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+export const clean = (s, max) => (typeof s === 'string' || typeof s === 'number' ? String(s) : '').replace(/\s+/g, ' ').trim().slice(0, max);
+const has = (o, k) => !!o && Object.hasOwn(o, k);
 
 export function shuffled(list) {
   const a = list.slice();
@@ -107,6 +109,22 @@ export function spaces(board) {
   return n;
 }
 
+/**
+ * Home-row columns where a seat's next opening card can go: the middle for
+ * the first one, then after a tie any empty space beside one of their own
+ * opening cards (so either side of the first).
+ */
+export function openingCols(board, seat, round) {
+  const row = HOME[seat];
+  if (round === 0) return board[cellAt(row, OPENING_COL)] ? [] : [OPENING_COL];
+  const cols = [];
+  for (let c = 0; c < SIZE; c++) {
+    if (board[cellAt(row, c)]) continue;
+    if ([c - 1, c + 1].some((n) => n >= 0 && n < SIZE && board[cellAt(row, n)]?.seat === seat)) cols.push(c);
+  }
+  return cols;
+}
+
 // ---------------------------------------------------------------- state
 
 const newStats = () => ({ games: 0, draws: 0, players: {} });
@@ -123,10 +141,12 @@ export function newGame(room, hostId) {
     decks: { R: [], B: [] }, // face down, top card last
     hands: { R: [], B: [] },
     discards: { R: 0, B: 0 },
-    opening: null, // { round, picks: { R, B } } while choosing opening cards
+    opening: null, // { round, picks: { R, B } } while choosing opening cards; a pick is { card, col }
     turn: null, // whose turn it is during play
     last: null, // the latest move, for highlighting: { seat, kind: 'open' | 'play' | 'discard', card, cell?, took? }
+    lastPlayed: { R: null, B: null }, // each player's latest card put on the board
     winner: null, // 'R' | 'B' | 'draw'
+    final: null, // who played which color in the game that just ended: { R: id, B: id, names: { R, B } }
     reason: '',
     underdog: false, // the winner's last card on the board was a 2 or a 3
     chat: [],
@@ -137,8 +157,25 @@ export function newGame(room, hostId) {
 
 export function normalizeState(S) {
   S.stats = S.stats || newStats();
+  S.lastPlayed = S.lastPlayed || { R: null, B: null };
+  if (S.final === undefined) S.final = null;
+  if (S.opening) {
+    // saves from before players chose where their tie-break card goes held just the card
+    for (const s of SEATS) {
+      const p = S.opening.picks[s];
+      if (typeof p === 'string') S.opening.picks[s] = { card: p, col: openingCols(S.board, s, S.opening.round)[0] ?? OPENING_COL };
+    }
+  }
   return S;
 }
+
+/** Moves the game's timestamps onto another browser's clock (after a host hand-off). */
+export function shiftClock(S, ms) {
+  for (const m of S.chat) m.ts += ms;
+}
+
+/** Whether an offline player can be dropped to make room: anyone between games, or someone who was watching. */
+export const removable = (S, id) => S.phase === 'lobby' || S.phase === 'over' || !S.players[id].seat;
 
 /** The player sitting in a seat, or null. */
 export const seated = (S, seat) => Object.keys(S.players).find((id) => S.players[id].seat === seat) || null;
@@ -170,17 +207,20 @@ function deal(S) {
   }
   S.phase = 'opening';
   S.opening = { round: 0, picks: { R: null, B: null } };
-  Object.assign(S, { turn: null, last: null, winner: null, reason: '', underdog: false, recorded: false });
+  Object.assign(S, { turn: null, last: null, lastPlayed: { R: null, B: null }, winner: null, final: null, reason: '', underdog: false, recorded: false });
 }
 
-/** Both opening cards are in: place them, and the lower card starts. A tie goes again. */
+/**
+ * Both opening cards are in: turn them up, and the lower card starts. A tie
+ * goes again, each player choosing a space beside their earlier opening cards.
+ * If a player has run out of room or cards for that, a coin toss decides.
+ */
 function resolveOpening(S) {
   const { round, picks } = S.opening;
-  const col = OPENING_SPOTS[round];
-  for (const s of SEATS) S.board[cellAt(HOME[s], col)] = { card: picks[s], seat: s, depth: 1 };
-  S.last = { seat: null, kind: 'open', cards: { ...picks } };
-  const r = rankOf(picks.R), b = rankOf(picks.B);
-  if (r === b && round + 1 < OPENING_SPOTS.length && SEATS.every((s) => cardsLeft(S, s))) {
+  for (const s of SEATS) S.board[cellAt(HOME[s], picks[s].col)] = { card: picks[s].card, seat: s, depth: 1 };
+  S.last = { seat: null, kind: 'open', cards: { R: picks.R.card, B: picks.B.card } };
+  const r = rankOf(picks.R.card), b = rankOf(picks.B.card);
+  if (r === b && SEATS.every((s) => cardsLeft(S, s) && openingCols(S.board, s, round + 1).length)) {
     S.opening = { round: round + 1, picks: { R: null, B: null } };
     for (const s of SEATS) draw(S, s);
     return;
@@ -206,6 +246,8 @@ function endTurn(S, seat) {
 function finish(S) {
   S.phase = 'over';
   S.turn = null;
+  const ids = { R: seated(S, 'R'), B: seated(S, 'B') };
+  S.final = { ...ids, names: { R: ids.R ? S.players[ids.R].name : '', B: ids.B ? S.players[ids.B].name : '' } };
   const n = spaces(S.board);
   if (n.R === n.B) {
     S.winner = 'draw';
@@ -214,7 +256,7 @@ function finish(S) {
     const w = n.R > n.B ? 'R' : 'B';
     S.winner = w;
     S.reason = `${SEAT_NAMES[w]} holds ${n[w]} spaces to ${SEAT_NAMES[OTHER[w]]}’s ${n[OTHER[w]]}.`;
-    S.underdog = !!S.last && S.last.kind === 'play' && S.last.seat === w && rankOf(S.last.card) <= 3;
+    S.underdog = !!S.lastPlayed[w] && rankOf(S.lastPlayed[w]) <= 3;
   }
   recordGame(S);
 }
@@ -241,21 +283,28 @@ function recordGame(S) {
 // Each handler gets (S, action, ctx) and returns an error string to refuse,
 // or nothing to accept. ctx = { id, p, seat, phase, isHost, now }.
 const ACTIONS = {
-  // Take a seat ({ seat: 'R' | 'B' }) or watch ({ seat: null }). During a game,
-  // someone watching can take over a seat that's empty or whose player is offline.
-  seat(S, a, { id, p, phase }) {
+  // Take a seat ({ seat: 'R' | 'B' }) or watch ({ seat: null }). A seat whose
+  // player is offline can be taken: between games at once, and during a game
+  // once they've been gone TAKEOVER_AFTER, so a dropped connection can come back.
+  seat(S, a, { id, p, phase, now }) {
     const target = a.seat ?? null;
     if (target !== null && !SEATS.includes(target)) return 'Unknown seat.';
     const holder = target && seated(S, target);
+    const h = holder ? S.players[holder] : null;
     if (phase === 'lobby' || phase === 'over') {
-      if (holder && holder !== id) return `${S.players[holder].name} is already playing ${SEAT_NAMES[target]}.`;
+      if (h && holder !== id && h.online) return `${h.name} is already playing ${SEAT_NAMES[target]}.`;
+      if (h && holder !== id) h.seat = null;
       p.seat = target;
       return;
     }
     if (p.seat) return 'You’re in the middle of a game.';
     if (!target) return;
-    if (holder && S.players[holder].online) return `${S.players[holder].name} is still playing ${SEAT_NAMES[target]}.`;
-    if (holder) S.players[holder].seat = null;
+    if (h && h.online) return `${h.name} is still playing ${SEAT_NAMES[target]}.`;
+    const gone = h ? now - (h.offlineAt ?? 0) : Infinity;
+    if (gone < TAKEOVER_AFTER) {
+      return `${h.name} only just dropped out. If they’re not back in ${Math.ceil((TAKEOVER_AFTER - gone) / 1000)} seconds, you can take over.`;
+    }
+    if (h) h.seat = null;
     p.seat = target;
   },
 
@@ -270,28 +319,35 @@ const ACTIONS = {
   kick(S, a, { isHost }) {
     if (!isHost) return 'Only the host can remove players.';
     const target = String(a.id);
-    if (target === S.host || !S.players[target]) return 'Can’t remove that player.';
+    if (target === S.host || !has(S.players, target)) return 'Can’t remove that player.';
     delete S.players[target]; // a seat left empty mid-game can be taken by someone watching
   },
 
+  // Starts a game; { swap: true } swaps colors first. Nothing changes unless the game can start.
   start(S, a, { isHost, phase }) {
     if (!isHost) return 'Only the host can start the game.';
     if (phase !== 'lobby' && phase !== 'over') return 'The game has already started.';
     for (const s of SEATS) {
       const id = seated(S, s);
-      if (!id || !S.players[id].online) return `${SEAT_NAMES[s]} needs a player.`;
+      if (!id || !S.players[id].online) return `${SEAT_NAMES[s]} needs a player online.`;
     }
+    if (a.swap) for (const id of SEATS.map((s) => seated(S, s))) S.players[id].seat = OTHER[S.players[id].seat];
     deal(S);
   },
 
-  // The opening card, placed face down in the home row until both are in.
+  // The opening card, placed face down in the home row until both are in: { card, col }.
   open(S, a, { seat, phase }) {
     if (phase !== 'opening' || !seat) return 'It’s not time for opening cards.';
     if (S.opening.picks[seat]) return 'Your opening card is already down.';
     const i = S.hands[seat].indexOf(a.card);
     if (i < 0) return 'That card isn’t in your hand.';
+    const cols = openingCols(S.board, seat, S.opening.round);
+    const col = a.col ?? (cols.length === 1 ? cols[0] : null); // with only one choice, the space can be left out
+    if (!cols.includes(col)) {
+      return S.opening.round === 0 ? 'Your opening card goes in the middle of your home row.' : 'Place it in your home row, beside one of your opening cards.';
+    }
     S.hands[seat].splice(i, 1);
-    S.opening.picks[seat] = a.card;
+    S.opening.picks[seat] = { card: a.card, col };
     if (SEATS.every((s) => S.opening.picks[s])) resolveOpening(S);
   },
 
@@ -309,6 +365,7 @@ const ACTIONS = {
     S.hands[seat].splice(i, 1);
     S.board[cell] = { card: a.card, seat, depth: (top?.depth || 0) + 1 };
     S.last = { seat, kind: 'play', card: a.card, cell, took: top && top.seat !== seat ? top.card : null };
+    S.lastPlayed[seat] = a.card;
     endTurn(S, seat);
   },
 
@@ -332,7 +389,7 @@ const ACTIONS = {
 
   reset(S, a, { isHost }) {
     if (!isHost) return 'Only the host can do that.';
-    Object.assign(S, { phase: 'lobby', board: Array(SIZE * SIZE).fill(null), opening: null, turn: null, last: null, winner: null, reason: '', underdog: false });
+    Object.assign(S, { phase: 'lobby', board: Array(SIZE * SIZE).fill(null), opening: null, turn: null, last: null, winner: null, final: null, reason: '', underdog: false });
     for (const s of SEATS) {
       S.decks[s] = [];
       S.hands[s] = [];
@@ -350,7 +407,7 @@ const ACTIONS = {
   handoff(S, a, { id, isHost }) {
     if (!isHost) return 'Only the host can hand off the game.';
     const target = String(a.id);
-    if (target === id || !S.players[target]) return 'Pick another player to host.';
+    if (target === id || !has(S.players, target)) return 'Pick another player to host.';
     if (!S.players[target].online) return `${S.players[target].name} is offline.`;
     S.host = target;
   },
@@ -358,7 +415,7 @@ const ACTIONS = {
 
 /** Applies one player's action. Returns null on success, or why it was refused. */
 export function act(S, id, a, opts = {}) {
-  const p = S.players[id];
+  const p = has(S.players, id) ? S.players[id] : null;
   if (!p || !a || typeof a !== 'object') return 'You’re not in this room.';
   const handler = Object.hasOwn(ACTIONS, a.type) ? ACTIONS[a.type] : null;
   if (!handler) return 'Unknown action.';
@@ -370,10 +427,10 @@ export function act(S, id, a, opts = {}) {
 
 /** What one player may see: everything on the board, but only their own hand. */
 export function viewFor(S, id) {
-  const p = S.players[id];
+  const p = has(S.players, id) ? S.players[id] : null;
   const mine = p ? p.seat : null;
   const players = {};
-  for (const pid in S.players) {
+  for (const pid of Object.keys(S.players)) {
     const q = S.players[pid];
     players[pid] = { name: q.name, seat: q.seat, online: q.online };
   }
@@ -393,15 +450,16 @@ export function viewFor(S, id) {
     counts,
     opening: S.opening && {
       round: S.opening.round,
-      col: OPENING_SPOTS[S.opening.round],
-      down: { R: !!S.opening.picks.R, B: !!S.opening.picks.B }, // face down: whether, not what
-      mine: mine ? S.opening.picks[mine] : null,
+      cols: mine ? openingCols(S.board, mine, S.opening.round) : [], // where your next opening card may go
+      down: { R: S.opening.picks.R?.col ?? null, B: S.opening.picks.B?.col ?? null }, // where each face-down card sits, not what it is
+      mine: mine ? S.opening.picks[mine]?.card ?? null : null,
     },
     turn: S.turn,
     // a discard stays face down: only the player who threw it away sees which card it was
     last: S.last && S.last.kind === 'discard' && S.last.seat !== mine ? { ...S.last, card: null } : S.last,
     spaces: spaces(S.board),
     winner: S.winner,
+    final: S.phase === 'over' ? S.final : null,
     reason: S.reason,
     underdog: S.underdog,
     chat: S.chat,

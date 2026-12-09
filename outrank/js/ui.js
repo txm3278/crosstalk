@@ -3,10 +3,11 @@
 // focus and the chat scroll position intact across rebuilds.
 // Anything another player typed (names, chat) goes through esc() first.
 import {
-  SEATS, OTHER, SEAT_NAMES as SN, SIZE, HOME, legalCells, linked, cellAt, rankOf, suitOf, rankName, cardName, SUIT_SYMBOLS,
+  SEATS, OTHER, SEAT_NAMES as SN, SIZE, HAND, HOME, TAKEOVER_AFTER, legalCells, linked, cellAt, rankOf, suitOf, rankName, cardName, SUIT_SYMBOLS,
 } from './rules.js';
 import { local, load } from '../../common/storage.js';
 import { soundOn } from '../../common/sound.js';
+import { rememberFocus, restoreFocus, announce, holdWhileBusy } from '../../common/dom.js';
 import { KEYS } from './keys.js';
 
 export const state = {
@@ -35,8 +36,16 @@ function face(card, extra = '') {
 const back = () => '<span class="pc back"></span>';
 const short = (card) => rankName(rankOf(card)) + SUIT_SYMBOLS[suitOf(card)];
 
-/** Who is "you" or a name, for status lines. */
-const seatPlayer = (V, seat) => (V.seats[seat] === V.me ? 'You' : esc(nameOf(V, V.seats[seat])) || SN[seat]);
+/** Who sat in a seat: during play the current player; after a game, whoever played it. */
+const seatId = (V, seat) => (V.phase === 'over' && V.final ? V.final[seat] : V.seats[seat]);
+
+/** "You", a name, or the color, for status lines. */
+function seatPlayer(V, seat) {
+  const id = seatId(V, seat);
+  if (id && id === V.me) return 'You';
+  const name = V.players[id]?.name || (V.phase === 'over' && V.final?.names?.[seat]);
+  return name ? esc(name) : SN[seat];
+}
 
 // ---------------------------------------------------------------- header
 
@@ -47,7 +56,7 @@ function header(V) {
     const who = V.seats[s] ? esc(nameOf(V, V.seats[s])) : 'empty seat';
     return `<div class="score s${s}${V.turn === s ? ' turn' : ''}"><span class="sw"></span>
       <span><b>${SN[s]}</b> <small>${who}${V.seats[s] === V.me ? ' (you)' : ''}</small></span>
-      ${V.phase === 'lobby' ? '' : `<b class="n" title="Spaces held">${V.spaces[s]}</b><small>spaces · ${left} card${left === 1 ? '' : 's'} left</small>`}</div>`;
+      ${V.phase === 'lobby' ? '' : `<b class="n" title="Spaces held">${esc(V.spaces[s])}</b><small>spaces · ${esc(left)} card${left === 1 ? '' : 's'} left</small>`}</div>`;
   };
   return `<header class="bar"><span class="brand">Outrank</span>
     <div class="scores">${score('R')}${score('B')}</div>
@@ -60,45 +69,58 @@ function header(V) {
 
 /**
  * The 5×5 board, turned so your home row is at the bottom (Red's for people
- * watching). `targets` are spaces the selected card can go; `openSpot` is
- * where your opening card goes.
+ * watching). `targets` are spaces the selected card can go; `openSpots` are
+ * the home-row spaces your next opening card can go; `plans` are spaces it
+ * could go once it's your turn (shown, not clickable). Each space is labelled
+ * by row and column as they appear on screen, for screen readers.
  */
-function boardView(V, { targets = [], openSpot = null } = {}) {
+function boardView(V, { targets = [], openSpots = [], plans = [] } = {}) {
   const flip = V.mySeat === 'B';
   const bottom = flip ? 'B' : 'R';
   const live = { R: linked(V.board, 'R'), B: linked(V.board, 'B') };
   const sel = state.local.selected;
   const order = [...Array(SIZE * SIZE).keys()];
   if (flip) order.reverse();
-  const cells = order.map((i) => {
+  const fresh = state.local.freshMove; // the last move lands with an animation once, not on every rebuild
+  const cells = order.map((i, n) => {
     const row = Math.floor(i / SIZE);
     const home = row === HOME.R ? ' homeR' : row === HOME.B ? ' homeB' : '';
     const top = V.board[i];
     const isLast = V.last && V.last.kind === 'play' && V.last.cell === i;
-    const cut = top && !live[top.seat].has(i) ? ' cut' : '';
+    const cut = top && !live[top.seat]?.has(i);
     let content = '';
-    if (top) content = face(top.card) + (top.depth > 1 ? `<span class="depth" title="${top.depth} cards here">×${top.depth}</span>` : '');
-    if (V.opening && row === HOME.R && i === cellAt(HOME.R, V.opening.col) && V.opening.down.R && !top) content = back();
-    if (V.opening && row === HOME.B && i === cellAt(HOME.B, V.opening.col) && V.opening.down.B && !top) content = back();
-    const where = top ? `on ${cardName(top.card)}` : 'empty space';
-    const cls = `cell${home}${isLast ? ' last' : ''}${cut ? cut : ''}`;
+    let what = 'empty';
+    if (top) {
+      content = face(top.card) + (top.depth > 1 ? `<span class="depth" title="${esc(top.depth)} cards here">×${esc(top.depth)}</span>` : '');
+      what = `${cardName(top.card)}, ${SN[top.seat] || ''}${top.depth > 1 ? `, ${esc(top.depth)} cards stacked` : ''}${cut ? ', cut off from home' : ''}`;
+    }
+    for (const s of SEATS) {
+      const down = V.opening?.down[s];
+      if (down != null && i === cellAt(HOME[s], down) && !top) {
+        content = back(); // face down until both are in
+        what = `${SN[s]}’s face-down card`;
+      }
+    }
+    const place = `Row ${Math.floor(n / SIZE) + 1}, column ${(n % SIZE) + 1}`;
+    const cls = `cell${home}${isLast ? ' last' : ''}${isLast && fresh ? ' fresh' : ''}${cut ? ' cut' : ''}`;
     if (sel && targets.includes(i)) {
-      return `<button class="${cls} can" data-cell="${i}" aria-label="Play ${cardName(sel)} here (${where})">${content}</button>`;
+      return `<button class="${cls} can" data-cell="${i}" aria-label="Play ${cardName(sel)} here. ${place}: ${what}">${content}</button>`;
     }
-    if (sel && openSpot === i) {
-      return `<button class="${cls} can" data-act="open" aria-label="Place ${cardName(sel)} face down here">${content}</button>`;
+    if (sel && openSpots.includes(i)) {
+      return `<button class="${cls} can" data-act="open" data-col="${i % SIZE}" aria-label="Place ${cardName(sel)} face down here. ${place}">${content}</button>`;
     }
-    return `<div class="${cls}"${top ? ` title="${cardName(top.card)}${cut ? ': cut off from home' : ''}"` : ''}>${content}</div>`;
+    const plan = sel && plans.includes(i) ? ' plan' : '';
+    return `<div class="${cls}${plan}" role="img" aria-label="${place}: ${what}${plan ? `. The ${cardName(sel)} could go here` : ''}"${top ? ` title="${cardName(top.card)}${cut ? ': cut off from home' : ''}"` : ''}>${content}</div>`;
   });
   const label = (s, where) => `<div class="rowlabel s${s}"><span class="sw"></span>${SN[s]}’s home row${V.seats[s] === V.me ? ' (yours)' : ''} ${where}</div>`;
-  return `<div class="boardwrap">${label(OTHER[bottom], '')}<div class="grid" role="grid" aria-label="Board">${cells.join('')}</div>${label(bottom, '')}</div>`;
+  return `<div class="boardwrap">${label(OTHER[bottom], '')}<div class="grid" role="group" aria-label="Board, ${SN[OTHER[bottom]]}’s home row at the top">${cells.join('')}</div>${label(bottom, '')}</div>`;
 }
 
 /** Your hand. In play, the selected card is raised; pick one to see where it can go. */
 function handView(V, selectable) {
   const sel = state.local.selected;
-  const cards = V.hand.map((c) => `<button class="hcard" data-card="${c}" aria-pressed="${c === sel}" aria-label="${cardName(c)}"${selectable ? '' : ' disabled'}>${face(c)}</button>`);
-  for (let i = V.hand.length; i < 3; i++) cards.push('<span class="hcard none" aria-hidden="true"><span class="pc"></span></span>');
+  const cards = V.hand.map((c) => `<button class="hcard" data-card="${esc(c)}" aria-pressed="${c === sel}" aria-label="${cardName(c)}"${selectable ? '' : ' disabled'}>${face(c)}</button>`);
+  for (let i = V.hand.length; i < HAND; i++) cards.push('<span class="hcard none" aria-hidden="true"><span class="pc"></span></span>');
   return `<div class="hand" role="group" aria-label="Your hand">${cards.join('')}</div>`;
 }
 
@@ -106,11 +128,13 @@ function lastMove(V) {
   const L = V.last;
   if (!L) return '';
   if (L.kind === 'open') {
-    return `<p class="lastmove mute">Opening cards: Red ${short(L.cards.R)}, Black ${short(L.cards.B)}.${rankOf(L.cards.R) === rankOf(L.cards.B) ? ' A tie, so both go again.' : ''}</p>`;
+    const tie = rankOf(L.cards.R) === rankOf(L.cards.B);
+    const after = !tie ? '' : V.phase === 'opening' ? ' A tie, so both go again.' : ` Another tie with no room left, so a coin toss picked ${SN[V.turn] || 'who starts'}.`;
+    return `<p class="lastmove mute">Opening cards: Red ${short(L.cards.R)}, Black ${short(L.cards.B)}.${after}</p>`;
   }
   const who = seatPlayer(V, L.seat);
   if (L.kind === 'discard') return `<p class="lastmove mute">${who} discarded ${L.card ? 'the ' + short(L.card) : 'a card'}.</p>`;
-  const took = L.took ? `, taking ${V.seats[OTHER[L.seat]] === V.me ? 'your' : SN[OTHER[L.seat]] + '’s'} ${short(L.took)}` : '';
+  const took = L.took ? `, taking ${seatId(V, OTHER[L.seat]) === V.me ? 'your' : SN[OTHER[L.seat]] + '’s'} ${short(L.took)}` : '';
   return `<p class="lastmove mute">${who} played the ${short(L.card)}${took}.</p>`;
 }
 
@@ -145,29 +169,40 @@ function lobby(V) {
 
 function opening(V) {
   const mine = V.mySeat;
-  const spot = mine ? cellAt(HOME[mine], V.opening.col) : null;
   const first = V.opening.round === 0;
+  const cols = V.opening.cols;
+  const spots = mine ? cols.map((c) => cellAt(HOME[mine], c)) : [];
   if (!mine) {
-    return `<h2>Opening cards</h2><p class="mute">Each player places a card face down in their home row. The lower card goes first.</p>${boardView(V)}`;
+    return `${takeOverBar(V)}<h2>Opening cards</h2><p class="mute">Each player places a card face down in their home row. The lower card goes first.</p>
+      ${lastMove(V)}${boardView(V)}${hostEnd(V)}`;
   }
   const placed = V.opening.mine;
   const other = V.opening.down[OTHER[mine]];
   const text = placed
     ? `You placed the ${short(placed)} face down. ${other ? '' : `${SIGNAL} Waiting for ${SN[OTHER[mine]]}.`}`
-    : `${first ? 'Pick a card to place face down in the middle of your home row.' : 'It’s a tie! Pick another card for the next space in your home row.'} The lower card goes first, and the higher one holds its space.`;
+    : first
+      ? 'Pick a card to place face down in the middle of your home row. The lower card goes first, and the higher one holds its space.'
+      : 'It’s a tie! Pick another card, then click the glowing space on either side of your first card where you want it. The lower card goes first.';
   const selected = state.local.selected;
   return `<h2>${placed ? 'Card placed' : first ? 'Choose your opening card' : 'Tie: choose again'}</h2>
-    <p class="mute">${text}</p>
-    ${boardView(V, { openSpot: placed ? null : spot })}
+    <p class="mute">${text}</p>${first ? '' : lastMove(V)}
+    ${boardView(V, { openSpots: placed ? [] : spots })}
     <div class="handbar">${handView(V, !placed)}
-      ${placed ? '' : `<button class="btn team s${mine}" data-act="open" ${selected ? '' : 'disabled'}>Place ${selected ? 'the ' + short(selected) : 'a card'} face down</button>`}</div>`;
+      ${placed || cols.length !== 1 ? '' : `<button class="btn team s${mine}" data-act="open" data-col="${esc(cols[0])}" ${selected ? '' : 'disabled'}>Place ${selected ? 'the ' + short(selected) : 'a card'} face down</button>`}</div>
+    ${hostEnd(V)}`;
 }
+
+/** The host can end a game that can't go on (say, a player left for good) and go back to the waiting room. */
+const hostEnd = (V) => (isHost(V)
+  ? `<div class="actions endgame"><button class="btn ghost sm" data-act="endgame">${armed('endgame') ? 'Sure? End this game' : 'End game'}</button></div>`
+  : '');
 
 function play(V) {
   const mine = V.mySeat;
   const myTurn = mine && V.turn === mine;
   const sel = state.local.selected;
-  const targets = myTurn && sel ? legalCells(V.board, mine, rankOf(sel)) : [];
+  const reach = mine && sel ? legalCells(V.board, mine, rankOf(sel)) : [];
+  const targets = myTurn ? reach : [];
   let title, hint;
   if (!mine) {
     title = `${SN[V.turn]} to play`;
@@ -181,31 +216,37 @@ function play(V) {
         : `The ${short(sel)} has nowhere to go. Pick another card, or discard it.`;
   } else {
     title = `${esc(nameOf(V, V.seats[V.turn]))}’s turn`;
-    hint = `${SIGNAL} Waiting for ${SN[V.turn]} to play. You can plan with your cards meanwhile.`;
+    hint = !sel
+      ? `${SIGNAL} Waiting for ${SN[V.turn]} to play. Pick a card to see where it could go.`
+      : `${SIGNAL} Waiting for ${SN[V.turn]}. ${reach.length ? `The ${short(sel)} could go on the outlined spaces, if they stay free.` : `The ${short(sel)} has nowhere to go right now.`}`;
   }
+  const opponentGone = mine && V.seats[OTHER[mine]] && !V.players[V.seats[OTHER[mine]]]?.online;
+  const away = opponentGone ? `<p class="bad">${esc(nameOf(V, V.seats[OTHER[mine]]))} is offline. ${isHost(V) ? 'Wait for them, or end the game below.' : 'Waiting for them to come back.'}</p>` : '';
   const watchBar = !mine ? takeOverBar(V) : '';
-  return `${watchBar}<h2>${title}</h2><p class="mute">${hint}</p>${lastMove(V)}
-    ${boardView(V, { targets })}
+  return `${watchBar}<h2>${title}</h2><p class="mute">${hint}</p>${away}${lastMove(V)}
+    ${boardView(V, { targets, plans: myTurn ? [] : reach })}
     ${mine ? `<div class="handbar">${handView(V, true)}
-      ${myTurn ? `<button class="btn ghost" data-act="discard" ${sel ? '' : 'disabled'}>Discard ${sel ? 'the ' + short(sel) : 'a card'}</button>` : ''}</div>` : ''}`;
+      ${myTurn ? `<button class="btn ghost" data-act="discard" ${sel ? '' : 'disabled'}>Discard ${sel ? 'the ' + short(sel) : 'a card'}</button>` : ''}</div>` : ''}
+    ${hostEnd(V)}`;
 }
 
-/** Someone watching can step in for a player who left. */
+/** Someone watching can step in for a player who left (once they've been gone a little while). */
 function takeOverBar(V) {
   const open = SEATS.filter((s) => !V.seats[s] || !V.players[V.seats[s]]?.online);
   if (!open.length) return '<p class="mute">You’re watching.</p>';
-  return `<div class="watchers">${open.map((s) => `<span>${V.seats[s] ? esc(nameOf(V, V.seats[s])) + ' is offline.' : SN[s] + '’s seat is empty.'}</span>
+  const wait = Math.round(TAKEOVER_AFTER / 1000);
+  return `<div class="watchers">${open.map((s) => `<span>${V.seats[s] ? `${esc(nameOf(V, V.seats[s]))} is offline. If they’re gone ${wait} seconds, you can take over.` : SN[s] + '’s seat is empty.'}</span>
     <button class="btn team sm s${s}" data-act="seat" data-seat="${s}">Take over ${SN[s]}</button>`).join('')}</div>`;
 }
 
 function over(V) {
   const w = V.winner;
-  const mine = V.mySeat;
+  const mine = V.final ? SEATS.find((s) => V.final[s] === V.me) : V.mySeat; // the color you played, even if seats changed since
   const title = w === 'draw' ? 'It’s a draw' : mine === w ? 'You win!' : `${SN[w]} wins!`;
   const hostControls = `<button class="btn" data-act="again">Play again</button>
     <button class="btn ghost" data-act="swapagain">Swap colors and play again</button>
     <button class="btn ghost" data-act="reset">Back to the waiting room</button>`;
-  return `<div class="banner ${w === 'draw' ? '' : 's' + w}"><h2>${title}</h2><p>${esc(V.reason)}</p>
+  return `<div class="banner ${w === 'draw' ? '' : 's' + esc(w)}"><h2>${title}</h2><p>${esc(V.reason)}</p>
       ${V.underdog ? '<span class="underdog">Underdog finish: won on a 2 or a 3!</span>' : ''}</div>
     ${lastMove(V)}
     ${boardView(V)}
@@ -224,7 +265,7 @@ function playerItem(V, id) {
   const canHost = isHost(V) && id !== V.me && p.online;
   const actions = [
     canHost ? `<button class="x" data-act="handoff" data-id="${esc(id)}" title="Move the game to ${esc(p.name)}’s browser">${armed('handoff:' + id) ? 'Sure? Make host' : 'Make host'}</button>` : '',
-    canRemove ? `<button class="x" data-act="kick" data-id="${esc(id)}">Remove</button>` : '',
+    canRemove ? `<button class="x" data-act="kick" data-id="${esc(id)}" title="Remove ${esc(p.name)} from the room">${armed('kick:' + id) ? 'Sure? Remove' : 'Remove'}</button>` : '',
   ].join('');
   const turn = inGame && p.seat && V.turn === p.seat;
   return `<li><i class="dot${p.online ? ' on' : ''}" title="${p.online ? 'Online' : 'Offline'}"></i>
@@ -243,7 +284,7 @@ function playersCard(V) {
 function chat(V, L) {
   const messages = V.chat.map((m) => {
     const p = V.players[m.from];
-    return `<p class="msg${p?.seat ? ' s' + p.seat : ''}"><b>${esc(p ? p.name : 'Someone')}</b> ${esc(m.text)}</p>`;
+    return `<p class="msg${p?.seat ? ' s' + esc(p.seat) : ''}"><b>${esc(p ? p.name : 'Someone')}</b> ${esc(m.text)}</p>`;
   }).join('');
   return `<section class="card chat"><h3 class="ct">Chat</h3>
     <div id="chatlog" class="chatlog">${messages || '<p class="mute">Everyone in the room can read this.</p>'}</div>
@@ -258,9 +299,9 @@ function scoreboard(V) {
     .sort((a, b) => b[1].won - a[1].won || b[1].spaces - a[1].spaces || a[1].name.localeCompare(b[1].name));
   if (!st.games) return '';
   const body = rows.map(([id, p]) => `<tr><td>${esc(V.players[id]?.name || p.name || 'Someone')}</td>
-    <td class="n">${p.won}/${p.played}</td><td class="n">${p.spaces}</td></tr>`).join('');
+    <td class="n">${esc(p.won)}/${esc(p.played)}</td><td class="n">${esc(p.spaces)}</td></tr>`).join('');
   const canClear = isHost(V) && (V.phase === 'lobby' || V.phase === 'over');
-  return `<section class="card tonight"><h3 class="ct">Tonight <small>${st.games} game${st.games === 1 ? '' : 's'}${st.draws ? `, ${st.draws} drawn` : ''}</small></h3>
+  return `<section class="card tonight"><h3 class="ct">Tonight <small>${esc(st.games)} game${st.games === 1 ? '' : 's'}${st.draws ? `, ${esc(st.draws)} drawn` : ''}</small></h3>
     <table><thead><tr><th>Player</th><th class="n" title="Games won of games played">Won</th><th class="n" title="Spaces held at the end of each game, added up">Spaces</th></tr></thead><tbody>${body}</tbody></table>
     ${canClear ? '<div class="actions"><button class="btn ghost sm" data-act="clearStats">Clear scoreboard</button></div>' : ''}</section>`;
 }
@@ -277,6 +318,8 @@ const prefs = () =>
 
 // ---------------------------------------------------------------- render
 
+const held = holdWhileBusy(() => render());
+
 export function render() {
   const V = state.view, L = state.local;
   const landing = $('#landing'), game = $('#game'), foot = $('#foot');
@@ -290,16 +333,17 @@ export function render() {
     s.hidden = !state.status;
     return;
   }
+  if (!game.hidden && held()) return; // a word is still being typed: catch up after
   landing.hidden = true;
   foot.hidden = true;
   game.hidden = false;
 
   if (L.selected && !(V.hand || []).includes(L.selected)) L.selected = null; // played, discarded or placed
+  const move = V.last ? JSON.stringify(V.last) : '';
+  L.freshMove = L.lastMoveKey !== undefined && move !== L.lastMoveKey;
+  L.lastMoveKey = move;
 
-  const active = document.activeElement;
-  const focusId = active && active.id;
-  const selStart = active && active.selectionStart;
-  const selEnd = active && active.selectionEnd;
+  const focus = rememberFocus();
   const log = $('#chatlog');
   const chatAtBottom = !log || log.scrollHeight - log.scrollTop - log.clientHeight < 60;
 
@@ -311,20 +355,11 @@ export function render() {
   const side = chat(V, L) + playersCard(V) + (V.phase === 'lobby' || V.phase === 'over' ? scoreboard(V) : '') + (V.phase === 'lobby' ? HOW_TO : '') + prefs();
   const tint = V.mySeat ? ' s' + V.mySeat : '';
   game.innerHTML = `${header(V)}<main class="wrap">
-    <div class="mainc"><section class="panel${tint}${entering ? ' arrive' : ''}" aria-live="polite">${main}</section></div>
+    <div class="mainc"><section class="panel${tint}${entering ? ' arrive' : ''}">${main}</section></div>
     <aside class="side">${side}</aside></main>`;
 
-  if (focusId) {
-    const el = document.getElementById(focusId);
-    if (el) {
-      el.focus({ preventScroll: true });
-      try {
-        if (selStart != null) el.setSelectionRange(selStart, selEnd);
-      } catch {
-        // not a text input
-      }
-    }
-  }
+  restoreFocus(focus);
+  announce($('#game .panel h2')?.textContent);
   const newLog = $('#chatlog');
   if (newLog && chatAtBottom) newLog.scrollTop = newLog.scrollHeight;
 }

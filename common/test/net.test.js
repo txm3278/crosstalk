@@ -1,0 +1,264 @@
+// Tests for the shared networking (common/net.js), with a stand-in for PeerJS.
+// Each test opens a room in one fake browser and joins from others. Run with: node --test
+import { test, describe, beforeEach, afterEach, mock } from 'node:test';
+import assert from 'node:assert/strict';
+import { resetNetwork, dropNext, rawClient } from '../testing/fake-peer.js';
+import { keysFor } from '../storage.js';
+import * as outrank from '../../outrank/js/rules.js';
+
+const PREFIX = 'test-v1-';
+const ROOM = 'ROOMA';
+const roomPeer = PREFIX + ROOM.toLowerCase();
+/** Moves time on a millisecond at a time, so timers set by other timers run too. */
+const tick = (ms) => {
+  for (let i = 0; i < ms; i++) mock.timers.tick(1);
+};
+const token = (n) => 'token' + String(n).padStart(8, '0');
+
+let copies = 0;
+/** A browser tab running its own copy of net.js. */
+async function browser(keyPrefix = null) {
+  const net = await import(`../net.js?copy=${++copies}`);
+  const b = { net, view: null, status: '', toasts: [], failed: null, left: 0 };
+  net.init({
+    game: outrank,
+    idPrefix: PREFIX,
+    keys: keysFor(keyPrefix || `b${copies}-`),
+    onUpdate(p) {
+      if ('view' in p) b.view = p.view;
+      if ('status' in p) b.status = p.status;
+    },
+    onError: (m) => b.toasts.push(m),
+    onFail: (m) => {
+      b.failed = m;
+    },
+    onRoom() {},
+    onLeft() {
+      b.left++;
+      b.view = null;
+    },
+  });
+  return b;
+}
+
+/** A room with a host on Red and Pat on Black. */
+async function room() {
+  const H = await browser('host-');
+  H.net.host({ cid: token(1), name: 'Host', room: null, host: true }, ROOM, false);
+  tick(10);
+  const P = await browser();
+  P.net.join({ cid: token(2), name: 'Pat', room: null, host: false }, ROOM);
+  tick(20);
+  return { H, P };
+}
+
+const hello = (c, cid, name = 'Raw') => c.conn.send({ t: 'hello', cid, name });
+const playerCount = (b) => Object.keys(b.view.players).length;
+
+beforeEach(() => {
+  resetNetwork();
+  mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1_000_000 });
+});
+afterEach(() => mock.timers.reset());
+
+describe('who’s who', () => {
+  test('players get public ids, and their secret tokens never appear in a view', async () => {
+    const { H, P } = await room();
+    assert.equal(playerCount(H), 2);
+    assert.ok(P.view.me && P.view.me !== token(2));
+    const seen = JSON.stringify([H.view, P.view]);
+    assert.ok(!seen.includes(token(1)) && !seen.includes(token(2)));
+  });
+
+  test('knowing someone’s id doesn’t let you connect as them', async () => {
+    const { H, P } = await room();
+    const victim = P.view.me;
+    const raw = rawClient(roomPeer);
+    tick(5);
+    hello(raw, victim); // their public id, used as if it were a token
+    tick(10);
+    const view = raw.got.find((m) => m.t === 'state').v;
+    assert.notEqual(view.me, victim);
+    assert.equal(view.hand, null);
+    assert.equal(playerCount(H), 3);
+    assert.ok(H.view.players[victim].online, 'the real player stays connected');
+  });
+
+  test('a token like __proto__ is turned away', async () => {
+    const { H } = await room();
+    const raw = rawClient(roomPeer);
+    tick(5);
+    hello(raw, '__proto__', 'PWNED');
+    tick(10);
+    assert.ok(raw.closed());
+    assert.equal({}.name, undefined);
+    assert.equal(playerCount(H), 2);
+  });
+
+  test('one connection is one player', async () => {
+    const { H } = await room();
+    const raw = rawClient(roomPeer);
+    tick(5);
+    for (let i = 10; i < 15; i++) hello(raw, token(i));
+    tick(10);
+    assert.equal(playerCount(H), 3);
+  });
+
+  test('the same player in a second tab: the first tab steps out and stays out', async () => {
+    const { H, P } = await room();
+    const D = await browser();
+    D.net.join({ cid: token(2), name: 'Pat', room: null, host: false }, ROOM);
+    tick(20);
+    assert.match(P.failed, /another tab/);
+    assert.equal(P.view, null);
+    tick(30000);
+    assert.equal(P.view, null, 'it doesn’t reconnect and kick the other tab out');
+    assert.ok(D.view);
+    assert.equal(playerCount(H), 2);
+  });
+});
+
+describe('coming and going', () => {
+  test('a removed player can’t come back in', async () => {
+    const { H, P } = await room();
+    const id = P.view.me;
+    H.net.send({ type: 'kick', id });
+    tick(20);
+    assert.equal(P.view, null);
+    assert.ok(P.toasts.some((m) => /removed/.test(m)));
+    P.net.join({ cid: token(2), name: 'Pat', room: null, host: false }, ROOM);
+    tick(20);
+    assert.equal(P.view, null);
+    assert.equal(playerCount(H), 1);
+  });
+
+  test('a full room says so; an offline watcher makes room', async () => {
+    const { H } = await room();
+    const raws = [];
+    for (let i = 10; i < 10 + outrank.MAX_PLAYERS - 2; i++) {
+      const r = rawClient(roomPeer);
+      tick(5);
+      hello(r, token(i));
+      tick(5);
+      raws.push(r);
+    }
+    assert.equal(playerCount(H), outrank.MAX_PLAYERS);
+    const late = await browser();
+    late.net.join({ cid: token(99), name: 'Late', room: null, host: false }, ROOM);
+    tick(20);
+    assert.equal(late.failed, 'This room is full.');
+    raws[0].peer.destroy(); // a watcher leaves
+    tick(10);
+    late.net.join({ cid: token(99), name: 'Late', room: null, host: false }, ROOM);
+    tick(20);
+    assert.ok(late.view, 'the newcomer gets in');
+    assert.equal(playerCount(H), outrank.MAX_PLAYERS);
+  });
+
+  test('leaving on purpose frees your seat at once', async () => {
+    const { H, P } = await room();
+    const W = await browser();
+    W.net.join({ cid: token(3), name: 'Watcher', room: null, host: false }, ROOM);
+    tick(20);
+    H.net.send({ type: 'start' });
+    tick(10);
+    P.net.leave();
+    tick(500);
+    W.net.send({ type: 'seat', seat: 'B' });
+    tick(10);
+    assert.equal(W.view.mySeat, 'B');
+    assert.deepEqual(W.toasts, []);
+  });
+
+  test('a dropped connection keeps its seat for a while', async () => {
+    const { H, P } = await room();
+    const W = await browser();
+    W.net.join({ cid: token(3), name: 'Watcher', room: null, host: false }, ROOM);
+    tick(20);
+    H.net.send({ type: 'start' });
+    tick(10);
+    P.net.join({ cid: token(4), name: 'Someone', room: null, host: false }, 'ZZZZZ'); // Pat's tab goes elsewhere: their connection closes
+    tick(20);
+    W.net.send({ type: 'seat', seat: 'B' });
+    tick(10);
+    assert.match(W.toasts.at(-1), /seconds/);
+    assert.equal(W.view.mySeat, null);
+  });
+
+  test('an old join attempt doesn’t interfere with a newer one', async () => {
+    const { H } = await room();
+    const B = await browser();
+    B.net.join({ cid: token(5), name: 'Bo', room: null, host: false }, 'ZZZZZ');
+    tick(20);
+    assert.match(B.failed, /no open room/);
+    B.failed = null;
+    B.net.join({ cid: token(5), name: 'Bo', room: null, host: false }, ROOM);
+    tick(20);
+    assert.ok(B.view);
+    tick(20000);
+    assert.equal(B.status, '');
+    assert.equal(B.failed, null);
+    assert.equal(playerCount(H), 3);
+  });
+
+  test('a malformed action doesn’t break the host', async () => {
+    const { H } = await room();
+    const raw = rawClient(roomPeer);
+    tick(5);
+    hello(raw, token(7));
+    tick(5);
+    raw.conn.send({ t: 'act', a: { type: 'chat', text: { toString: 1 } } });
+    raw.conn.send({ t: 'act', a: null });
+    raw.conn.send({ t: 'act', a: { type: 'seat', seat: { bad: true } } });
+    tick(10);
+    H.net.send({ type: 'chat', text: 'still here' });
+    tick(5);
+    assert.equal(H.view.chat.at(-1).text, 'still here');
+  });
+});
+
+describe('host hand-off', () => {
+  test('the game moves to another player, and the old host rejoins as a player', async () => {
+    const { H, P } = await room();
+    const hostId = H.view.me, patId = P.view.me;
+    H.net.send({ type: 'chat', text: 'before' });
+    tick(5);
+    H.net.handOff(patId);
+    tick(15000);
+    assert.equal(P.view.host, patId);
+    assert.equal(P.view.me, patId);
+    assert.equal(H.view.me, hostId, 'the old host keeps their place');
+    assert.equal(H.view.host, patId);
+    assert.equal(P.view.chat[0].text, 'before');
+  });
+
+  test('a hand-off that times out leaves exactly one host', async () => {
+    const { H, P } = await room();
+    const hostId = H.view.me;
+    dropNext('handoff-ok');
+    H.net.handOff(P.view.me);
+    tick(10000);
+    assert.equal(H.view.host, hostId);
+    assert.ok(H.toasts.some((m) => /still the host/.test(m)));
+    tick(120000);
+    assert.equal(P.view.host, hostId);
+    assert.equal(H.view.host, hostId);
+    assert.ok(!P.toasts.some((m) => /You’re the host/.test(m)), 'the other player never took over');
+  });
+
+  test('a host tab that can’t claim the room code doesn’t overwrite the real game', async () => {
+    const { H } = await room();
+    tick(10);
+    const saved = () => JSON.parse(window.localStorage.getItem('host-host-' + ROOM));
+    assert.equal(saved().chat.length, 0);
+    const copy = await browser('host-');
+    copy.net.host({ cid: token(1), name: 'Host', room: ROOM, host: true }, ROOM, true); // the same host in a second tab
+    tick(10);
+    copy.net.send({ type: 'chat', text: 'from the copy' });
+    tick(100000);
+    assert.equal(saved().chat.length, 0);
+    assert.match(copy.status, /another tab/);
+    H.net.send({ type: 'chat', text: 'from the real host' });
+    assert.equal(saved().chat.at(-1).text, 'from the real host');
+  });
+});

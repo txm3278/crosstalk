@@ -6,6 +6,10 @@
 --R:#f0364d;--Rink:#fff;--Rsoft:light-dark(#ffe1e5,#3b141c);--Rtext:light-dark(#c01a33,#ff8c9b);
 --K:light-dark(#241d30,#e4dff0);--Kink:light-dark(#fff,#17121f);--Ksoft:light-dark(#e7e2ef,#2c2638);--Ktext:light-dark(#241d30,#e4dff0);
 --face:#fbf6ea;--redsuit:#cf1d37;--blacksuit:#1b1526;--felt:light-dark(#2a2236,#0f0b15)}
+@supports not (color:light-dark(#000,#fff)){
+  :root{--Rsoft:#ffe1e5;--Rtext:#c01a33;--K:#241d30;--Kink:#fff;--Ksoft:#e7e2ef;--Ktext:#241d30;--felt:#2a2236}
+  @media (prefers-color-scheme:dark){:root{--Rsoft:#3b141c;--Rtext:#ff8c9b;--K:#e4dff0;--Kink:#17121f;--Ksoft:#2c2638;--Ktext:#e4dff0;--felt:#0f0b15}}
+}
 .sR{--t:var(--R);--tink:var(--Rink);--tsoft:var(--Rsoft);--ttext:var(--Rtext)}
 .sB{--t:var(--K);--tink:var(--Kink);--tsoft:var(--Ksoft);--ttext:var(--Ktext)}
 .logo span{color:var(--R)}.logo span+span{color:var(--ink)}
@@ -18,17 +22,18 @@
 .pc.back{background:repeating-linear-gradient(45deg,#3a2f4c 0 6px,#2c2339 6px 12px);box-shadow:inset 0 0 0 3px var(--face),0 2px 0 rgba(0,0,0,.35)}
 
 /* board */
-.grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;background:var(--felt);padding:8px;border-radius:16px}
+.grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;background:var(--felt);padding:8px;border-radius:16px;container-type:inline-size}
 .cell{aspect-ratio:1;border-radius:10px;background:rgba(255,255,255,.05);border:0;padding:4px;position:relative;display:flex;align-items:center;justify-content:center;color:var(--wink)}
 .cell.homeR{background:color-mix(in srgb,var(--R) 26%,transparent)}
 .cell.homeB{background:color-mix(in srgb,#cfc8dc 22%,transparent)}
-.cell .pc{position:relative;font-size:clamp(16px,4.2vh,26px)}
-.cell .pc i{font-size:clamp(12px,2.8vh,18px)}
+.cell .pc{position:relative;font-size:18px;font-size:clamp(13px,5.6cqi,26px)}
+.cell .pc i{font-size:13px;font-size:clamp(10px,3.8cqi,18px)}
 .cell .depth{position:absolute;right:6px;bottom:5px;font:700 11px/1 var(--body);color:#6d6380}
 .cell.last .pc{box-shadow:0 0 0 3px var(--sun),0 2px 0 rgba(0,0,0,.35)}
 button.cell{cursor:pointer}
 .cell.can{outline:3px dashed var(--sun);outline-offset:-3px;background:color-mix(in srgb,var(--sun) 20%,transparent)}
 .cell.can:hover,.cell.can:focus-visible{background:color-mix(in srgb,var(--sun) 40%,transparent)}
+.cell.plan{outline:2px dashed color-mix(in srgb,var(--sun) 70%,transparent);outline-offset:-3px}
 .cell.cut .pc{opacity:.55}
 .boardwrap{display:grid;gap:6px;max-width:min(480px,56vh);min-width:min(100%,300px);margin:10px auto 0}
 .rowlabel{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:700;color:var(--mute)}
@@ -39,7 +44,10 @@ button.cell{cursor:pointer}
 
 /* hand */
 /* the hand stays in view at the bottom of the screen while the board scrolls */
-.handbar{position:sticky;bottom:0;z-index:3;display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:center;gap:12px 16px;margin:12px -8px 0;padding:14px 8px 10px;background:linear-gradient(transparent,var(--panel) 18px)}
+.handbar{position:sticky;bottom:0;z-index:3;display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:center;gap:12px 16px;margin:12px -8px 0;padding:14px 8px 10px;padding-bottom:max(10px,env(safe-area-inset-bottom));background:linear-gradient(transparent,var(--panel) 18px)}
+/* messages show at the top here, clear of the hand */
+#toast{bottom:auto;top:max(16px,env(safe-area-inset-top))}
+.endgame{justify-content:flex-end}
 .hand{display:flex;gap:10px}
 .hcard{width:72px;height:96px;padding:0;border:0;background:none;cursor:pointer;border-radius:11px;transition:transform .12s}
 .hcard .pc{font-size:32px}.hcard .pc i{font-size:22px}
@@ -67,7 +75,7 @@ button.cell{cursor:pointer}
 .underdog{display:inline-block;margin-top:10px;padding:4px 12px;border-radius:99px;background:var(--sun);color:#1b1526;font-weight:800}
 
 @media (prefers-reduced-motion:no-preference){
-  .cell.last .pc{animation:land .35s cubic-bezier(.2,1.4,.4,1) both}
+  .cell.last.fresh .pc{animation:land .35s cubic-bezier(.2,1.4,.4,1) both}
 }
 @keyframes land{from{transform:translateY(-14px) scale(1.12);opacity:.4}}
 
