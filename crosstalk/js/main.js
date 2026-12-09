@@ -3,12 +3,12 @@
 // countdown and sound cues.
 import * as net from '../../common/net.js';
 import * as rules from './rules.js';
-import { state, render, clockText, clueWarning, cleanView, recapText } from './ui.js';
+import { state, render, clockText, clueWarning, cleanView, recapText, chatTab, pageTitle } from './ui.js';
 import { clean, clueProblem, TIMEOUT_CLUE } from './rules.js';
 import { toast, copyText } from '../../common/page.js';
 import { startPage } from '../../common/setup.js';
 import { announceMessage } from '../../common/dom.js';
-import { getAttention } from '../../common/attention.js';
+import { getAttention, setTitle } from '../../common/attention.js';
 import { newMessages } from '../../common/chat.js';
 import { play } from '../../common/sound.js';
 import { load, save } from '../../common/storage.js';
@@ -38,6 +38,7 @@ const { confirmThen } = startPage({
     readOutChat(before, v);
     nudged(before, v);
     rememberSettings(v);
+    setTitle(pageTitle(v));
     // the team unlocked its tiebreak guesses: everyone's form starts again from them, not from what each had typed
     const k = v?.myTeam;
     if (k && v.phase === 'tiebreak' && before?.teams[k]?.tb && !v.teams[k].tb) for (const i of [0, 1, 2, 3]) delete state.local['tb' + i];
@@ -63,7 +64,11 @@ function soundsFor(before, after) {
       play('turn');
       getAttention('● Your turn to write clues');
     }
-    else if (after.phase === 'guess') play('clues');
+    else if (after.phase === 'guess') {
+      play('clues');
+      // players often look away while the encryptors write: tell them it's time to guess
+      if (k) getAttention('● Clues are in: time to guess', { buzz: true });
+    }
     else if (after.phase === 'reveal') {
       const mine = k && after.result[k];
       play(!mine || (mine.decOk && !mine.icpOk) ? 'good' : 'bad');
@@ -105,6 +110,13 @@ function readOutChat(before, after) {
 
 let lastSecond = null;
 
+/** Whether this player's team is the one on the clock: still to send its clues, or to lock in its guesses. */
+function onTheClock(V) {
+  const T = V.myTeam ? V.teams[V.myTeam] : null;
+  if (!T) return false;
+  return V.phase === 'clue' ? !T.sent : V.phase === 'guess' ? !T.locked : false;
+}
+
 setInterval(() => {
   const V = state.view;
   if (!V || state.deadlineAt == null) return;
@@ -116,7 +128,7 @@ setInterval(() => {
   }
   if (secs !== lastSecond) {
     lastSecond = secs;
-    if (secs > 0 && secs <= 5) play('tick');
+    if (secs > 0 && secs <= 5 && onTheClock(V)) play('tick'); // only for a team the clock is running on
   }
   if (left === 0) sendTypedCluesIfOutOfTime(V);
 }, 250);
@@ -208,13 +220,22 @@ document.addEventListener('submit', (e) => {
     const input = $('#chatin');
     const text = input.value.trim();
     if (!text) return;
-    const toTeam = state.local.tab !== 'all' && state.view.myTeam;
+    const toTeam = chatTab(state.view, state.local) === 'team';
     net.send({ type: 'chat', ch: toTeam ? 'team' : 'all', text });
     state.local.chatin = '';
     input.value = '';
   } else if (f.id === 'tbform') {
     net.send({ type: 'tb', words: [0, 1, 2, 3].map((i) => $('#tb' + i).value) });
   }
+});
+
+// Enter in the first two clue fields moves on to the next one; in the last, it sends the clues.
+document.addEventListener('keydown', (e) => {
+  const el = /** @type {HTMLElement} */ (e.target);
+  const m = e.key === 'Enter' && !e.isComposing ? /^clue([01])$/.exec(el.id || '') : null;
+  if (!m) return;
+  e.preventDefault();
+  $('#clue' + (+m[1] + 1))?.focus();
 });
 
 document.addEventListener('input', (e) => {

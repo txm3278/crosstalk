@@ -4,7 +4,7 @@ import { test, describe, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { page } from '../../common/testing/dom-stub.js';
 import { newGame, addPlayer, act, viewFor, members, shiftClock, TEAMS } from '../js/rules.js';
-import { state, render, cleanView, recapText } from '../js/ui.js';
+import { state, render, cleanView, recapText, pageTitle } from '../js/ui.js';
 
 /** Draws the screen as player `id` sees it, through the same cleaning as a view from the network. */
 function draw(S, id, now = Date.now()) {
@@ -277,5 +277,97 @@ describe('Crosstalk screens', () => {
     assert.match(html, /data-act="copylist">Copy my list/);
     assert.match(html, /remembers them for your next room/);
   });
-});
 
+  test('after the game, your own board says everyone can see your words; players see whether they won', () => {
+    const S = started();
+    playThrough(S);
+    assert.match(draw(S, 'h'), /Your words <small>Coral\. Only your team can see these\.<\/small>/);
+    Object.assign(S, { phase: 'over', winner: 'A', reason: 'Coral intercepted two codes.' });
+    const host = draw(S, 'h');
+    assert.match(host, /Your words <small>Coral\. Now revealed to everyone\.<\/small>/);
+    assert.ok(!host.includes('Only your team can see these'));
+    assert.match(host, /<p class="you">You won!<\/p>/);
+    assert.match(host, /class="confetti"/, 'the winners get confetti');
+    const pat = draw(S, 'p2');
+    assert.match(pat, /<p class="you">You lost\.<\/p>/);
+    assert.ok(!pat.includes('class="confetti"'));
+    addPlayer(S, 'w', 'Jo');
+    const jo = draw(S, 'w');
+    assert.ok(!jo.includes('class="you"') && !jo.includes('class="confetti"'), 'nothing extra for someone watching');
+  });
+
+  test('chat starts on Everyone between games and on team chat during one; a choice lasts until the game starts or ends', () => {
+    const S = newGame('ABCDE', 'h');
+    for (const [id, name] of [['h', 'Host'], ['p2', 'Pat'], ['p3', 'Sam'], ['p4', 'Alex']]) addPlayer(S, id, name);
+    const on = (html) => (html.match(/aria-pressed="true" data-act="tab" data-tab="(\w+)"/) || [])[1];
+    assert.equal(on(draw(S, 'p3')), 'all', 'the waiting room');
+    assert.equal(act(S, 'h', { type: 'start' }), null);
+    assert.equal(on(draw(S, 'p3')), 'team', 'a game started');
+    state.local.tab = 'all';
+    assert.equal(on(draw(S, 'p3')), 'all', 'their own choice');
+    Object.assign(S, { phase: 'over', winner: 'A', reason: 'Coral intercepted two codes.' });
+    assert.equal(on(draw(S, 'p3')), 'all', 'the game ended');
+    state.local.tab = 'team';
+    assert.equal(on(draw(S, 'p3')), 'team');
+    assert.equal(act(S, 'h', { type: 'reset' }), null);
+    assert.equal(on(draw(S, 'p3')), 'team', 'still between games: their choice stands');
+    assert.equal(act(S, 'h', { type: 'start' }), null);
+    assert.equal(on(draw(S, 'p3')), 'team');
+  });
+
+  test('the lock button says how many numbers are still to pick', () => {
+    const S = started();
+    for (const k of TEAMS) assert.equal(act(S, S.teams[k].enc, { type: 'clues', clues: ['zqa', 'zqb', 'zqc'] }), null);
+    const g = guesser(S, 'A');
+    assert.match(draw(S, g), /data-act="lock" disabled>Pick 3 more to lock in</);
+    assert.equal(act(S, g, { type: 'pick', k: 'decode', i: 0, v: S.teams.A.code[0] }), null);
+    assert.match(draw(S, g), /data-act="lock" disabled>Pick 2 more to lock in</);
+    S.teams.A.code.forEach((v, i) => act(S, g, { type: 'pick', k: 'decode', i, v }));
+    assert.match(draw(S, g), /data-act="lock">Lock in our answers</);
+  });
+
+  test('the encryptor sees all four words, the one not in the code marked; the others’ notes say where clues will land', () => {
+    const S = started();
+    const enc = S.teams.A.enc;
+    const html = draw(S, enc);
+    assert.match(html, /class="allwords tA"/);
+    assert.equal((html.match(/class="aw unused"/g) || []).length, 1);
+    const unused = [1, 2, 3, 4].find((d) => !S.teams.A.code.includes(d));
+    assert.match(html, new RegExp(`class="aw unused"><b>${unused}</b>`));
+    assert.match(html, /even as one word of a phrase/);
+    assert.match(draw(S, guesser(S, 'A')), /Cobalt’s clues land here, by number, after each round’s results/);
+  });
+
+  test('in the waiting room, guests are told they’re in; the host gets the invite instructions; no pips yet', () => {
+    const S = newGame('ABCDE', 'h');
+    addPlayer(S, 'h', 'Host');
+    addPlayer(S, 'p2', 'Pat');
+    const pat = draw(S, 'p2');
+    assert.match(pat, /You’re in\./);
+    assert.match(pat, /wait for Host to start/);
+    assert.ok(!pat.includes('Friends open this page'));
+    const host = draw(S, 'h');
+    assert.match(host, /Friends open this page/);
+    assert.ok(!host.includes('You’re in.'));
+    assert.ok(!host.includes('class="pips"'), 'nothing to count before a game');
+  });
+
+  test('the tab’s title says what’s happening', () => {
+    assert.equal(pageTitle(null), 'Crosstalk');
+    const S = newGame('ABCDE', 'h');
+    addPlayer(S, 'h', 'Host');
+    draw(S, 'h');
+    assert.equal(pageTitle(state.view), 'Waiting room · Crosstalk');
+    const G = started();
+    draw(G, G.teams.A.enc);
+    assert.equal(pageTitle(state.view), 'Write your clues · Crosstalk');
+    draw(G, guesser(G, 'A'));
+    assert.equal(pageTitle(state.view), 'Round 1 · Crosstalk');
+    playThrough(G);
+    draw(G, 'h');
+    assert.equal(pageTitle(state.view), 'Round 1 results · Crosstalk');
+    Object.assign(G, { phase: 'over', winner: 'A', reason: 'Coral intercepted two codes.' });
+    draw(G, 'h');
+    assert.equal(pageTitle(state.view), 'Game over · Crosstalk');
+  });
+});

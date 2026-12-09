@@ -175,6 +175,7 @@ export function newGame(room, hostId) {
     chat: [],
     stats: newStats(),
     recorded: false,
+    practice: false, // this game started against the practice bot, so it doesn't count on the scoreboard
     settings: defaultSettings(),
     rematch: noRematch(), // after a game: which seats' players want to play again
     turnEnds: null, // when the turn clock runs out (host clock, ms), or null
@@ -192,11 +193,13 @@ export function normalizeState(S) {
   if (!S.rematch) S.rematch = noRematch();
   for (const k of ['turnEnds', 'botAt', 'deadline']) if (S[k] === undefined) S[k] = null;
   if (typeof S.clockKey !== 'string') S.clockKey = '';
+  if (typeof S.practice !== 'boolean') S.practice = false;
   if (!Array.isArray(S.log)) S.log = [];
   if (typeof S.moves !== 'number') S.moves = S.log.length;
   for (const m of S.chat) if (!m.n) m.n = ++S.seq; // saves from before chat was numbered
   if (S.opening) {
-    // saves from before players chose where their tie-break card goes held just the card
+    // saves from before players chose where their tie-break card goes held just the card (and from before
+    // a pick remembered its slot in the hand, which only moves where the next card drawn goes)
     for (const s of SEATS) {
       const p = S.opening.picks[s];
       if (typeof p === 'string') S.opening.picks[s] = { card: p, col: openingCols(S.board, s, S.opening.round)[0] ?? OPENING_COL };
@@ -227,14 +230,15 @@ function botDue(S) {
 
 /**
  * After any change: when the turn clock runs out (a new turn gets the full
- * time), and when the bot moves. S.deadline is the earlier of the two, which
- * the network code waits for before calling expire().
+ * time, and so does each round of opening cards, which both players choose
+ * at once), and when the bot moves. S.deadline is the earlier of the two,
+ * which the network code waits for before calling expire().
  */
 function schedule(S, now) {
   const key = `${S.phase}:${S.moves}:${S.turn}`;
   const fresh = S.clockKey !== key;
   S.clockKey = key;
-  if (S.phase === 'play' && S.settings.timer > 0) {
+  if ((S.phase === 'play' || S.phase === 'opening') && S.settings.timer > 0) {
     if (fresh || !S.turnEnds) S.turnEnds = now + S.settings.timer * 1000;
   } else S.turnEnds = null;
   if (botDue(S)) {
@@ -246,8 +250,9 @@ function schedule(S, now) {
 
 /**
  * The host calls this once S.deadline has passed: the bot makes its move, or
- * the player whose turn clock ran out discards their lowest card. Returns
- * true if anything changed.
+ * the player whose turn clock ran out discards their lowest card. While
+ * opening cards are being chosen, anyone who hasn't chosen in time has their
+ * middle card placed for them. Returns true if anything changed.
  */
 export function expire(S, now = Date.now()) {
   if (!S.deadline || now < S.deadline) return false;
@@ -262,6 +267,15 @@ export function expire(S, now = Date.now()) {
   } else if (S.turnEnds && now >= S.turnEnds && S.phase === 'play') {
     S.turnEnds = null;
     discardCard(S, S.turn, lowest(S.hands[S.turn], S.settings.rules), true);
+  } else if (S.turnEnds && now >= S.turnEnds && S.phase === 'opening') {
+    S.turnEnds = null;
+    const { round } = S.opening;
+    for (const s of SEATS) {
+      if (S.phase !== 'opening' || S.opening.round !== round) break; // both are down: on to the next round, or play
+      if (S.opening.picks[s] || !S.hands[s].length) continue;
+      const cols = openingCols(S.board, s, round);
+      if (cols.length) placeOpening(S, s, middleCard(S.hands[s]), cols[0]); // a seat whose player has gone too
+    }
   }
   schedule(S, now);
   return true;
@@ -291,13 +305,20 @@ function lowest(hand, rules) {
   return hand.reduce((a, b) => (worth(b) < worth(a) ? b : a));
 }
 
+/** The card the clock places for someone who didn't choose an opening card in time: the middle one by rank (the lower of two). */
+function middleCard(hand) {
+  const byRank = hand.slice().sort((a, b) => rankOf(a) - rankOf(b));
+  return byRank[Math.floor((byRank.length - 1) / 2)];
+}
+
 /** A discard, face down. `late`: the turn clock ran out, so the game discarded for them. */
 function discardCard(S, seat, card, late = false) {
-  S.hands[seat].splice(S.hands[seat].indexOf(card), 1);
+  const slot = S.hands[seat].indexOf(card);
+  S.hands[seat].splice(slot, 1);
   S.discards[seat]++;
   logMove(S, late ? { seat, kind: 'discard', card, late } : { seat, kind: 'discard', card });
   S.lastPlayed[seat] = null; // an underdog finish needs the 2 or 3 to be the winner's very last move
-  endTurn(S, seat);
+  endTurn(S, seat, slot);
 }
 
 function seatsProblem(S) {
@@ -308,8 +329,20 @@ function seatsProblem(S) {
   return null;
 }
 
-function draw(S, seat) {
-  while (S.hands[seat].length < HAND && S.decks[seat].length) S.hands[seat].push(S.decks[seat].pop());
+/**
+ * Draws back up to a full hand. `slot`: where the card just played or
+ * discarded sat, so the new card takes its place and the others stay where
+ * they were, rather than shifting along under the player's thumb.
+ */
+function draw(S, seat, slot = null) {
+  const hand = S.hands[seat];
+  while (hand.length < HAND && S.decks[seat].length) {
+    const card = S.decks[seat].pop();
+    if (slot != null && slot >= 0 && slot <= hand.length) {
+      hand.splice(slot, 0, card);
+      slot = null;
+    } else hand.push(card);
+  }
 }
 
 function deal(S) {
@@ -323,6 +356,21 @@ function deal(S) {
   S.phase = 'opening';
   S.opening = { round: 0, picks: { R: null, B: null } };
   Object.assign(S, { turn: null, last: null, log: [], moves: 0, lastPlayed: { R: null, B: null }, winner: null, final: null, reason: '', underdog: false, recorded: false, rematch: noRematch() });
+  // a game that starts against the bot stays a practice game, even if someone takes the bot's seat part way
+  S.practice = !!botSeat(S);
+}
+
+/**
+ * Puts a seat's opening card face down in its home row: chosen by the player,
+ * or by the clock for someone who ran out of time. Once both are down, they're
+ * turned up. The pick remembers the card's slot in the hand, for the card
+ * drawn after it.
+ */
+function placeOpening(S, seat, card, col) {
+  const slot = S.hands[seat].indexOf(card);
+  S.hands[seat].splice(slot, 1);
+  S.opening.picks[seat] = { card, col, slot };
+  if (SEATS.every((s) => S.opening.picks[s])) resolveOpening(S);
 }
 
 /** Records a move as the latest one, and in the move log. */
@@ -346,12 +394,12 @@ function resolveOpening(S) {
   const r = rankOf(picks.R.card), b = rankOf(picks.B.card);
   if (r === b && SEATS.every((s) => cardsLeft(S, s) && openingCols(S.board, s, round + 1).length)) {
     S.opening = { round: round + 1, picks: { R: null, B: null } };
-    for (const s of SEATS) draw(S, s);
+    for (const s of SEATS) draw(S, s, picks[s].slot);
     return;
   }
   S.opening = null;
   S.phase = 'play';
-  for (const s of SEATS) draw(S, s); // both hands are full before the first move
+  for (const s of SEATS) draw(S, s, picks[s].slot); // both hands are full before the first move
   startTurn(S, r === b ? SEATS[rnd(2)] : r < b ? 'R' : 'B');
 }
 
@@ -365,8 +413,8 @@ function startTurn(S, seat) {
  * their next move during the other player's turn. Then the other player goes
  * next if they have cards left; the game ends when nobody has.
  */
-function endTurn(S, seat) {
-  draw(S, seat);
+function endTurn(S, seat, slot = null) {
+  draw(S, seat, slot);
   const other = OTHER[seat];
   if (cardsLeft(S, other)) startTurn(S, other);
   else if (cardsLeft(S, seat)) startTurn(S, seat);
@@ -412,7 +460,7 @@ function tiebreak(S, held) {
 function recordGame(S) {
   if (S.recorded) return;
   S.recorded = true;
-  if (botSeat(S)) return; // practice games against the bot don't count
+  if (S.practice || botSeat(S)) return; // practice games against the bot don't count
   S.stats.games++;
   if (S.winner === 'draw') S.stats.draws++;
   const n = score(S.board, S.settings.rules);
@@ -551,9 +599,7 @@ const ACTIONS = {
     if (!cols.includes(col)) {
       return S.opening.round === 0 ? 'Your opening card goes in the middle of your home row.' : 'Place it in your home row, beside one of your opening cards.';
     }
-    S.hands[seat].splice(i, 1);
-    S.opening.picks[seat] = { card: a.card, col };
-    if (SEATS.every((s) => S.opening.picks[s])) resolveOpening(S);
+    placeOpening(S, seat, a.card, col);
   },
 
   play(S, a, { seat, phase }) {
@@ -574,7 +620,7 @@ const ACTIONS = {
     S.board[cell] = { card: a.card, seat, depth: (top?.depth || 0) + 1, under };
     logMove(S, { seat, kind: 'play', card: a.card, cell, took: top && top.seat !== seat ? top.card : null });
     S.lastPlayed[seat] = a.card;
-    endTurn(S, seat);
+    endTurn(S, seat, i);
   },
 
   discard(S, a, { seat, phase }) {
@@ -677,7 +723,8 @@ export function viewFor(S, id, now = Date.now()) {
     last: seen(S.last),
     log: S.log.map(seen),
     spaces: score(S.board, S.settings.rules), // the spaces that count under the rules in play
-    turnIn: S.phase === 'play' && S.turnEnds ? Math.max(0, S.turnEnds - now) : null, // ms left on the turn clock
+    // ms left on the turn clock (while choosing opening cards, the clock both players are on)
+    turnIn: (S.phase === 'play' || S.phase === 'opening') && S.turnEnds ? Math.max(0, S.turnEnds - now) : null,
     winner: S.winner,
     final: S.phase === 'over' ? S.final : null,
     reason: S.reason,

@@ -448,10 +448,26 @@ describe('the signal server', () => {
     failSignIn();
     P.net.join({ cid: token(2), name: 'Pat', room: null, host: false }, ROOM);
     tick(20);
-    assert.match(P.status, /signal server/);
+    assert.match(P.status, /connection service/);
     tick(5000);
     assert.ok(P.view, 'joined on the next try');
     assert.equal(P.failed, null);
+  });
+
+  test('a join that hangs says what usually helps after one try, and Cancel stops it but keeps the room for Rejoin', async () => {
+    const H = await browser('host-');
+    H.net.host({ cid: token(1), name: 'Host', room: null, host: true }, ROOM, false);
+    tick(10);
+    const P = await browser('pat-');
+    hangConnects(1);
+    P.net.join({ cid: token(2), name: 'Pat', room: null, host: false }, ROOM);
+    tick(15100);
+    assert.match(P.status, /Still trying.*phone hotspot/);
+    P.net.cancel();
+    assert.equal(P.left, 1);
+    tick(20000);
+    assert.equal(P.view, null, 'no more tries after Cancel');
+    assert.equal(JSON.parse(window.localStorage.getItem('pat-last')).room, ROOM, 'still offered to rejoin');
   });
 
   test('a host whose room can’t sign in tries again', async () => {
@@ -459,7 +475,7 @@ describe('the signal server', () => {
     failSignIn();
     H.net.host({ cid: token(1), name: 'Host', room: null, host: true }, ROOM, false);
     tick(20);
-    assert.match(H.status, /signal server/);
+    assert.match(H.status, /connection service/);
     tick(5000);
     assert.equal(H.status, '');
     const P = await browser();

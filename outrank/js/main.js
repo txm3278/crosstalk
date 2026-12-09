@@ -2,18 +2,18 @@
 // game does), then handles Outrank's own buttons and forms, and plays sound cues.
 import * as net from '../../common/net.js';
 import * as rules from './rules.js';
-import { state, render, cleanView, moveText, clockText, REACTIONS } from './ui.js';
+import { state, render, cleanView, moveText, clockText, REACTIONS, pageTitle, confirmOn, setConfirm } from './ui.js';
 import { toast } from '../../common/page.js';
 import { startPage } from '../../common/setup.js';
 import { announceMessage } from '../../common/dom.js';
-import { getAttention } from '../../common/attention.js';
+import { getAttention, setTitle } from '../../common/attention.js';
 import { newMessages } from '../../common/chat.js';
 import { play } from '../../common/sound.js';
 import { KEYS } from './keys.js';
 
 /** @type {(s: string) => any} */
 const $ = (s) => document.querySelector(s);
-const { clean, SEATS } = rules;
+const { clean, SEATS, OTHER } = rules;
 
 const { confirmThen } = startPage({
   game: rules,
@@ -34,6 +34,7 @@ const { confirmThen } = startPage({
     soundsFor(before, v);
     readOutChat(before, v);
     readOutMoves(before, v);
+    setTitle(pageTitle(v));
   },
 });
 
@@ -50,13 +51,28 @@ function soundsFor(before, after) {
   }
   const L = after.last;
   const fresh = L && JSON.stringify(L) !== JSON.stringify(before.last);
-  if (fresh && L.kind === 'play' && L.took && mine) play(L.seat === mine ? 'good' : 'bad');
+  if (fresh && (L.kind === 'play' || L.kind === 'discard')) {
+    // a player hears a capture as good or bad news; any other move by someone else (every move, watching) is a card put down
+    if (L.kind === 'play' && L.took && mine) play(L.seat === mine ? 'good' : 'bad');
+    else if (L.seat !== mine) play('card');
+  }
+  rematchAsked(before, after);
   if (after.phase === 'play' && mine && after.turn === mine && (before.turn !== mine || before.phase !== 'play')) {
     play('turn');
     getAttention('● Your turn');
   }
   if (newMessages(before.chat, after.chat).some((m) => m.from !== after.me)) play('chat');
   if (after.phase === 'lobby' && Object.keys(after.players).length > Object.keys(before.players).length) play('join');
+}
+
+/** When the other player (or, for the host, either player) asks for a rematch: a cue, and the tab's title flashes. */
+function rematchAsked(before, after) {
+  if (after.phase !== 'over' || before.phase !== 'over' || !after.rematch || !before.rematch) return;
+  const asking = SEATS.filter((s) => after.rematch[s] && !before.rematch[s] && after.seats[s] && after.seats[s] !== after.me);
+  const forMe = after.mySeat ? asking.includes(OTHER[after.mySeat]) : after.host === after.me && asking.length > 0;
+  if (!forMe) return;
+  play('turn');
+  getAttention('● Rematch?');
 }
 
 /** Reads the other player's moves (and both opening cards) out to screen readers; someone watching hears every move. */
@@ -85,12 +101,15 @@ document.addEventListener('click', (e) => {
   const L = state.local;
   if (b.dataset.card) {
     L.selected = L.selected === b.dataset.card ? null : b.dataset.card;
+    L.pending = null;
     render();
     return;
   }
   if (b.dataset.cell) {
     if (!L.selected) return toast('Pick a card from your hand first.');
-    net.send({ type: 'play', card: L.selected, cell: +b.dataset.cell });
+    const cell = +b.dataset.cell;
+    if (!secondTap(cell)) return;
+    net.send({ type: 'play', card: L.selected, cell });
     return;
   }
   const a = b.dataset.act;
@@ -105,6 +124,8 @@ document.addEventListener('click', (e) => {
   else if (a === 'watch') net.send({ type: 'seat', seat: null });
   else if (a === 'open') {
     if (!L.selected) return toast('Pick a card from your hand first.');
+    // a space on the board waits for its second tap when confirming moves; the Place button below the hand doesn't
+    if (b.dataset.spot && !secondTap(+b.dataset.spot)) return;
     net.send({ type: 'open', card: L.selected, col: +b.dataset.col });
   } else if (a === 'discard') {
     if (L.selected) net.send({ type: 'discard', card: L.selected });
@@ -115,7 +136,28 @@ document.addEventListener('click', (e) => {
   else if (a === 'bot') net.send({ type: 'bot', seat: b.dataset.seat });
   else if (a === 'unbot') net.send({ type: 'kick', id: rules.BOT_ID });
   else if (a === 'react' && REACTIONS.some(([emoji]) => emoji === b.dataset.emoji)) net.send({ type: 'chat', text: b.dataset.emoji });
+  else if (a === 'confirm') {
+    setConfirm(!confirmOn());
+    L.pending = null;
+    render();
+  }
 });
+
+/**
+ * With confirm moves on, the first tap on a space only shows the card there
+ * (false: don't play yet); a second tap on the same space plays it (true).
+ */
+function secondTap(cell) {
+  const L = state.local;
+  if (!confirmOn()) return true;
+  if (L.pending && L.pending.cell === cell && L.pending.card === L.selected) {
+    L.pending = null;
+    return true;
+  }
+  L.pending = { card: L.selected, cell };
+  render();
+  return false;
+}
 
 document.addEventListener('change', (e) => {
   const el = /** @type {HTMLSelectElement} */ (e.target);
@@ -138,9 +180,16 @@ setInterval(() => {
   }
   if (secs !== lastSecond) {
     lastSecond = secs;
-    if (secs > 0 && secs <= 5 && V.turn && V.turn === V.mySeat) play('tick'); // only for the player whose clock it is
+    if (secs > 0 && secs <= 5 && onTheClock(V)) play('tick'); // only for the player whose clock it is
   }
 }, 250);
+
+/** Whether the clock is on this player: their turn, or an opening card they haven't put down yet. */
+function onTheClock(V) {
+  if (!V.mySeat) return false;
+  if (V.phase === 'opening') return !!V.opening && V.opening.down[V.mySeat] == null;
+  return V.phase === 'play' && V.turn === V.mySeat;
+}
 
 document.addEventListener('submit', (e) => {
   const f = /** @type {HTMLFormElement} */ (e.target);
@@ -155,10 +204,11 @@ document.addEventListener('submit', (e) => {
   }
 });
 
-// Escape drops the selected card.
+// Escape drops the selected card, and a move waiting for its second tap.
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && state.local.selected) {
+  if (e.key === 'Escape' && (state.local.selected || state.local.pending)) {
     state.local.selected = null;
+    state.local.pending = null;
     render();
   }
 });

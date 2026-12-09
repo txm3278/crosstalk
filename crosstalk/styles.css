@@ -11,12 +11,8 @@
   :root{--Asoft:#ffe4de;--Atext:#c2321f;--Bsoft:#e0e7ff;--Btext:#2445d4}
   @media (prefers-color-scheme:dark){:root{--Asoft:#3a1913;--Atext:#ff8f7e;--Bsoft:#19214b;--Btext:#93a9ff}}
 }
-:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
-
 .tA{--t:var(--A);--tink:var(--Aink);--tsoft:var(--Asoft);--ttext:var(--Atext)}
 .tB{--t:var(--B);--tink:var(--Bink);--tsoft:var(--Bsoft);--ttext:var(--Btext)}
-
-.btn{min-height:44px;padding:9px 18px;border-radius:12px;border:2px solid var(--ink);background:var(--ink);color:var(--bg);font-weight:700;cursor:pointer;white-space:nowrap}
 
 /* landing */
 
@@ -46,15 +42,13 @@
 
 /* game shell */
 
-.scores{display:flex;flex-wrap:wrap;gap:8px;flex:1 1 auto}
-.score{display:flex;align-items:center;gap:10px;padding:6px 12px;border-radius:12px;background:var(--tsoft);font-size:15px}
 .score.mine{box-shadow:inset 0 0 0 2px var(--t)}
 .tok{display:flex;align-items:center;gap:5px}.tok small{font-size:13px;color:var(--mute)}
 .pips{display:inline-flex;gap:3px}.pips i{width:13px;height:13px;border-radius:50%;border:2px solid color-mix(in srgb,var(--ink) 35%,transparent)}
 .pips i.i{background:var(--sun);border-color:#b8870c}.pips i.f{background:var(--bad);border-color:var(--bad)}
 .round{font-weight:700;white-space:nowrap}.rm{display:none}
 
-.panel,.card,.board{background:var(--panel);border:1px solid var(--line);border-radius:20px}
+.board{background:var(--panel);border:1px solid var(--line);border-radius:20px}
 
 .board{padding:16px}
 .board h2{font-size:20px;margin:0 0 12px;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px}
@@ -85,11 +79,6 @@
 .encgrid{display:grid;grid-template-columns:auto minmax(0,1fr);gap:22px;align-items:start;margin-top:16px}
 .clues{display:flex;flex-direction:column;gap:12px}
 .clues .field b{font-family:var(--disp);font-weight:400;font-size:20px;color:var(--ttext)}
-.sig{display:inline-flex;align-items:flex-end;gap:4px;height:28px;margin-right:12px;vertical-align:middle}
-.sig i{width:6px;border-radius:3px;background:var(--t);animation:sig 1.2s ease-in-out infinite}
-.sig i:nth-child(1){height:30%}.sig i:nth-child(2){height:55%;animation-delay:.15s}.sig i:nth-child(3){height:80%;animation-delay:.3s}.sig i:nth-child(4){height:100%;animation-delay:.45s}
-@keyframes sig{0%,100%{opacity:.25}50%{opacity:1}}
-@media (prefers-reduced-motion:reduce){.sig i{animation:none}}
 .wait{display:flex;align-items:center;margin-top:8px}
 .tx{border-radius:16px;padding:12px 14px;background:var(--tsoft);margin-top:14px}
 .tx h3{margin:0 0 4px;font-size:19px;display:flex;align-items:center;gap:8px}
@@ -146,8 +135,6 @@ textarea{display:block;font:inherit;font-size:16px;width:100%;min-height:76px;pa
 .setrow .hint{margin:0;flex:1 1 220px}
 
 /* watching */
-.watchers{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:12px;padding:10px 14px;border:1px dashed color-mix(in srgb,var(--ink) 30%,transparent);border-radius:14px}
-.watchers .btn{margin-left:auto}
 .watchbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;margin-bottom:16px;padding:10px 14px;border-radius:14px;background:color-mix(in srgb,var(--ink) 6%,transparent);font-weight:600}
 
 /* round timer */
@@ -164,16 +151,23 @@ textarea{display:block;font:inherit;font-size:16px;width:100%;min-height:76px;pa
 /* tonight's scoreboard */
 .tonight .ct small{font-size:14px;font-weight:500;color:var(--mute)}
 
-/* motion: only when the step changes, and never for people who prefer less motion */
+/* motion: only when the step changes, and never for people who prefer less motion. --age (fresh() in
+   common/dom.js) is minus how long ago the step began, so a rebuild part way through carries on, not over */
 @media (prefers-reduced-motion:no-preference){
-
-  .panel.arrive>:nth-child(2){animation-delay:.04s}.panel.arrive>:nth-child(3){animation-delay:.08s}.panel.arrive>:nth-child(n+4){animation-delay:.12s}
-  .panel.arrive .ticket{animation:drop .5s cubic-bezier(.2,1.4,.4,1) .1s both}
-  .panel.arrive .res{animation:flip .55s ease-out both}.panel.arrive .res+.res{animation-delay:.18s}
-
-  .pips i.new{animation:pop .6s cubic-bezier(.2,1.6,.4,1) both}
+  .panel.arrive>:nth-child(2){animation-delay:calc(var(--age,0s) + .04s)}.panel.arrive>:nth-child(3){animation-delay:calc(var(--age,0s) + .08s)}.panel.arrive>:nth-child(n+4){animation-delay:calc(var(--age,0s) + .12s)}
+  /* a round's results: each card flips in, then its lines arrive in order (the code, the clues, did the
+     team decode it, was it intercepted); only then do the verdict and the header's pips say what it cost */
+  .panel.arrive .res{animation:flip .55s ease-out both;animation-delay:calc(var(--age,0s) + var(--rc,0s))}
+  .panel.arrive .res>*{animation:rise .3s ease-out both;animation-delay:calc(var(--age,0s) + var(--rc,0s) + var(--rd,0s))}
+  .panel.arrive .ticket{animation:drop .5s cubic-bezier(.2,1.4,.4,1) both;animation-delay:calc(var(--age,0s) + var(--rc,0s) + var(--rd,.1s))}
+  .panel.arrive .results~.verdict{animation-delay:calc(var(--age,0s) + 1.4s)}
+  .pips i.new{animation:pop .6s cubic-bezier(.2,1.6,.4,1) both;animation-delay:var(--age,0s)}
+  .score.late .pips i.new{animation-delay:calc(var(--age,0s) + 1.3s)}
   .clock.urgent b{animation:blink 1s ease-in-out infinite}
 }
+/* when each line of a result card arrives (--rd), and the second card a beat after the first (--rc) */
+.res>:nth-child(2){--rd:.2s}.res>:nth-child(3){--rd:.4s}.res>:nth-child(4){--rd:.75s}.res>:nth-child(5){--rd:1.05s}
+.res+.res{--rc:.18s}
 
 @keyframes drop{from{opacity:0;transform:translateY(-28px) rotate(-8deg)}}
 @keyframes flip{from{opacity:0;transform:perspective(700px) rotateX(-75deg)}}
@@ -182,7 +176,6 @@ textarea{display:block;font:inherit;font-size:16px;width:100%;min-height:76px;pa
 @keyframes blink{50%{opacity:.5}}
 
 @media (max-width:600px){
-  .watchers .btn{margin-left:0}
   .tonight table{font-size:14px}
 }
 
@@ -203,6 +196,14 @@ textarea{display:block;font:inherit;font-size:16px;width:100%;min-height:76px;pa
 .ikey .log li{font-size:14px;padding:4px 7px}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .win .guess{font-style:italic;text-transform:none;color:#cdbfe6;font-weight:600}
+
+/* the encryptor's four words, the one not in the code dimmed */
+.allwords{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin:12px 0 0!important;font-size:15px}
+.aw{display:inline-flex;align-items:baseline;gap:6px;padding:3px 10px;border-radius:99px;background:var(--tsoft);font-weight:700;text-transform:uppercase;letter-spacing:.02em}
+.aw b{font:400 18px/1 var(--disp);color:var(--ttext)}
+.aw.unused{opacity:.55;background:none;border:1px dashed color-mix(in srgb,var(--ink) 30%,transparent)}
+.aw small{font-size:12px;font-weight:500;text-transform:none;letter-spacing:0;color:var(--mute)}
+.banner .you{font:400 26px/1.1 var(--disp);margin:2px 0 6px}
 
 /* encryptor's clue fields */
 .field .past{font-weight:500;font-size:13px;color:var(--mute)}

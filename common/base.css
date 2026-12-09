@@ -25,7 +25,7 @@ a{color:inherit}
 .btn.team{background:var(--t);border-color:var(--t);color:var(--tink)}
 .btn.sm{min-height:38px;padding:6px 12px;font-size:15px}
 .btn:disabled{opacity:.4;cursor:not-allowed}
-.btn:not(:disabled):active{transform:translateY(1px)}
+@media (prefers-reduced-motion:no-preference){.btn:not(:disabled):active{transform:translateY(1px)}}
 :focus-visible{outline:3px solid var(--sun);outline-offset:2px}
 input[type=text],select{min-height:46px;font-size:16px;padding:10px 14px;border-radius:12px;border:2px solid var(--line);background:var(--panel);width:100%}
 input[type=text]:focus,textarea:focus{border-color:var(--ink);outline:3px solid var(--sun);outline-offset:1px}
@@ -46,6 +46,8 @@ select{width:auto}
 #code{text-transform:uppercase;letter-spacing:.2em;font-weight:700}
 .or{display:flex;align-items:center;gap:10px;color:var(--mute);font-size:14px}.or::before,.or::after{content:"";flex:1;height:1px;background:var(--line)}
 .err{color:var(--bad);font-weight:600;margin:0}
+/* arriving from an invite link (setup.js adds .invited): joining comes first, creating a room second */
+.enter.invited>*{order:4}.enter.invited>.field{order:0}.enter.invited>.joinrow{order:1}.enter.invited>.or{order:2}.enter.invited>[data-act=create]{order:3}
 .demo{grid-area:demo;background:var(--win);color:var(--wink);border-radius:28px;padding:clamp(18px,3vw,30px);box-shadow:0 24px 60px -30px rgba(20,10,40,.7)}
 .rules{grid-area:rules;background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:6px 20px}
 .rules summary{cursor:pointer;font-weight:700;font-size:19px;padding:12px 0}
@@ -83,6 +85,21 @@ select{width:auto}
 .banner h2{font:400 clamp(40px,6vw,56px)/1 var(--disp);margin:0 0 6px}
 .banner p{margin:0;font-weight:600}
 .howto ol{padding-left:1.2em;margin:0;font-size:15px}.howto li{margin-bottom:6px}
+.scores{display:flex;flex-wrap:wrap;gap:8px;flex:1 1 auto}
+.score{display:flex;align-items:center;gap:10px;padding:6px 12px;border-radius:12px;background:var(--tsoft);font-size:15px}
+.watchers{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:12px;padding:10px 14px;border:1px dashed color-mix(in srgb,var(--ink) 30%,transparent);border-radius:14px}
+.watchers .btn{margin-left:auto}
+/* waiting on someone: four bars pulsing like a signal. --sigt (see signal() in page.js) keeps the pulse
+   in step across rebuilds, so it doesn't start over whenever anything changes */
+.sig{display:inline-flex;align-items:flex-end;gap:4px;height:28px;margin-right:12px;vertical-align:middle}
+.sig i{width:6px;border-radius:3px;background:var(--t,var(--ink));animation:sig 1.2s ease-in-out infinite;animation-delay:var(--sigt,0s)}
+.sig i:nth-child(1){height:30%}.sig i:nth-child(2){height:55%;animation-delay:calc(var(--sigt,0s) + .15s)}.sig i:nth-child(3){height:80%;animation-delay:calc(var(--sigt,0s) + .3s)}.sig i:nth-child(4){height:100%;animation-delay:calc(var(--sigt,0s) + .45s)}
+@keyframes sig{0%,100%{opacity:.25}50%{opacity:1}}
+@media (prefers-reduced-motion:reduce){.sig i{animation:none;opacity:.7}}
+/* a short burst of confetti over the winners' banner (confetti() in page.js), once, as the screen arrives */
+.banner{position:relative}
+.confetti{position:absolute;inset:0 0 auto;height:0;pointer-events:none;display:none}
+.confetti i{position:absolute;top:0;left:var(--x);width:8px;height:12px;border-radius:2px;background:var(--c);opacity:0}
 
 /* player lists */
 .ppl{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}
@@ -116,22 +133,32 @@ select{width:auto}
 .prefs{display:flex;justify-content:flex-end}
 
 #toast{position:fixed;left:50%;bottom:max(20px,env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:12px 18px;border-radius:12px;font-weight:600;max-width:min(92vw,480px);z-index:20;box-shadow:0 10px 30px rgba(0,0,0,.3)}
+@media (prefers-reduced-motion:no-preference){
+  #toast:not([hidden]){animation:toastin .22s ease-out}
+  #toast.out{animation:toastout .2s ease-in both}
+}
+@keyframes toastin{from{opacity:0;transform:translateX(-50%) scale(.94)}}
+@keyframes toastout{to{opacity:0;transform:translateX(-50%) scale(.96)}}
 footer{max-width:1220px;margin:0 auto;padding:0 max(5vw,16px) 32px;font-size:14px;color:var(--mute)}
 
 @media (prefers-reduced-motion:no-preference){
-  .panel.arrive>*{animation:rise .35s ease-out both}
-  .panel.arrive .banner{animation:grow .7s cubic-bezier(.2,1.5,.4,1) both}
+  .panel.arrive>*{animation:rise .35s ease-out both;animation-delay:var(--age,0s)}
+  .panel.arrive .banner{animation:grow .7s cubic-bezier(.2,1.5,.4,1) both;animation-delay:var(--age,0s)}
+  .panel.arrive .confetti{display:block}
+  .panel.arrive .confetti i{animation:confetti 1.5s cubic-bezier(.2,.6,.4,1) both;animation-delay:calc(var(--age,0s) + .25s + var(--d))}
 }
 @keyframes rise{from{opacity:0;transform:translateY(10px)}}
 @keyframes grow{from{opacity:0;transform:scale(.85)}}
+@keyframes confetti{0%{opacity:1;transform:translate(0,0) rotate(0)}100%{opacity:0;transform:translate(var(--dx),var(--dy)) rotate(var(--r))}}
 
 @media (min-width:901px){.bar{position:sticky;top:0;z-index:5}.side{position:sticky;top:84px}}
 @media (max-width:900px){
-  .landing{grid-template-columns:minmax(0,1fr);grid-template-areas:"title" "demo" "form" "rules"}
+  .landing{grid-template-columns:minmax(0,1fr);grid-template-areas:"title" "form" "demo" "rules"}
   .wrap{grid-template-columns:minmax(0,1fr)}
 }
 @media (max-width:600px){
   .joinrow{grid-template-columns:minmax(0,1fr)}
+  .watchers .btn{margin-left:0}
   .lede{font-size:17px}
   .brand{font-size:26px}
 }
