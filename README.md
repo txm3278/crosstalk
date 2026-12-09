@@ -57,6 +57,15 @@ The host sets these in the waiting room before starting. The host's browser reme
 
 The first two people in the room play; anyone else watches, and can take over a seat if a player has been gone for 30 seconds (or left on purpose). Between games, anyone can sit in for a player who's offline. The host can end a game that can't go on, swap colors between games, and a scoreboard keeps track of the night. A list of the latest moves helps anyone watching or coming back catch up, and after a game either player can ask for a rematch: the next game starts once both have.
 
+#### Options
+
+The host picks these in the waiting room, between games:
+
+- **Rules:** the standard game; "Cut-off spaces don't score", where at the end only spaces still linked to your home row count; or "A 2 beats an ace", where a 2 can be played on an ace (and an ace still beats a 2).
+- **A tie on spaces:** broken as above, or left as a draw.
+- **Turn timer:** off, 30, 60 or 90 seconds a turn. A player who runs out of time discards their lowest card, so a stalled game keeps moving.
+- **Practice bot:** the host can put a bot in an empty seat, at Easy, Medium or Hard, to learn the game or play alone. It plays only from what its own seat can see, like a person: never your hand or the order of either deck. Hard counts the cards it has seen on the board and looks one move ahead. Games against it don't count on the scoreboard, and anyone can take its seat, even mid-game.
+
 ## How it's built
 
 Plain HTML, CSS and JavaScript modules. There is no build step: GitHub Pages serves the files as they are.

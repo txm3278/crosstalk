@@ -3,8 +3,9 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   act, viewFor, newGame, addPlayer, normalizeState, deckFor, legalCells, linked, spaces, cellAt, rankOf, seated, openingCols,
-  shiftClock, removable, OTHER, HOME, SIZE, TAKEOVER_AFTER, LOG_MAX,
+  shiftClock, removable, expire, botChoice, score, OTHER, HOME, SIZE, TAKEOVER_AFTER, LOG_MAX, BOT_ID, BOT_DELAY, SEATS,
 } from '../js/rules.js';
+import { seeded } from '../../common/testing/random.js';
 
 /** A lobby with a host on Red, Bo on Black and Cy watching. */
 function lobby() {
@@ -643,6 +644,217 @@ describe('rematches', () => {
     assert.deepEqual(S.log, []);
     autoMove(S);
     assert.equal(S.log[0].n, 1);
+  });
+});
+
+describe('rule variants', () => {
+  /** A board with one card: `top` at row 2, column 2, Red linking to it from home. */
+  function boardWith(top) {
+    const b = Array(SIZE * SIZE).fill(null);
+    for (const row of [4, 3]) b[cellAt(row, 2)] = { card: '9h', seat: 'R', depth: 1, under: [] };
+    b[cellAt(2, 2)] = { card: top, seat: 'B', depth: 1, under: [] };
+    return b;
+  }
+
+  test('“A 2 beats an ace” lets a 2 go on an ace, and an ace still beats a 2', () => {
+    const cell = cellAt(2, 2);
+    assert.ok(!legalCells(boardWith('14s'), 'R', 2).includes(cell));
+    assert.ok(legalCells(boardWith('14s'), 'R', 2, 'twoace').includes(cell));
+    assert.ok(legalCells(boardWith('2s'), 'R', 14, 'twoace').includes(cell));
+    assert.ok(!legalCells(boardWith('13s'), 'R', 2, 'twoace').includes(cell));
+    const S = opened('5h', '9s');
+    refused(S, 'h', { type: 'settings', rules: 'twoace' }); // not mid-game
+  });
+
+  test('“Cut-off spaces don’t score” counts only spaces linked to home', () => {
+    const b = boardWith('14s');
+    b[cellAt(2, 4)] = { card: '3h', seat: 'R', depth: 1, under: [] }; // not linked
+    assert.deepEqual(score(b), { R: 3, B: 1 });
+    assert.deepEqual(score(b, 'cutoff'), { R: 2, B: 0 });
+    const S = ending([['R', 4, 0], ['R', 2, 2], ['R', 2, 3], ['B', 0, 0], ['B', 0, 1]]);
+    assert.equal(S.winner, 'R', 'standard: 3 spaces to 2');
+    const T = lobby();
+    ok(T, 'h', { type: 'settings', rules: 'cutoff' });
+    refused(T, 'h', { type: 'settings', rules: 'chess' });
+    refused(T, 'b', { type: 'settings', rules: 'standard' });
+    assert.equal(viewFor(T, 'w').settings.rules, 'cutoff');
+  });
+
+  test('under “cut-off spaces don’t score”, the result counts linked spaces only', () => {
+    const S = lobby();
+    ok(S, 'h', { type: 'settings', rules: 'cutoff' });
+    ok(S, 'h', { type: 'start' });
+    Object.assign(S, { phase: 'play', opening: null, turn: 'R', board: Array(SIZE * SIZE).fill(null), hands: { R: ['2h'], B: ['2s'] }, decks: { R: [], B: [] } });
+    for (const [seat, row, col] of [['R', 4, 0], ['R', 2, 2], ['R', 2, 3], ['B', 0, 0], ['B', 0, 1]]) {
+      S.board[cellAt(row, col)] = { card: seat === 'R' ? '9h' : '9s', seat, depth: 1, under: [] };
+    }
+    ok(S, 'h', { type: 'discard', card: '2h' });
+    ok(S, 'b', { type: 'discard', card: '2s' });
+    assert.equal(S.winner, 'B');
+    assert.equal(S.reason, 'Black holds 2 spaces linked to home to Red’s 1.');
+    assert.deepEqual(viewFor(S, 'w').spaces, { R: 1, B: 2 });
+  });
+});
+
+describe('the turn timer', () => {
+  test('a player who runs out of time discards their lowest card, and the next turn gets the full time', () => {
+    const S = lobby();
+    ok(S, 'h', { type: 'settings', timer: 30 });
+    refused(S, 'h', { type: 'settings', timer: 45 });
+    const t0 = 1_000_000;
+    act(S, 'h', { type: 'start' }, { now: t0 });
+    assert.equal(S.deadline, null, 'no clock for the opening cards');
+    for (const [id, seat] of [['h', 'R'], ['b', 'B']]) act(S, id, { type: 'open', card: S.hands[seat][0] }, { now: t0 });
+    while (S.phase === 'opening') for (const [id, seat] of [['h', 'R'], ['b', 'B']]) if (S.phase === 'opening' && !S.opening.picks[seat]) act(S, id, { type: 'open', card: S.hands[seat][0], col: openingCols(S.board, seat, S.opening.round)[0] }, { now: t0 });
+    assert.equal(S.phase, 'play');
+    assert.equal(S.turnEnds, t0 + 30000);
+    assert.equal(viewFor(S, 'w', t0 + 10000).turnIn, 20000);
+    const seat = S.turn, low = S.hands[seat].slice().sort((a, b) => rankOf(a) - rankOf(b))[0];
+    assert.equal(expire(S, t0 + 29000), false);
+    assert.equal(expire(S, t0 + 30000), true);
+    assert.equal(S.turn, OTHER[seat]);
+    assert.equal(S.discards[seat], 1);
+    assert.deepEqual(S.last, { seat, kind: 'discard', card: low, late: true });
+    assert.equal(viewFor(S, idOf[OTHER[seat]]).last.card, null, 'still face down to the other player');
+    assert.equal(S.turnEnds, t0 + 60000, 'the next turn gets the full time');
+    shiftClock(S, 5000);
+    assert.equal(S.turnEnds, t0 + 65000);
+    assert.equal(S.deadline, t0 + 65000);
+  });
+
+  test('with no timer there is no clock', () => {
+    const S = opened();
+    assert.equal(S.turnEnds, null);
+    assert.equal(S.deadline, null);
+    assert.equal(viewFor(S, 'h').turnIn, null);
+  });
+});
+
+describe('the practice bot', () => {
+  /** Ana hosting on Red, the bot on Black. */
+  function withBot(level) {
+    const S = newGame('ABCDE', 'h');
+    addPlayer(S, 'h', 'Ana');
+    ok(S, 'h', { type: 'bot', seat: 'B', ...(level ? { level } : {}) });
+    return S;
+  }
+
+  /** Lets the bot move whenever it's due, and Ana play her first legal move, until the game ends. */
+  function playOut(S, now = 1_000_000) {
+    for (let step = 0; step < 300 && S.phase !== 'over'; step++) {
+      now += BOT_DELAY;
+      if (S.deadline && now >= S.deadline) expire(S, now);
+      else if (S.phase === 'opening' && !S.opening.picks.R) act(S, 'h', { type: 'open', card: S.hands.R[0], col: openingCols(S.board, 'R', S.opening.round)[0] }, { now });
+      else if (S.phase === 'play' && S.turn === 'R') {
+        const card = S.hands.R.find((c) => legalCells(S.board, 'R', rankOf(c)).length);
+        act(S, 'h', card ? { type: 'play', card, cell: legalCells(S.board, 'R', rankOf(card))[0] } : { type: 'discard', card: S.hands.R[0] }, { now });
+      }
+    }
+    return now;
+  }
+
+  test('the host adds it to an empty seat between games, and picks how well it plays', () => {
+    const S = lobby();
+    refused(S, 'h', { type: 'bot', seat: 'B' }); // Bo is there, online
+    S.players.b.online = false;
+    refused(S, 'b', { type: 'bot', seat: 'B' });
+    refused(S, 'h', { type: 'bot', seat: 'B', level: 'genius' });
+    ok(S, 'h', { type: 'bot', seat: 'B', level: 'hard' });
+    assert.equal(S.players.b.seat, null);
+    assert.equal(viewFor(S, 'w').players[BOT_ID].level, 'hard');
+    assert.equal(viewFor(S, 'w').players[BOT_ID].bot, true);
+    refused(S, 'h', { type: 'bot', seat: 'R' }); // only one
+    ok(S, 'h', { type: 'bot', level: 'easy' });
+    assert.equal(S.players[BOT_ID].level, 'easy');
+    refused(S, 'h', { type: 'handoff', id: BOT_ID });
+    ok(S, 'h', { type: 'start' });
+    refused(S, 'h', { type: 'bot', level: 'hard' }); // not mid-game
+    refused(S, 'h', { type: 'kick', id: BOT_ID }); // nor removed mid-game
+  });
+
+  test('it plays a whole game by itself, on time, and the game doesn’t count on the scoreboard', () => {
+    for (const level of ['easy', 'medium', 'hard']) {
+      const S = withBot(level);
+      const t0 = 1_000_000;
+      act(S, 'h', { type: 'start' }, { now: t0 });
+      assert.equal(S.botAt, t0 + BOT_DELAY, 'it places its opening card after a moment');
+      playOut(S, t0);
+      assert.equal(S.phase, 'over', level);
+      assert.ok(S.log.some((m) => m.seat === 'B' && m.kind === 'play'), `${level}: the bot played cards`);
+      assert.equal(S.stats.games, 0);
+      assert.deepEqual(S.stats.players, {});
+      ok(S, 'h', { type: 'rematch' }); // it's always up for another game
+      assert.equal(S.phase, 'opening');
+    }
+  });
+
+  test('it never cheats: what it can’t see doesn’t change its move', () => {
+    const S = withBot();
+    let now = 1_000_000;
+    assert.equal(act(S, 'h', { type: 'start' }, { now }), null);
+    // play a few turns, so there's a board and a discard to think about
+    for (let i = 0; i < 12 && S.phase !== 'over'; i++) {
+      now += BOT_DELAY;
+      if (S.deadline && now >= S.deadline) expire(S, now);
+      else if (S.phase === 'opening' && !S.opening.picks.R) act(S, 'h', { type: 'open', card: S.hands.R[0], col: openingCols(S.board, 'R', S.opening.round)[0] }, { now });
+      else if (S.phase === 'play' && S.turn === 'R') act(S, 'h', { type: 'discard', card: S.hands.R[0] }, { now });
+    }
+    while (S.phase === 'play' && S.turn === 'R') act(S, 'h', { type: 'discard', card: S.hands.R[0] }, { now });
+    assert.equal(S.phase, 'play');
+    const v = viewFor(S, BOT_ID);
+    assert.deepEqual(v.hand, S.hands.B, 'its own hand');
+    assert.ok(v.log.filter((m) => m.seat === 'R' && m.kind === 'discard').every((m) => m.card === null), 'Red’s discards stay face down to it');
+    // the same game, except Red holds and will draw different cards: every level makes the same move
+    const T = JSON.parse(JSON.stringify(S));
+    const hidden = T.hands.R.concat(T.decks.R).reverse();
+    T.hands.R = hidden.slice(0, T.hands.R.length);
+    T.decks.R = hidden.slice(T.hands.R.length);
+    assert.notDeepEqual(T.hands.R, S.hands.R);
+    for (const level of ['easy', 'medium', 'hard']) {
+      const pick = (G) => botChoice(viewFor(G, BOT_ID), seeded(5), level);
+      assert.deepEqual(pick(T), pick(S), level);
+    }
+    assert.equal(botChoice(viewFor(S, 'w'), () => 0.5), null, 'nothing to do for someone watching');
+  });
+
+  test('anyone can take its seat: at once between games, and mid-game with its hand', () => {
+    const S = withBot();
+    addPlayer(S, 'w', 'Cy');
+    ok(S, 'w', { type: 'seat', seat: 'B' });
+    assert.ok(!S.players[BOT_ID], 'the bot gives way');
+    assert.equal(S.players.w.seat, 'B');
+    const T = withBot();
+    ok(T, 'h', { type: 'start' });
+    addPlayer(T, 'w', 'Cy');
+    const hand = T.hands.B.slice();
+    ok(T, 'w', { type: 'seat', seat: 'B' });
+    assert.equal(T.players.w.seat, 'B');
+    assert.deepEqual(viewFor(T, 'w').hand, hand);
+    assert.equal(T.botAt, null, 'and stops moving');
+  });
+
+  test('the harder levels win more often', () => {
+    const random = Math.random;
+    const wins = { hard: 0, easy: 0 };
+    try {
+      const rng = seeded(3);
+      Math.random = rng;
+      for (let g = 0; g < 30; g++) {
+        const levels = g % 2 ? { R: 'hard', B: 'easy' } : { R: 'easy', B: 'hard' };
+        const S = lobby();
+        ok(S, 'h', { type: 'start' });
+        for (let step = 0; step < 200 && S.phase !== 'over'; step++) {
+          for (const seat of SEATS) {
+            const a = botChoice(viewFor(S, idOf[seat]), rng, levels[seat]);
+            if (a) ok(S, idOf[seat], a);
+          }
+        }
+        if (S.winner !== 'draw') wins[levels[S.winner]]++;
+      }
+    } finally {
+      Math.random = random;
+    }
+    assert.ok(wins.hard > wins.easy * 2, `hard ${wins.hard}, easy ${wins.easy}`);
   });
 });
 

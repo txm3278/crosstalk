@@ -11,6 +11,8 @@
 //     expire(S, now) → changed      for games with a clock in S.deadline
 //     shiftClock(S, ms)             moves the game's timestamps onto another browser's clock
 //     removable(S, id) → boolean    whether an offline player can be dropped to make room
+// A player record with bot: true is played by the game itself (Outrank's practice bot):
+// it has no connection, and stays online.
 // act() must accept { type: 'handoff', id } from the host (see handOff below).
 //
 // Who's who: each browser tab has a secret token (me.cid) that only it and the
@@ -225,6 +227,7 @@ export function host(player, room, resume, given = null) {
   for (const pid of Object.keys(S.players)) {
     // everyone else reconnects on their own
     const p = S.players[pid];
+    if (p.bot) continue; // played by the game itself, so always here
     p.online = pid === id;
     if (pid !== id && p.offlineAt == null) p.offlineAt = now;
     if (pid === id) delete p.offlineAt;

@@ -3,7 +3,7 @@
 // focus and the chat scroll position intact across rebuilds.
 // Anything another player typed (names, chat) goes through esc() first.
 import {
-  SEATS, OTHER, SEAT_NAMES as SN, SIZE, HAND, HOME, legalCells, linked, cellAt, rankOf, suitOf, rankName, cardName, cardLabel, SUIT_SYMBOLS,
+  SEATS, OTHER, SEAT_NAMES as SN, SIZE, HAND, HOME, RULES, TIMER_CHOICES, BOT_ID, BOT_LEVELS, legalCells, linked, cellAt, rankOf, suitOf, rankName, cardName, cardLabel, SUIT_SYMBOLS,
 } from './rules.js';
 import { soundOn } from '../../common/sound.js';
 import { rememberFocus, restoreFocus, announce, holdWhileBusy, coerceView, esc } from '../../common/dom.js';
@@ -15,6 +15,7 @@ export const state = {
   view: null, // the latest view; null shows the landing page
   status: '', // connection banner text, '' when all is well
   viewAt: 0, // when the latest view arrived, on this device's clock (for waits counted from it)
+  turnAt: null, // when the turn clock runs out, on this device's clock, or null
   local: {}, // this tab only: the selected card, unsent chat, button confirmations, animation memory
 };
 
@@ -27,10 +28,10 @@ const SIGNAL = '<span class="sig" aria-hidden="true">●</span>';
 
 // What the fields of a view may hold, so a doctored view can't put markup on the page or break it (see coerceView).
 export const VIEW_SHAPE = {
-  numbers: ['depth', 'held', 'deck', 'discards', 'cell', 'round', 'cols', 'games', 'draws', 'won', 'played', 'spaces', 'ts', 'n', 'wait'],
-  oneOf: { seat: SEATS, mySeat: SEATS, turn: SEATS, winner: [...SEATS, 'draw'], phase: ['lobby', 'opening', 'play', 'over'], kind: ['open', 'play', 'discard'] },
+  numbers: ['depth', 'held', 'deck', 'discards', 'cell', 'round', 'cols', 'games', 'draws', 'won', 'played', 'spaces', 'ts', 'n', 'wait', 'turnIn', 'timer'],
+  oneOf: { seat: SEATS, mySeat: SEATS, turn: SEATS, winner: [...SEATS, 'draw'], phase: ['lobby', 'opening', 'play', 'over'], kind: ['open', 'play', 'discard'], rules: RULES, level: BOT_LEVELS },
   text: ['room', 'host', 'me', 'name', 'watchers', 'hand', 'mine', 'reason', 'card', 'took', 'from', 'text', 'R', 'B'],
-  flags: ['online', 'left', 'underdog', 'tiebreak'],
+  flags: ['online', 'bot', 'left', 'late', 'underdog', 'tiebreak'],
   maps: ['players', 'seats', 'counts', 'down', 'spaces', 'cards', 'names', 'rematch'],
   groups: ['board', 'opening', 'last', 'log', 'final', 'stats', 'chat', 'under', 'settings'],
 };
@@ -73,6 +74,7 @@ function seatState(/** @type {View} */ V, s) {
   const id = V.seats[s];
   if (!id) return { open: true, what: `${SN[s]}’s seat is empty`, secs: 0 };
   const p = V.players[id];
+  if (p?.bot) return { open: true, what: `The practice bot is playing ${SN[s]}`, secs: 0, bot: true };
   if (!p || p.online) return null;
   const name = esc(nameOf(V, id));
   if (p.left) return { open: true, what: `${name} left the game`, secs: 0 };
@@ -89,6 +91,17 @@ function face(card, extra = '') {
 }
 const back = () => '<span class="pc back"></span>';
 const short = (card) => (card ? cardLabel(card) : 'card');
+
+/** Seconds as m:ss. */
+export const clockText = (secs) => `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+const RULE_NAMES = { standard: 'Standard rules', cutoff: 'Cut-off spaces don’t score', twoace: 'A 2 beats an ace' };
+const RULE_HELP = {
+  standard: 'every space you hold at the end counts',
+  cutoff: 'at the end, only spaces still linked to your home row count',
+  twoace: 'a 2 can be played on an ace (and an ace still beats a 2)',
+};
+const hasBot = (/** @type {View} */ V) => SEATS.some((s) => V.players[V.seats[s]]?.bot);
+const LEVEL_NAMES = { easy: 'Easy', medium: 'Medium', hard: 'Hard' };
 
 /** Who sat in a seat: during play the current player; after a game, whoever played it. */
 const seatId = (/** @type {View} */ V, seat) => (V.phase === 'over' && V.final ? V.final[seat] : V.seats[seat]);
@@ -117,8 +130,8 @@ export function moveText(V, m, spoken = false) {
     const tie = m.cards.R && m.cards.B && rankOf(m.cards.R) === rankOf(m.cards.B);
     return `Opening cards: Red ${m.cards.R ? card(m.cards.R) : 'card'}, Black ${m.cards.B ? card(m.cards.B) : 'card'}${tie ? ', a tie' : ''}.`;
   }
-  const who = whoPlays(V, m.seat);
-  if (m.kind === 'discard') return `${who} discarded ${m.card ? 'the ' + card(m.card) : 'a card'}.`;
+  const who = m.bot && V.players[seatId(V, m.seat)]?.bot !== true ? 'The practice bot' : whoPlays(V, m.seat);
+  if (m.kind === 'discard') return `${who}${m.late ? ' ran out of time and' : ''} discarded ${m.card ? 'the ' + card(m.card) : 'a card'}.`;
   const where = spoken && Number.isInteger(m.cell) ? ` on ${placeOf(V, m.cell)}` : '';
   const took = m.took ? `, taking ${seatId(V, OTHER[m.seat]) === V.me ? 'your' : SN[OTHER[m.seat]] + '’s'} ${card(m.took)}` : '';
   return `${who} played the ${card(m.card)}${where}${took}.`;
@@ -167,6 +180,7 @@ function boardView(/** @type {View} */ V, { targets = [], openSpots = [], plans 
     const top = V.board[i];
     const isLast = V.last && V.last.kind === 'play' && V.last.cell === i;
     const cut = top && !live[top.seat]?.has(i);
+    const cutText = V.settings.rules === 'cutoff' ? 'cut off from home, so it doesn’t count' : 'cut off from home';
     const under = top?.under || [];
     let content = '';
     let what = 'empty';
@@ -174,7 +188,7 @@ function boardView(/** @type {View} */ V, { targets = [], openSpots = [], plans 
       // a pile shows the card just under the top one, and how many more are below that
       const peek = under.length ? `<span class="under" aria-hidden="true">${miniCard(under[0].card)}${under.length > 1 ? ` +${under.length - 1}` : ''}</span>` : '';
       content = face(top.card) + peek;
-      what = `${cardName(top.card)}, ${SN[top.seat] || ''}${under.length ? `, on top of ${under.map((u) => cardName(u.card)).join(', ')}` : ''}${cut ? ', cut off from home' : ''}`;
+      what = `${cardName(top.card)}, ${SN[top.seat] || ''}${under.length ? `, on top of ${under.map((u) => cardName(u.card)).join(', ')}` : ''}${cut ? ', ' + cutText : ''}`;
     }
     for (const s of SEATS) {
       const down = V.opening?.down[s];
@@ -198,7 +212,7 @@ function boardView(/** @type {View} */ V, { targets = [], openSpots = [], plans 
       const open = state.local.pile === i;
       return `<button class="${cls}${plan} stack" data-act="pile" data-pile="${i}" aria-pressed="${open}" aria-label="${place}: ${what}${planText}. Show the pile" title="${cardName(top.card)} on top of ${under.length === 1 ? 'one card' : under.length + ' cards'}. Click to see them">${content}</button>`;
     }
-    return `<div class="${cls}${plan}" role="img" aria-label="${place}: ${what}${planText}"${top ? ` title="${cardName(top.card)}${cut ? ': cut off from home' : ''}"` : ''}>${content}</div>`;
+    return `<div class="${cls}${plan}" role="img" aria-label="${place}: ${what}${planText}"${top ? ` title="${cardName(top.card)}${cut ? ': ' + cutText : ''}"` : ''}>${content}</div>`;
   });
   const label = (s, where) => `<div class="rowlabel s${s}"><span class="sw"></span>${SN[s]}’s home row${V.seats[s] === V.me ? ' (yours)' : ''} ${where}</div>`;
   return `<div class="boardwrap">${label(OTHER[bottom], '')}<div class="grid" role="group" aria-label="Board, ${SN[OTHER[bottom]]}’s home row at the top">${cells.join('')}</div>${label(bottom, '')}${pileView(V, order)}</div>`;
@@ -228,7 +242,7 @@ function pileView(/** @type {View} */ V, order) {
 function handView(/** @type {View} */ V, selectable, dim = false) {
   const sel = state.local.selected;
   const cards = V.hand.map((c) => {
-    const stuck = dim && !!V.mySeat && !legalCells(V.board, V.mySeat, rankOf(c)).length;
+    const stuck = dim && !!V.mySeat && !legalCells(V.board, V.mySeat, rankOf(c), V.settings.rules).length;
     return `<button class="hcard${stuck ? ' stuck' : ''}" data-card="${esc(c)}" aria-pressed="${c === sel}" aria-label="${cardName(c)}${stuck ? ', nowhere to go' : ''}"${selectable ? '' : ' disabled'}>${face(c)}</button>`;
   });
   for (let i = V.hand.length; i < HAND; i++) cards.push('<span class="hcard none" aria-hidden="true"><span class="pc"></span></span>');
@@ -256,7 +270,7 @@ function moveLog(/** @type {View} */ V) {
 /** Games each of the two players sitting down has won tonight, from the scoreboard. */
 function headToHead(/** @type {View} */ V) {
   const ids = SEATS.map((s) => V.seats[s]);
-  if (!V.stats.games || ids.some((id) => !id)) return '';
+  if (!V.stats.games || ids.some((id) => !id) || hasBot(V)) return '';
   const won = (id) => V.stats.players[id]?.won || 0;
   const draws = V.stats.draws ? ` · ${esc(V.stats.draws)} drawn` : '';
   return `<p class="h2h" title="Games won tonight">Tonight: ${ids.map((id) => `<span class="pn">${esc(nameOf(V, id))}</span> <b>${esc(won(id))}</b>`).join(' · ')}${draws}</p>`;
@@ -264,12 +278,20 @@ function headToHead(/** @type {View} */ V) {
 
 /** Between games, the host chooses whether a game level on spaces is broken by a tiebreak. */
 function settingsLine(/** @type {View} */ V) {
-  const on = V.settings.tiebreak;
+  const S = V.settings;
+  const on = S.tiebreak;
   if (!isHost(V)) {
-    return `<p class="mute setline"><b>A tie on spaces:</b> ${on ? 'more spaces linked to home wins, then fewer discards' : 'stays a draw'}.</p>`;
+    return `<div class="setline mute"><p><b>Rules:</b> ${RULE_NAMES[S.rules] || RULE_NAMES.standard}: ${RULE_HELP[S.rules] || RULE_HELP.standard}.</p>
+      <p><b>A tie on spaces:</b> ${on ? 'more spaces linked to home wins, then fewer discards' : 'stays a draw'}.</p>
+      <p><b>Turn timer:</b> ${S.timer ? `${esc(S.timer)} seconds a turn, then the lowest card in hand is discarded` : 'off'}.</p></div>`;
   }
-  return `<label class="sel setline">A tie on spaces <select id="tiebreak">${[['1', 'Break it: more spaces linked to home, then fewer discards'], ['0', 'Leave it as a draw']]
-    .map(([v, label]) => `<option value="${v}"${(v === '1') === on ? ' selected' : ''}>${label}</option>`).join('')}</select></label>`;
+  const select = (id, label, options, chosen) => `<label class="sel setline">${label} <select id="${id}">${options
+    .map(([v, text]) => `<option value="${v}"${v === chosen ? ' selected' : ''}>${text}</option>`).join('')}</select></label>`;
+  return `<div class="setrows">
+    ${select('rules', 'Rules', RULES.map((r) => [r, RULE_NAMES[r]]), S.rules)}
+    ${select('tiebreak', 'A tie on spaces', [['1', 'Break it: more spaces linked to home, then fewer discards'], ['0', 'Leave it as a draw']], on ? '1' : '0')}
+    ${select('turnTimer', 'Turn timer', TIMER_CHOICES.map((t) => [String(t), t ? `${t} seconds` : 'Off']), String(S.timer))}
+    <p class="mute hint">${RULE_NAMES[S.rules]}: ${RULE_HELP[S.rules]}. With a turn timer, a player who runs out of time discards their lowest card.</p></div>`;
 }
 
 /** After a game: either player can ask to play again, and the next game starts once both have. The host can start it at once. */
@@ -278,6 +300,9 @@ function rematchLine(/** @type {View} */ V) {
   if (!R) return '';
   const mine = V.mySeat, other = mine && OTHER[mine];
   const who = (s) => (V.seats[s] ? esc(nameOf(V, V.seats[s])) : SN[s]);
+  if (mine && !isHost(V) && V.players[V.seats[other]]?.bot) {
+    return '<button class="btn" data-act="rematch" data-want="1">Play again</button><span class="mute">The practice bot is always up for another game.</span>';
+  }
   if (mine && !isHost(V)) {
     return R[mine]
       ? `<button class="btn ghost" data-act="rematch" data-want="0">Not now</button><span class="mute">${SIGNAL} Waiting for ${who(other)} to say yes.</span>`
@@ -294,8 +319,17 @@ function lobby(/** @type {View} */ V) {
     const id = V.seats[s];
     const mine = id === V.me;
     let action = '';
-    if (!id) action = `<button class="btn team" data-act="seat" data-seat="${s}">Play ${SN[s]}</button>`;
-    else if (mine) action = '<button class="btn ghost sm" data-act="watch">Watch instead</button>';
+    const addBot = isHost(V) && !V.players[BOT_ID] ? `<button class="btn ghost sm" data-act="bot" data-seat="${s}">Add the practice bot</button>` : '';
+    if (!id) action = `<button class="btn team" data-act="seat" data-seat="${s}">Play ${SN[s]}</button>${addBot}`;
+    else if (V.players[id].bot) {
+      const level = V.players[id].level || 'medium';
+      const choose = isHost(V)
+        ? `<label class="sel">Level <select id="botLevel">${BOT_LEVELS.map((l) => `<option value="${l}"${l === level ? ' selected' : ''}>${LEVEL_NAMES[l]}</option>`).join('')}</select></label>`
+        : `<p class="mute">Level: ${LEVEL_NAMES[level]}.</p>`;
+      action = `${choose}${V.mySeat ? '' : `<button class="btn team sm" data-act="seat" data-seat="${s}">Play ${SN[s]} instead</button>`}
+        ${isHost(V) ? `<button class="btn ghost sm" data-act="unbot">Remove the bot</button>` : ''}
+        <p class="mute">Practice games don’t count on the scoreboard.</p>`;
+    } else if (mine) action = '<button class="btn ghost sm" data-act="watch">Watch instead</button>';
     else if (!V.players[id].online) action = `<button class="btn team sm" data-act="seat" data-seat="${s}">${V.players[id].left ? 'They left: play' : 'They’re offline: play'} ${SN[s]}</button>`;
     return `<div class="seat s${s}"><h3><span class="sw"></span>${SN[s]}</h3>
       <div class="who">${id ? `<i class="dot${V.players[id].online ? ' on' : ''}"></i> <span class="pn">${esc(nameOf(V, id))}</span>${mine ? ' <em>you</em>' : ''}` : '<span class="mute">Empty seat</span>'}</div>
@@ -346,7 +380,7 @@ function opening(/** @type {View} */ V) {
 /** For a seated player: a line when the other seat's player is offline, has left, or the seat is empty. */
 function opponentNote(/** @type {View} */ V) {
   const st = V.mySeat && seatState(V, OTHER[V.mySeat]);
-  if (!st) return '';
+  if (!st || st.bot) return '';
   const next = isHost(V)
     ? 'Wait for them, let someone watching take over, or end the game below.'
     : 'Waiting for them to come back, or for someone watching to take over.';
@@ -362,7 +396,7 @@ function play(/** @type {View} */ V) {
   const mine = V.mySeat;
   const myTurn = mine && V.turn === mine;
   const sel = state.local.selected;
-  const reach = mine && sel ? legalCells(V.board, mine, rankOf(sel)) : [];
+  const reach = mine && sel ? legalCells(V.board, mine, rankOf(sel), V.settings.rules) : [];
   const targets = myTurn ? reach : [];
   let title, hint;
   if (!mine) {
@@ -383,11 +417,24 @@ function play(/** @type {View} */ V) {
   }
   const away = opponentNote(V);
   const watchBar = !mine ? takeOverBar(V) : '';
-  return `${watchBar}<h2>${title}</h2><p class="mute">${hint}</p>${away}${lastMove(V)}
+  return `${watchBar}<h2>${title}</h2><p class="mute">${hint}</p>${turnClock(V)}${away}${lastMove(V)}
     ${boardView(V, { targets, plans: myTurn ? [] : reach })}
     ${mine ? `<div class="handbar">${handView(V, true, true)}
       ${myTurn ? `<button class="btn ghost" data-act="discard" ${sel ? '' : 'disabled'}>Discard ${sel ? 'the ' + short(sel) : 'a card'}</button>` : ''}</div>` : ''}
     ${hostEnd(V)}`;
+}
+
+/**
+ * The turn clock, while one is set: main.js updates the [data-countdown] time
+ * every quarter second, from when the latest view said it would run out.
+ */
+function turnClock(/** @type {View} */ V) {
+  if (V.turnIn == null || state.turnAt == null || !V.turn) return '';
+  const secs = Math.max(0, Math.ceil((state.turnAt - Date.now()) / 1000));
+  const mine = V.mySeat === V.turn;
+  const who = mine ? 'Your turn ends in' : `${esc(whoPlays(V, V.turn))}’s turn ends in`;
+  return `<p class="clock${secs <= 10 ? ' urgent' : ''}" data-countdown role="timer">${who} <b>${clockText(secs)}</b>
+    ${mine ? '<small>When time runs out, your lowest card is discarded.</small>' : ''}</p>`;
 }
 
 /** Someone watching can step in for a player who left, once they've been gone TAKEOVER_AFTER (or at once if they left on purpose). */
@@ -436,14 +483,14 @@ function playerItem(/** @type {View} */ V, id) {
   if (!p) return '';
   const inGame = V.phase === 'opening' || V.phase === 'play';
   const canRemove = isHost(V) && id !== V.me && (!inGame || !p.online || !p.seat);
-  const canHost = isHost(V) && id !== V.me && p.online;
+  const canHost = isHost(V) && id !== V.me && p.online && !p.bot;
   const actions = [
     canHost ? `<button class="x" data-act="handoff" data-id="${esc(id)}" title="Move the game to ${esc(p.name)}’s browser">${armed('handoff:' + id) ? 'Sure? Make host' : 'Make host'}</button>` : '',
     canRemove ? `<button class="x" data-act="kick" data-id="${esc(id)}" title="Remove ${esc(p.name)} from the room">${armed('kick:' + id) ? 'Sure? Remove' : 'Remove'}</button>` : '',
   ].join('');
   const turn = inGame && p.seat && V.turn === p.seat;
   return `<li><i class="dot${p.online ? ' on' : ''}" title="${p.online ? 'Online' : 'Offline'}"></i>
-    <span class="who"><span class="pn">${esc(p.name)}</span>${id === V.me ? '<em>you</em>' : ''}${id === V.host ? '<em>host</em>' : ''}
+    <span class="who"><span class="pn">${esc(p.name)}</span>${p.bot ? `<em>bot · ${(LEVEL_NAMES[p.level] || 'Medium').toLowerCase()}</em>` : ''}${id === V.me ? '<em>you</em>' : ''}${id === V.host ? '<em>host</em>' : ''}
       ${turn ? '<em class="hl">to play</em>' : ''}${p.online ? '' : '<em>offline</em>'}</span>
     ${actions ? `<span class="acts">${actions}</span>` : ''}</li>`;
 }

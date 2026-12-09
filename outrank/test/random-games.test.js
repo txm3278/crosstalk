@@ -8,7 +8,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { page } from '../../common/testing/dom-stub.js';
 import { seeded, pick, stringsIn, kindsIn, shapeProblems } from '../../common/testing/random.js';
-import { act, viewFor, newGame, addPlayer, legalCells, openingCols, rankOf, seated, SEATS } from '../js/rules.js';
+import { act, viewFor, newGame, addPlayer, legalCells, openingCols, rankOf, seated, expire, SEATS, RULES, TIMER_CHOICES, BOT_LEVELS, BOT_ID } from '../js/rules.js';
 import { state, render, cleanView, VIEW_SHAPE } from '../js/ui.js';
 
 const GAMES = 8;
@@ -17,9 +17,9 @@ const STEPS = 400;
 /** Nonsense a doctored page might send. */
 function junk(rng) {
   const values = [null, 0, -1, 99, 'x', '5h', '__proto__', [], {}, true, 1e9];
-  const types = ['play', 'discard', 'open', 'seat', 'start', 'reset', 'kick', 'swap', 'chat', 'handoff', 'rematch', 'settings', 'nope'];
+  const types = ['play', 'discard', 'open', 'seat', 'start', 'reset', 'kick', 'swap', 'chat', 'handoff', 'rematch', 'settings', 'bot', 'nope'];
   return { type: pick(rng, types), card: pick(rng, values), cell: pick(rng, values), col: pick(rng, values), seat: pick(rng, values), id: pick(rng, values), text: pick(rng, values), swap: pick(rng, values),
-    want: pick(rng, values), tiebreak: pick(rng, values) };
+    want: pick(rng, values), tiebreak: pick(rng, values), rules: pick(rng, values), timer: pick(rng, values), level: pick(rng, values) };
 }
 
 /**
@@ -40,10 +40,17 @@ function play(rng, check) {
     if (S.phase === 'opening' && before !== 'opening') discarded = { R: [], B: [] }; // a new deal
     return err;
   };
+  let logged = 0; // the last move numbered in the log that's been checked for discards
   for (let step = 0; step < STEPS; step++) {
-    now += Math.floor(rng() * 6000);
+    now += rng() < 0.03 ? 45000 : Math.floor(rng() * 6000); // now and then, long enough for a turn clock to run out
+    // the host's clock: the bot's moves, and discards when a turn clock runs out
+    if (S.deadline && now >= S.deadline) {
+      const before = S.phase;
+      expire(S, now);
+      if (S.phase === 'opening' && before !== 'opening') discarded = { R: [], B: [] };
+    }
     const r = rng();
-    const others = Object.keys(S.players).filter((id) => id !== S.host);
+    const others = Object.keys(S.players).filter((id) => id !== S.host && !S.players[id].bot);
     if (r < 0.04 && others.length) {
       const p = S.players[pick(rng, others)];
       if (p.online) {
@@ -64,14 +71,15 @@ function play(rng, check) {
       if (watcher) run(watcher, { type: 'seat', seat: pick(rng, [...SEATS, null]) });
     } else if (S.phase === 'lobby' || S.phase === 'over') {
       const r2 = rng();
-      if (r2 < 0.1) run(S.host, { type: 'settings', tiebreak: rng() < 0.7 });
+      if (r2 < 0.1) run(S.host, { type: 'settings', tiebreak: rng() < 0.7, rules: pick(rng, RULES), timer: pick(rng, TIMER_CHOICES) });
+      else if (r2 < 0.18) run(S.host, rng() < 0.7 ? { type: 'bot', seat: pick(rng, SEATS), level: pick(rng, BOT_LEVELS) } : { type: 'kick', id: BOT_ID });
       else if (r2 < 0.25) run(S.host, { type: 'reset' });
       else if (r2 < 0.55 && S.phase === 'over') run(seated(S, pick(rng, SEATS)) || S.host, { type: 'rematch', want: rng() < 0.85 });
       else run(S.host, { type: 'start', swap: rng() < 0.5 });
     } else if (S.phase === 'opening') {
       for (const seat of SEATS) {
         const id = seated(S, seat);
-        if (!id || S.opening.picks[seat] || !S.hands[seat].length) continue;
+        if (!id || id === BOT_ID || S.opening.picks[seat] || !S.hands[seat].length) continue;
         const cols = openingCols(S.board, seat, S.opening.round);
         run(id, { type: 'open', card: pick(rng, S.hands[seat]), col: cols.length ? pick(rng, cols) : 0 });
         break;
@@ -79,13 +87,16 @@ function play(rng, check) {
     } else if (S.phase === 'play') {
       const seat = S.turn;
       const id = seated(S, seat);
-      if (id) {
+      if (id && id !== BOT_ID) {
         const card = pick(rng, S.hands[seat]);
         const cells = card ? legalCells(S.board, seat, rankOf(card)) : [];
         if (cells.length && rng() < 0.85) run(id, { type: 'play', card, cell: pick(rng, cells) });
         else if (card && !run(id, { type: 'discard', card })) discarded[seat].push(card);
       }
     }
+    // discards the clock or the bot made, which the state only counts
+    for (const m of S.log) if (m.n > logged && m.kind === 'discard' && !discarded[m.seat].includes(m.card)) discarded[m.seat].push(m.card);
+    logged = S.log.length ? S.log[S.log.length - 1].n : 0;
     check(S, now, discarded, step);
   }
 }
