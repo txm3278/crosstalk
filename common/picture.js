@@ -126,7 +126,9 @@ export function standingsPicture(p, measure) {
   y += px(F.brand) + GAP + px(F.headline);
   text('Tonight’s standings', PAD, y, inner, F.headline, C.ink);
   y = lines(p.line, PAD, y + 8, inner, F.body, C.mute, 2);
-  if (p.pair) y = lines(p.pair, PAD, y + 4, inner, F.pair, C.sun, 3);
+  // the best pair whole, on as many lines as it takes: tied pairs cut off with "…" would leave some out, and
+  // the line is never long (pairLine names at most PAIRS_SHOWN pairs, then how many more)
+  if (p.pair) y = lines(p.pair, PAD, y + 4, inner, F.pair, C.sun, Infinity);
   y += GAP;
 
   p.tables.forEach((t, i) => {

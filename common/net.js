@@ -96,8 +96,9 @@
 // the host's name and how many ms until the room goes; the page shows it, with
 // a way to stay behind. Someone who arrives during those seconds gets it too,
 // with the time that's left. The host can call it off ('go-off'); a hand-off
-// calls it off too, and so does a game starting (a rematch, say), since the
-// room only moves between games. When the time is up, the host's page says
+// calls it off too (a host who leaves, as soon as they do: see Handing off),
+// and so does a game starting (a rematch, say), since the room only moves
+// between games. When the time is up, the host's page says
 // 'go' (moveRoomNow) and every player who didn't choose to stay opens that
 // game, where the host creates (or reopens) the room under that code and
 // everyone else joins it, waiting for the host as they would after a hand-off.
@@ -134,12 +135,14 @@
 // A host who leaves first checks who's there to take the game: it sends each
 // player it could hand it to a 'ping' with a fresh n, and each page answers at
 // once with a 'pong' with the same n. The game goes to the first of them, in
-// the order Leave prefers, who answers within CHECK_WAIT ms, so a phone asleep
-// or a link gone quiet (which the host can't tell from one that's fine) is
-// skipped rather than holding everyone up for HANDOFF_TIMEOUT. If nobody
-// answers, the game goes to the first as it did before the check, and the
-// hand-off's own timeout is the last resort. Make host doesn't check: the
-// host picked that player, so there's nobody to skip to.
+// the order Leave prefers (those looking at the page before those whose page
+// is out of sight), who answers within CHECK_WAIT ms, so a phone asleep or a
+// link gone quiet (which the host can't tell from one that's fine) is skipped
+// rather than holding everyone up for HANDOFF_TIMEOUT. If nobody answers, the
+// game goes to the first as it did before the check, and the hand-off's own
+// timeout is the last resort. The check calls off a move the room has a
+// heads-up about, and the room can't move while it's on. Make host doesn't
+// check: the host picked that player, so there's nobody to skip to.
 //
 // A host who leaves with nobody connected yet (say, just after being handed
 // the game, while the others reconnect) waits up to LEAVE_WAIT for someone to
@@ -175,7 +178,7 @@ import { session, local, load, save, remove, removeAllStartingWith, notePlace, f
 import { BUILD } from './version.js';
 import { cleanMark } from './profile.js';
 import { isReaction } from './chat.js';
-import { addToNight, cleanNight, cleanStandings, joinNames, mergeNights, standingsOf, unjoinName } from './night.js';
+import { addToNight, cleanNight, cleanStandings, countsAs, joinNames, mergeNights, nameKey, standingsOf, unjoinName } from './night.js';
 
 let PREFIX = ''; // PeerJS ids are global, so each game namespaces its own, e.g. 'crosstalk-v1-'
 /** @type {GameModule} */
@@ -1004,6 +1007,11 @@ export function carryNight(night) {
   shareNight();
 }
 
+// What the host is told when a join or an undo didn't take. Only a join in the table dated as far ahead as one
+// can be (JOIN_AHEAD in night.js), which only a changed host's page would make, comes after one made just now;
+// a moment later, it doesn't.
+const NIGHT_AGAIN = 'That didn’t go through just now. Try again in a moment.';
+
 /** Host: why the night's standings can't change just now (a hand-off under way, say), or '' if they can. */
 function nightLocked() {
   if (!me || !me.host || !S) return 'Only the host can change tonight’s standings.';
@@ -1021,6 +1029,7 @@ export function joinNightNames(name, as) {
   if (locked) return locked;
   const next = joinNames(S.night, name, as, Date.now());
   if (typeof next === 'string') return next;
+  if (nameKey(countsAs(next, name)) !== nameKey(countsAs(next, as))) return NIGHT_AGAIN; // only done once it is
   S.night = next;
   shareNight();
   return '';
@@ -1032,6 +1041,7 @@ export function unjoinNightName(name) {
   if (locked) return locked;
   const next = unjoinName(S.night, name, Date.now());
   if (!next) return `${name} doesn’t count as anyone else.`;
+  if (nameKey(countsAs(next, name)) !== nameKey(name)) return NIGHT_AGAIN; // only done once it is
   S.night = next;
   shareNight();
   return '';
@@ -1208,9 +1218,13 @@ export function leaveRoom() {
     // after hand-offs that never got through (in the last LEAVE_AGAIN ms), not those players again
     leaveFailed = leaveFailed.filter((f) => now - f.at < LEAVE_AGAIN);
     const failed = new Set(leaveFailed.map((f) => f.id));
+    // Those looking at the page first, the most recently heard from first among them: a page out of sight
+    // (see Who's looking) may still answer the check until the phone puts it to sleep, but its player isn't
+    // there to carry on with the game.
+    const away = (id) => (S.players[id].elsewhere ? 1 : 0);
     const ready = Object.keys(S.players)
       .filter((id) => id !== self && !failed.has(id) && S.players[id].online && conns.get(id)?.open)
-      .sort((a, b) => (conns.get(b).seen || 0) - (conns.get(a).seen || 0)); // the most recently heard from first
+      .sort((a, b) => away(a) - away(b) || (conns.get(b).seen || 0) - (conns.get(a).seen || 0));
     const next = ready.find((id) => now - (conns.get(id).seen || 0) < RECENT) || ready[0];
     if (next) return checkThenHandOff([next, ...ready.filter((id) => id !== next)], failed.size > 0);
     if (!failed.size && backSoon(now).length) {
@@ -1235,6 +1249,12 @@ function checkThenHandOff(order, again) {
   const n = newPlayerId(); // ties the answers to this check
   checking = { n, order, answered: new Set(), again, timer: setTimeout(() => g === gen && pickChecked(true), CHECK_WAIT) };
   status('Handing the game on…');
+  if (moveSoon) {
+    // the room was about to move with this host, who's going: it stays, with whoever takes the game (as in
+    // handOff, but now, so the heads-up can't run out and take everyone while the check is on)
+    callOffMove();
+    ui.onGoOff();
+  }
   for (const id of order) {
     const c = conns.get(id);
     if (c?.open) tell(c, { t: 'ping', n });
@@ -1281,10 +1301,10 @@ export const hostingForOthers = () =>
  * folder, e.g. 'outrank/'; setup.js picks both and opens the page). With `wait` (ms), that's a
  * heads-up ('go-soon'): the page then calls moveRoomNow() when the time is up, or callOffMove().
  * Without, everyone goes at once. Returns the host's own name and symbol, to arrive with, or null if
- * this tab isn't hosting just now (or a move is already under way).
+ * this tab isn't hosting just now (or a move is already under way, or the game is being handed on).
  */
 export function moveRoom(game, room, wait = 0) {
-  if (!me || !me.host || !S || handoff || moveSoon || !betweenGames(S)) return null;
+  if (!me || !me.host || !S || handoff || checking || moveSoon || !betweenGames(S)) return null;
   const name = S.players[myId()]?.name || me.name;
   if (wait > 0) {
     moveSoon = { game, room, name, until: Date.now() + wait };
@@ -1298,7 +1318,7 @@ export function moveRoom(game, room, wait = 0) {
  * say), or if this comes more than GO_LATE ms after the heads-up's time, which calls it off.
  */
 export function moveRoomNow() {
-  if (!moveSoon || !me || !me.host || !S || handoff) return false;
+  if (!moveSoon || !me || !me.host || !S || handoff || checking) return false;
   if (Date.now() - moveSoon.until > GO_LATE) {
     callOffMove();
     return false;

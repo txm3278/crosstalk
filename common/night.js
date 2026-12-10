@@ -24,6 +24,10 @@ const COUNT_MAX = 9999;
 const NAMED_MAX = 99; // words one player's team named in one game, at most: a Crosstalk team has four to name
 const GAME = /^[a-z]{1,30}\/$/; // a game's folder, as in GAMES (games.js)
 const JOINS_MAX = 40; // names joined into another at once, at most; and as many joins taken back, kept for merging
+// A join (or one taken back) dated more than this ahead of the clock of the page that keeps the table is left
+// out: no clock is that far out, so a changed host's page made it up. Kept, it would come after every join made
+// later (each is dated just after the table's latest, and far enough ahead, a millisecond more changes nothing).
+const JOIN_AHEAD = 24 * 3600 * 1000;
 // The best pair: the two people who won most often together, on a Crosstalk team or as Outrank partners. One
 // win together could be anyone's luck, so it takes PAIR_MIN. Pairs with as many wins together as each other
 // are all named, up to PAIRS_SHOWN of them, and then how many more there are.
@@ -83,12 +87,12 @@ function counted(x) {
  * the host joined it to (see joinNames). Each game's own rows (`by`) count the same way, with the words each
  * person's team named, for a game that says. Two people who won a game on the same side count a win
  * together, for the best pair (see bestPair).
- * @param {NightGame[]} games @param {number} at @param {unknown} [joinedList] the joins the host made and took
- *   back, cleaned here against the games (see cleanJoined)
+ * @param {NightGame[]} games @param {number} at @param {unknown} joinedList the joins the host made and took
+ *   back, cleaned here against the games (see cleanJoined) @param {number} now this page's clock
  * @returns {Night}
  */
-function tableOf(games, at, joinedList = []) {
-  const joined = cleanJoined(joinedList, games);
+function tableOf(games, at, joinedList, now) {
+  const joined = cleanJoined(joinedList, games, now);
   const joins = inForce(joined);
   const same = sameAs(joins);
   /** The people in a list of names, each once, by the name they count as. */
@@ -192,17 +196,17 @@ function together(games, same, a, b) {
 
 /**
  * The joins a table keeps, cleaned (they may come from a saved room, or another host): the latest for each
- * name, each with a time, in the order they were made; at most JOINS_MAX in force and as many taken back. A
- * join is left out if it would lead back round to its own name, or if its two names, as the joins before it
- * count them, played in one of `games`.
- * @param {unknown} list @param {NightGame[]} games @returns {NightJoinAt[]}
+ * name, each with a time no more than JOIN_AHEAD past `now`, in the order they were made; at most JOINS_MAX
+ * in force and as many taken back. A join is left out if it would lead back round to its own name, or if its
+ * two names, as the joins before it count them, played in one of `games`.
+ * @param {unknown} list @param {NightGame[]} games @param {number} now @returns {NightJoinAt[]}
  */
-function cleanJoined(list, games) {
+function cleanJoined(list, games, now) {
   /** @type {Map<string, NightJoinAt>} */
   const latest = new Map();
   for (const j of Array.isArray(list) ? list : []) {
     const name = cleanName(j?.name);
-    if (!name || !Number.isFinite(j.at)) continue;
+    if (!name || !Number.isFinite(j.at) || j.at > now + JOIN_AHEAD) continue;
     const as = nameKey(j.as) === nameKey(name) ? '' : cleanName(j.as);
     const had = latest.get(nameKey(name));
     // the later wins; at the same time, a join taken back (then the name first in the alphabet), so the order two tables come in doesn't matter
@@ -225,6 +229,9 @@ function cleanJoined(list, games) {
 /** A time for the next join or join taken back: now, or just after the table's latest, if that's later (another host's clock). */
 const nextAt = (night, now) => Math.max(now, ...(night.joined || []).map((j) => j.at + 1));
 
+/** The name `name` counts as in the table, through the host's joins: its own, if it isn't joined to anyone. @param {Night} night */
+export const countsAs = (night, name) => sameAs(night.joins || [])(cleanName(name));
+
 /**
  * The table with `name` counting as `as` from now on (and with it any name that counted as `name`), for the
  * whole room: their rows become one, under `as`. Or, to tell the host, why not: they're one person already,
@@ -241,7 +248,7 @@ export function joinNames(night, name, as, now = Date.now()) {
   if (!known.has(nameKey(from)) || !known.has(nameKey(to))) return 'Pick two names from tonight’s standings.';
   if (together(night.counted, same, from, to)) return `${from} and ${to} played in the same game, so they must be two different people.`;
   if ((night.joins || []).length >= JOINS_MAX) return 'That’s as many names as can be joined in one night.';
-  return tableOf(night.counted, night.at, [...(night.joined || []), { name: from, as: to, at: nextAt(night, now) }]);
+  return tableOf(night.counted, night.at, [...(night.joined || []), { name: from, as: to, at: nextAt(night, now) }], now);
 }
 
 /**
@@ -252,7 +259,7 @@ export function joinNames(night, name, as, now = Date.now()) {
 export function unjoinName(night, name, now = Date.now()) {
   const j = (night.joins || []).find((x) => nameKey(x.name) === nameKey(name));
   if (!j) return null;
-  return tableOf(night.counted, night.at, [...(night.joined || []), { name: j.name, as: '', at: nextAt(night, now) }]);
+  return tableOf(night.counted, night.at, [...(night.joined || []), { name: j.name, as: '', at: nextAt(night, now) }], now);
 }
 
 /**
@@ -274,13 +281,13 @@ export function addToNight(night, r, now = Date.now()) {
   const game = counted({ id: r.game + r.key, game: r.game, players: r.players, winners: r.winners, named: r.named, at: now });
   if (!game) return null;
   const i = before.findIndex((g) => g.id === game.id);
-  if (i < 0) return tableOf([...before, game].slice(-COUNTED_MAX), now, tonight ? night.joined : []);
+  if (i < 0) return tableOf([...before, game].slice(-COUNTED_MAX), now, tonight ? night.joined : [], now);
   const was = before[i];
   const named = cleanNamed(r.named, was.players);
   if (!named || JSON.stringify(named) === JSON.stringify(was.named || null)) return null;
   const next = [...before];
   next[i] = { ...was, named };
-  return tableOf(next, night.at, night.joined);
+  return tableOf(next, night.at, night.joined, now);
 }
 
 /**
@@ -396,7 +403,7 @@ export function cleanNight(x, now = Date.now()) {
   if (!x || typeof x !== 'object' || !Number.isFinite(x.at) || !isTonight(x, now)) return null;
   const byId = new Map();
   for (const g of Array.isArray(x.counted) ? x.counted.slice(-COUNTED_MAX).map(counted) : []) if (g && !byId.has(g.id)) byId.set(g.id, g);
-  return tableOf([...byId.values()], x.at, Array.isArray(x.joined) ? x.joined.slice(-4 * JOINS_MAX) : []);
+  return tableOf([...byId.values()], x.at, Array.isArray(x.joined) ? x.joined.slice(-4 * JOINS_MAX) : [], now);
 }
 
 /**
@@ -417,7 +424,7 @@ export function mergeNights(a, b, now = Date.now()) {
     if (!had || (g.named?.length || 0) > (had.named?.length || 0)) byId.set(g.id, g);
   }
   const games = [...byId.values()].sort((p, q) => p.at - q.at); // the same time: as they came
-  return tableOf(games.slice(-COUNTED_MAX), Math.max(x.at, y.at), [...(x.joined || []), ...(y.joined || [])]);
+  return tableOf(games.slice(-COUNTED_MAX), Math.max(x.at, y.at), [...(x.joined || []), ...(y.joined || [])], now);
 }
 
 /**
