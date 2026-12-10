@@ -2,18 +2,20 @@
 // 12 hours, newest first, each a link back in, and a Forget button for a room
 // that's over; the link's ?rejoin tells the game page to go straight back in,
 // see setup.js), the box for joining with just a room code, the summary of
-// tonight's games to send to the group, and the card of this browser's past
-// games with its export. The cards are filled in again when Back brings the
-// page back as it was left (showCards), since games may have been played since.
-import { roomToOffer, local, remove } from './storage.js';
+// tonight's games to send to the group, your record against each friend (head
+// to head), and the card of this browser's past games with its export. The
+// cards are filled in again when Back brings the page back as it was left
+// (showCards), since games may have been played since.
+import { roomToOffer, local, remove, savedName } from './storage.js';
 import { GAMES } from './games.js';
-import { results, resultsSummary, resultsCsv, isPractice, tonight, nightSummary } from './records.js';
+import { results, resultsSummary, resultsCsv, isPractice, tonight, nightSummary, headToHead } from './records.js';
 import { takePastedCodes } from './page.js';
 
-/** Fills in (or again) the Still playing, Tonight and past-games cards, from what this browser has now. */
+/** Fills in (or again) the Still playing, Tonight, head to head and past-games cards, from what this browser has now. */
 export function showCards() {
   showRooms();
   showTonight();
+  showHeadToHead();
   showResults();
 }
 
@@ -141,6 +143,47 @@ export function setUpJoinByCode(form = document.getElementById('joincode')) {
     }
     button.disabled = false;
   });
+}
+
+// ---------------------------------------------------------------- head to head
+
+const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+/** "5 to 3", and ", 1 drawn" if there were draws: this browser's player's wins first. */
+const score = (x) => `${x.won} to ${x.lost}${x.drawn ? `, ${x.drawn} drawn` : ''}`;
+
+/**
+ * Fills in the head-to-head card (the element with id "vs"): this browser's player's record against each
+ * person they've played, from the games it remembers ("You and Ana: 5 to 3"), most games together first,
+ * game by game under it when they've played more than one. Games that can't say who was on the other
+ * side aren't counted, and the card says how many. Hidden while there's nothing to say. Built with text
+ * nodes: names came from other players.
+ * @param {any} [box] @param {import('./records.js').Result[]} [list] @param {string} [me] the name this browser last played under
+ */
+export function showHeadToHead(box = document.getElementById('vs'), list = results(), me = savedName() || '') {
+  if (!box) return;
+  const { rows, uncounted } = headToHead(list, typeof me === 'string' ? me : '');
+  box.hidden = !rows.length && !uncounted;
+  const ul = box.querySelector('.rivals');
+  empty(ul);
+  for (const r of rows) {
+    const li = document.createElement('li');
+    const who = document.createElement('b');
+    who.textContent = r.name;
+    li.append('You and ', who, `: ${score(r)}`);
+    const games = Object.entries(r.games);
+    if (games.length > 1) {
+      const by = document.createElement('small');
+      by.className = 'mute';
+      by.textContent = games.map(([g, x]) => `${titleOf(g)} ${score(x)}`).join(' · ');
+      li.append(by);
+    }
+    ul.append(li);
+  }
+  const note = box.querySelector('.note');
+  note.textContent = uncounted
+    ? `Not counted: ${plural(uncounted, 'game')} that ${uncounted === 1 ? 'doesn’t' : 'don’t'} say who was on the other side (older games, and drawn team games).`
+    : '';
+  note.hidden = !uncounted;
 }
 
 // ---------------------------------------------------------------- past games

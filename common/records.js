@@ -1,7 +1,8 @@
 // This browser's record of the games it saw finish, kept across nights and rooms, for the home
-// page's card of past games, its export, and the summary of tonight's games. Each game's page notes
-// a result when the view of a finished game arrives; noting the same game again only updates who
-// won and its highlight (see noteResult).
+// page's card of past games, its export, the summary of tonight's games, and your record against
+// each friend (head to head). Each game's page notes a result when the view of a finished game
+// arrives; noting the same game again only updates who won and its highlight (see noteResult). The
+// host's page also adds each result to the night's standings, which the whole room sees (onNoted).
 import { local, load, save } from './storage.js';
 
 const KEY = 'gn-results';
@@ -20,6 +21,8 @@ export const MAX_RESULTS = 500; // the oldest go past this
  * @property {boolean} [practice] a game against the practice bot: tallied apart from games against people
  * @property {string[]} [winners] the names of whoever won ([] for a draw), for the night's summary
  * @property {Highlight} [highlight] the game's moment worth retelling, for the night's summary
+ * @property {string} [me] the name this browser's player went by in it (noteResult fills it in from
+ *   playingAs), so head to head can tell them from the others; results noted before it have none
  */
 
 /**
@@ -32,6 +35,33 @@ export const MAX_RESULTS = 500; // the oldest go past this
 
 const OUTCOMES = ['won', 'lost', 'draw', 'watched'];
 const valid = (r) => !!r && typeof r.game === 'string' && typeof r.key === 'string' && OUTCOMES.includes(r.outcome);
+
+let self = ''; // the name this tab's player goes by in the room on screen (setup.js says, with every view)
+/** Notes the name this tab's player goes by in the game on screen, to keep with the results noted (head to head). */
+export function playingAs(name) {
+  self = typeof name === 'string' ? name.replace(/\s+/g, ' ').trim().slice(0, 20) : '';
+}
+
+/** @type {Set<(r: Result) => void>} */
+const listeners = new Set();
+/**
+ * Runs `fn` with every result noted from now on, new or noted again, as it's kept (setup.js: the host
+ * adds it to the night's standings). Returns a function that stops it.
+ * @param {(r: Result) => void} fn
+ */
+export function onNoted(fn) {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
+const tell = (r) => {
+  for (const fn of listeners) {
+    try {
+      fn(r);
+    } catch (e) {
+      console.warn('a result’s listener failed', e);
+    }
+  }
+};
 
 /** Every result kept, newest first. @returns {Result[]} */
 export function results() {
@@ -87,14 +117,18 @@ export function noteResult(r, now = Date.now()) {
       list[i] = next;
       save(local, KEY, list);
     }
+    tell(next);
     return false;
   }
+  const me = typeof r.me === 'string' && r.me.trim() ? r.me.trim().slice(0, 20) : self;
   const kept = withDetails({
     game: r.game, key: r.key, room: String(r.room || ''), outcome: r.outcome,
     summary: String(r.summary || ''), players: (r.players || []).map(String), at: r.at ?? now,
     ...(r.practice === true ? { practice: true } : {}),
+    ...(me ? { me } : {}),
   }, r);
   save(local, KEY, [kept, ...list].slice(0, MAX_RESULTS));
+  tell(kept);
   return true;
 }
 
@@ -204,4 +238,74 @@ export function nightSummary(night, titleOf = (g) => g) {
   if (comeback) lines.push(`Biggest comeback: ${comeback.text}`);
   if (outsider) lines.push(`Slyest outsider: ${outsider.text}`);
   return { heading, lines, text: [heading, ...lines].join('\n') };
+}
+
+// ---------------------------------------------------------------- head to head
+
+const nameKey = (s) => String(s ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+/** The names in `names` that aren't `me`'s, once each (the first spelling of each). */
+const others = (names, me) => [...new Map(names.map(String).filter((n) => n.trim() && nameKey(n) !== me).map((n) => [nameKey(n), n])).values()];
+
+/**
+ * Who this browser's player played against in a game, by name, or null if the result can't say. Who
+ * won tells the sides apart: having won, it's everyone who didn't; having lost, it's whoever won. A
+ * draw, or a game noted before results said who won, only tells in a game for two, where it's the
+ * other name: `me`, the name this browser's player went by, says which one that is.
+ * @param {Result} r @param {string} me
+ * @returns {string[] | null}
+ */
+export function opponents(r, me) {
+  const mine = nameKey(me);
+  const players = Array.isArray(r.players) ? r.players : [];
+  const winners = Array.isArray(r.winners) ? r.winners : [];
+  let against = null;
+  if (winners.length && r.outcome === 'won') {
+    const won = new Set(winners.map(nameKey));
+    against = others(players.filter((p) => !won.has(nameKey(p))), mine);
+  } else if (winners.length && r.outcome === 'lost') against = others(winners, mine);
+  else if (mine && players.length === 2 && players.filter((p) => nameKey(p) === mine).length === 1) against = others(players, mine);
+  return against?.length ? against : null;
+}
+
+/**
+ * @typedef {object} Rivalry this browser's player's record against one person
+ * @property {string} name as they were called in the latest game together
+ * @property {number} won games this browser's player won against them
+ * @property {number} lost games they won (on their side, in a team game)
+ * @property {number} drawn
+ * @property {Record<string, { won: number, lost: number, drawn: number }>} games the same, for each game
+ */
+
+/**
+ * This browser's player's record against each person they've played, from the games this browser
+ * remembers (newest first, as results() gives them): most games together first. Games watched, and
+ * games against the practice bot, aren't anyone's record. `uncounted` is how many of their games can't
+ * say who was on the other side (see opponents), so the page can say so.
+ * @param {Result[]} list
+ * @param {string} [myName] the name this browser's player goes by, for results noted before they kept it (see Result's me)
+ * @returns {{ rows: Rivalry[], uncounted: number }}
+ */
+export function headToHead(list, myName = '') {
+  /** @type {Map<string, Rivalry>} */
+  const by = new Map();
+  let uncounted = 0;
+  for (const r of list) {
+    if (r.outcome === 'watched' || isPractice(r)) continue;
+    const against = opponents(r, r.me || myName);
+    if (!against) {
+      uncounted++;
+      continue;
+    }
+    const how = r.outcome === 'won' ? 'won' : r.outcome === 'lost' ? 'lost' : 'drawn';
+    for (const name of against) {
+      const k = nameKey(name);
+      if (!by.has(k)) by.set(k, { name, won: 0, lost: 0, drawn: 0, games: {} });
+      const row = by.get(k);
+      row[how]++;
+      (row.games[r.game] ??= { won: 0, lost: 0, drawn: 0 })[how]++;
+    }
+  }
+  const together = (x) => x.won + x.lost + x.drawn;
+  const rows = [...by.values()].sort((a, b) => together(b) - together(a) || a.name.localeCompare(b.name));
+  return { rows, uncounted };
 }

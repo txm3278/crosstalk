@@ -10,18 +10,44 @@ export const GAMES = [
   { path: 'whereabouts/', title: 'Whereabouts', idPrefix: 'whereabouts-v1-', keys: keysFor('wa-') },
 ];
 
+let tally = {}; // the room's votes for the next game, by game's folder (setup.js keeps it up to date)
+
+/** Notes the room's votes for the next game (net.js's 'votes'), for moveRoomBox to show the host. */
+export function noteVotes(votes) {
+  tally = votes && typeof votes === 'object' ? votes : {};
+}
+
+/** How many votes a game has in `votes`: a whole number, 0 for none. */
+export const votesFor = (votes, path) => (Number.isInteger(votes?.[path]) && votes[path] > 0 ? votes[path] : 0);
+
+/**
+ * The room's votes for the next game as one line, most first, this game's as "same again":
+ * "Votes for what’s next: Outrank 3, same again 1". '' while nobody has voted.
+ * @param {string} here this game's folder @param {Record<string, number>} [votes]
+ */
+export function votesLine(here, votes = tally) {
+  const parts = GAMES.filter((g) => votesFor(votes, g.path))
+    .sort((a, b) => votesFor(votes, b.path) - votesFor(votes, a.path))
+    .map((g) => `${g.path === here ? 'same again' : g.title} ${votesFor(votes, g.path)}`);
+  return parts.length ? `Votes for what’s next: ${parts.join(', ')}` : '';
+}
+
 /**
  * For the host, between games: a button for each other game, which takes everyone in the room to
- * a new room in that game (setup.js does the moving, on a second click). Show it to the host only.
+ * a new room in that game (setup.js does the moving, on a second click), and under them the room's
+ * votes for what's next (see Votes in net.js), so the host picks what the group wants. Show it to the
+ * host only.
  * @param {string} here this game's folder, e.g. 'outrank/'
  * @param {{ key: string, at: number } | null | undefined} arm the page's state.local.arm (two-click confirms)
+ * @param {Record<string, number>} [votes] the room's votes, by game; the latest setup.js noted, if not given
  */
-export function moveRoomBox(here, arm) {
+export function moveRoomBox(here, arm, votes = tally) {
   const buttons = GAMES.filter((g) => g.path !== here).map((g) => {
     const sure = armed(arm, 'move:' + g.path);
     return `<button class="btn ghost sm" type="button" data-act="move-game" data-game="${g.path}">${sure ? `Sure? Take everyone to ${g.title}` : g.title}</button>`;
   });
-  return `<div class="moveroom"><span class="mute">Play something else, all together:</span> ${buttons.join(' ')}</div>`;
+  const line = votesLine(here, votes);
+  return `<div class="moveroom"><span class="mute">Play something else, all together:</span> ${buttons.join(' ')}${line ? `<p class="nextvotes">${line}</p>` : ''}</div>`;
 }
 
 const TOKEN = /^[A-Za-z0-9]{8,40}$/; // a player's secret token, as net.js checks it

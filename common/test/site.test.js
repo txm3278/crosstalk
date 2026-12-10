@@ -8,11 +8,12 @@ import { readFileSync } from 'node:fs';
 import { MARKS, MARK_NAMES, cleanMark, savedMark, saveMark, markHtml, myMarkButton } from '../profile.js';
 import {
   results, noteResult, resultsSummary, resultsCsv, sawItEnd, MAX_RESULTS, isPractice, tonight, nightSummary, NIGHT_GAP, NIGHT_OVER,
+  playingAs, onNoted, opponents, headToHead,
 } from '../records.js';
 import { GAMES, moveRoomBox } from '../games.js';
 import { findRoom, PEER_SCRIPT } from '../probe.js';
 import { keepAwake, holdingWakeLock } from '../awake.js';
-import { tallyText, showResults, showTonight } from '../home.js';
+import { tallyText, showResults, showTonight, showHeadToHead } from '../home.js';
 import { installDom, h as make } from '../testing/fake-dom.js';
 
 const tick = (ms) => {
@@ -297,6 +298,89 @@ describe('tonight', () => {
     assert.match(copied[1], /2 games/);
     showTonight(box, [], now, nav);
     assert.equal(box.hidden, true, 'and with none now, it goes');
+    delete globalThis.document;
+  });
+});
+
+describe('head to head', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    playingAs('');
+  });
+  /** @param {number} n @param {Partial<import('../records.js').Result>} [extra] @returns {import('../records.js').Result} */
+  const game = (n, extra = {}) => ({
+    game: 'outrank/', key: `ROOMA:${n}`, room: 'ROOMA', outcome: 'won', summary: '', players: ['Me', 'Ana'], winners: ['Me'], ...extra,
+  });
+  const team = (n, extra = {}) => game(n, { game: 'crosstalk/', players: ['Me', 'Bo', 'Ana', 'Cy'], winners: ['Me', 'Bo'], ...extra });
+
+  test('who won tells who was on the other side; a draw, or an older game, only in a game for two', () => {
+    assert.deepEqual(opponents(game(1), ''), ['Ana']);
+    assert.deepEqual(opponents(game(2, { outcome: 'lost', winners: ['Ana'] }), ''), ['Ana']);
+    assert.deepEqual(opponents(game(3, { outcome: 'draw', winners: [] }), 'me'), ['Ana'], 'case aside');
+    assert.equal(opponents(game(4, { outcome: 'draw', winners: [] }), ''), null, 'which name is mine?');
+    assert.deepEqual(opponents(team(5), ''), ['Ana', 'Cy'], 'won: everyone who didn’t');
+    assert.deepEqual(opponents(team(6, { outcome: 'lost', winners: ['Ana', 'Cy'] }), 'Me'), ['Ana', 'Cy'], 'lost: whoever won');
+    assert.equal(opponents(team(7, { outcome: 'draw', winners: [] }), 'Me'), null, 'a drawn team game doesn’t say who was on which team');
+    assert.deepEqual(opponents(game(8, { winners: undefined }), 'Me'), ['Ana'], 'from before results said who won');
+    assert.equal(opponents(team(9, { winners: undefined }), 'Me'), null);
+    assert.equal(opponents(game(10, { players: ['Sam', 'Sam'], winners: undefined }), 'Sam'), null, 'two of the same name: can’t tell');
+  });
+
+  test('each friend’s record, most games together first, game by game, leaving out games watched and practice', () => {
+    const list = [
+      game(1), game(2, { outcome: 'lost', winners: ['ana'] }), game(3, { outcome: 'draw', winners: [] }),
+      team(4), team(5, { outcome: 'lost', winners: ['Ana', 'Cy'] }),
+      game(6, { outcome: 'watched' }), game(7, { practice: true, players: ['Me', 'Bot'] }),
+      team(8, { outcome: 'draw', winners: [] }), game(9, { winners: undefined, players: ['Me', 'Di'] }), game(10, { winners: undefined, players: ['X', 'Y'] }),
+    ];
+    const { rows, uncounted } = headToHead(list, 'Me');
+    assert.deepEqual(rows, [
+      { name: 'Ana', won: 2, lost: 2, drawn: 1, games: { 'outrank/': { won: 1, lost: 1, drawn: 1 }, 'crosstalk/': { won: 1, lost: 1, drawn: 0 } } },
+      { name: 'Cy', won: 1, lost: 1, drawn: 0, games: { 'crosstalk/': { won: 1, lost: 1, drawn: 0 } } },
+      { name: 'Di', won: 1, lost: 0, drawn: 0, games: { 'outrank/': { won: 1, lost: 0, drawn: 0 } } },
+    ]);
+    assert.equal(uncounted, 2, 'the drawn team game, and the old one this player wasn’t named in');
+  });
+
+  test('a result keeps the name its player went by, which head to head uses before this browser’s latest name', () => {
+    playingAs('Me');
+    noteResult(game(1, { outcome: 'draw', winners: [] }), 1000);
+    playingAs('Someone else');
+    noteResult(game(1, { outcome: 'draw', winners: [] }), 2000);
+    assert.equal(results()[0].me, 'Me', 'kept as first noted');
+    assert.deepEqual(headToHead(results(), 'Renamed').rows.map((r) => r.name), ['Ana']);
+    noteResult(game(2, { me: 'Given' }), 3000);
+    assert.equal(results()[0].me, 'Given', 'a game can say it itself');
+  });
+
+  test('each result noted is passed on, new or noted again, as it’s kept', () => {
+    const seen = [];
+    const stop = onNoted((r) => seen.push([r.key, r.winners]));
+    noteResult(game(1));
+    noteResult(game(1, { winners: ['Ana'] }));
+    noteResult(/** @type {any} */ ({ key: 'x' }));
+    stop();
+    noteResult(game(2));
+    assert.deepEqual(seen, [['ROOMA:1', ['Me']], ['ROOMA:1', ['Ana']]]);
+  });
+
+  test('the home page’s card says it as text, and how many games it couldn’t count', () => {
+    const doc = installDom();
+    const box = make('section', { id: 'vs', hidden: true }, make('ul', { class: 'rivals' }), make('p', { class: 'note' }));
+    doc.body.append(box);
+    showHeadToHead(box, [], 'Me');
+    assert.equal(box.hidden, true, 'nothing to say');
+    showHeadToHead(box, [game(1, { players: ['Me', '<b>Ana</b>'] }), game(2, { players: ['Me', '<b>Ana</b>'], outcome: 'lost', winners: ['<b>Ana</b>'] }),
+      team(3, { players: ['Me', 'Bo', '<b>Ana</b>'] }), team(4, { outcome: 'draw', winners: [] })], 'Me');
+    assert.equal(box.hidden, false);
+    const items = box.querySelectorAll('.rivals li');
+    assert.equal(items[0].textContent, 'You and <b>Ana</b>: 2 to 1Outrank 1 to 1 · Crosstalk 1 to 0', 'names as text, game by game under it');
+    assert.equal(box.querySelector('b').textContent, '<b>Ana</b>');
+    assert.equal(box.querySelector('.note').textContent, 'Not counted: 1 game that doesn’t say who was on the other side (older games, and drawn team games).');
+    showHeadToHead(box, [game(1)], 'Me');
+    assert.equal(box.querySelectorAll('.rivals li').length, 1, 'filled in again, not added to');
+    assert.equal(box.querySelector('.rivals li').textContent, 'You and Ana: 1 to 0');
+    assert.equal(box.querySelector('.note').hidden, true);
     delete globalThis.document;
   });
 });

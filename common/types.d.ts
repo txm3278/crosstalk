@@ -16,6 +16,25 @@ export interface BaseState {
   secrets?: Record<string, string>; // secret token → public id; added by net.js, never put in a view
   deadline?: number | null; // only for games with a clock (see expire)
   phase?: string; // 'lobby' and 'over' are between games: the only times the room can move to another game
+  night?: Night | null; // the night's standings (common/night.js); added by net.js, never put in a view
+}
+
+/** One person's line in the night's standings (common/night.js). */
+export interface NightRow {
+  name: string;
+  played: number;
+  won: number;
+  drawn: number;
+}
+/** The night's standings as everyone sees them (net.js's 'night'): games of each kind tonight, by folder, and a row per person. */
+export interface Standings {
+  games: Record<string, number>;
+  rows: NightRow[];
+}
+/** … and as the host keeps them, with the room's game. */
+export interface Night extends Standings {
+  at: number; // when the last game was added, on the host's clock
+  keys: string[]; // the results counted (game and key), so none is counted twice
 }
 
 /** Every action has a type; 'handoff' and 'kick' are the two net.js knows about. */
@@ -65,7 +84,8 @@ export type PlayerMsg =
   | { t: 'bye' }
   | { t: 'handoff-ok'; n: string }
   | { t: 'mark'; mark: string }
-  | { t: 'react'; e: string };
+  | { t: 'react'; e: string }
+  | { t: 'vote'; g: string };
 
 export type HostMsg =
   | { t: 'state'; v: object; b?: number }
@@ -82,7 +102,9 @@ export type HostMsg =
   | { t: 'go-soon'; game: string; room: string; name: string; wait: number }
   | { t: 'go-off' }
   | { t: 'go'; game: string; room: string; name: string }
-  | { t: 'react'; e: string; from: string; name: string; mark: string };
+  | { t: 'react'; e: string; from: string; name: string; mark: string }
+  | { t: 'votes'; v: Record<string, number> }
+  | { t: 'night'; n: Standings | null };
 
 /** The heads-up before the host takes everyone to another game (net.js's 'go-soon'), and who this tab is. */
 export interface GoSoon {
@@ -120,4 +142,6 @@ export interface Handlers {
   onGoOff(): void;
   onGo(go: Go): void;
   onReact(r: Reaction): void;
+  onVotes(votes: Record<string, number>): void;
+  onNight(standings: Standings | null): void;
 }
