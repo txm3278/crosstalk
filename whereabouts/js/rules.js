@@ -330,8 +330,12 @@ function startRound(S, now, number) {
     list: fresh.map((p) => p.name).sort((a, b) => a.localeCompare(b)), // every place that could be in play
     outs, // the outsiders: one, or two who don't know about each other
     roles, // everyone but the outsiders: id → role ('' with roles off)
-    q: { from: null, to: ids[rnd(ids.length)], at: now }, // to: who asks next; from: who just asked them, so can't be asked back
-    log: [], // the round's questions: { n, from, to }
+    // to: who asks next; from: who just asked them, so can't be asked back; turn: 'taken' or 'passed'
+    // when the turn came to them that way rather than by a question
+    q: { from: null, to: ids[rnd(ids.length)], at: now },
+    // the round's questions: { n, from, to }, and turn ('taken' or 'passed') on the first question asked
+    // after a turn changed hands that way, so the result can say why the chain broke (older saves lack it)
+    log: [],
     asked: {}, // how many questions each player has had this round: id → count (the log may have dropped early ones)
     nudge: noNudge(), // nudges for the asker: { n, by (who sent the latest), at }
     accused: {}, // who has made their accusation this round: id → true
@@ -660,7 +664,7 @@ const ACTIONS = {
     if (!R.ids.includes(target) || target === id) return 'Ask someone else in this round.';
     if (!S.players[target]?.online) return `${nameOf(S, target)} is offline. Ask someone else.`;
     if (!askable(S, id).includes(target)) return `${nameOf(S, target)} just asked you. Ask someone else.`;
-    R.log.push({ n: ++S.seq, from: id, to: target });
+    R.log.push({ n: ++S.seq, from: id, to: target, ...(R.q.turn ? { turn: R.q.turn } : {}) });
     if (R.log.length > LOG_MAX) R.log.splice(0, R.log.length - LOG_MAX);
     R.asked[target] = (has(R.asked, target) ? R.asked[target] : 0) + 1;
     R.q = { from: id, to: target, at: now };
@@ -674,7 +678,7 @@ const ACTIONS = {
     const wait = takeWait(S, now);
     if (wait === null) return `${nameOf(S, R.q.to)} is still here.`;
     if (wait > 0) return `${nameOf(S, R.q.to)} only just dropped out. If they’re not back in ${secs(wait)} seconds, you can take their turn.`;
-    R.q = { from: R.q.to, to: id, at: now };
+    R.q = { from: R.q.to, to: id, at: now, turn: 'taken' };
     R.nudge = noNudge();
   },
 
@@ -698,7 +702,7 @@ const ACTIONS = {
     if (wait > 0) return `Give ${nameOf(S, R.q.to)} a little longer.`;
     const next = nextAsker(S);
     if (!next) return 'There’s nobody else online to pass the turn to.';
-    R.q = { from: R.q.to, to: next, at: now };
+    R.q = { from: R.q.to, to: next, at: now, turn: 'passed' };
     R.nudge = noNudge();
   },
 
@@ -771,9 +775,12 @@ const ACTIONS = {
   // Someone in the round has been gone a while: the host can call the round off, and nobody scores.
   // Not once the vote has caught the outsider: the group has the round unless their last guess is right,
   // and it ends by itself if they've gone (see expire).
-  calloff(S, a, { isHost, phase, now }) {
+  calloff(S, a, { isHost, R, phase, now }) {
     if (!isHost) return 'Only the host can call off a round.';
-    if (phase === 'last') return 'The vote caught the outsider, so this round ends with their last guess.';
+    if (phase === 'last') {
+      const who = R.caught.length > 1 ? 'both outsiders' : R.outs.length > 1 ? 'an outsider' : 'the outsider';
+      return `The vote caught ${who}, so this round ends with their last guess.`;
+    }
     if (!LIVE.includes(phase)) return 'There’s no round on.';
     const wait = awayWait(S, now);
     if (wait === null) return 'Everyone in this round is here.';

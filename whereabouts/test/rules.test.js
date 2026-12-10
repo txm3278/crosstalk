@@ -221,6 +221,10 @@ describe('questions', () => {
     assert.equal(S.R.q.to, 'p4');
     S.players.p3.online = true;
     assert.match(run(S, 'h', { type: 'take' }, T0 + TAKEOVER_AFTER), /still here/);
+    // the log says how the turn came to the next question's asker, so the result can say why the chain broke
+    run(S, 'p4', { type: 'ask', id: 'h' }, T0 + TAKEOVER_AFTER);
+    run(S, 'h', { type: 'ask', id: 'p2' }, T0 + TAKEOVER_AFTER);
+    assert.deepEqual(S.R.log.map((q) => [q.from, q.to, q.turn]), [['p4', 'h', 'taken'], ['h', 'p2', undefined]]);
   });
 
   test('the host can pass the turn of an asker who has held it 90 seconds to the next player online', () => {
@@ -231,10 +235,12 @@ describe('questions', () => {
     S.players.p4.online = false;
     assert.equal(nextAsker(S), 'p5', 'someone offline is skipped');
     assert.equal(run(S, 'h', { type: 'pass' }, T0 + PASS_AFTER), null);
-    assert.deepEqual(S.R.q, { from: 'p3', to: 'p5', at: T0 + PASS_AFTER });
+    assert.deepEqual(S.R.q, { from: 'p3', to: 'p5', at: T0 + PASS_AFTER, turn: 'passed' });
     assert.equal(S.R.nudge.n, 0);
     assert.match(run(S, 'h', { type: 'pass' }, T0 + PASS_AFTER + 1000), /a little longer/, 'the new asker gets their own time');
     run(S, 'p5', { type: 'ask', id: 'h' }, T0 + PASS_AFTER + 1000);
+    assert.equal(S.R.log.at(-1).turn, 'passed', 'the log says the turn was passed on');
+    assert.equal(S.R.q.turn, undefined, 'and the next turn came by a question');
     assert.match(run(S, 'h', { type: 'pass' }, T0 + 2 * PASS_AFTER + 1000), /your turn/);
     S.R.q = { from: null, to: 'p5', at: T0 };
     assert.equal(nextAsker(S), 'h', 'it goes round to the start of the round');
@@ -386,6 +392,7 @@ describe('two outsiders', () => {
     for (const id of ['h', 'p3', 'p4']) assert.deepEqual(viewFor(S, id, T0).round.caught, ['p2']);
     assert.match(run(S, 'p3', { type: 'guess', place: S.R.place }), /Only Pat can name the place now/, 'not the hidden one');
     assert.match(run(S, 'h', { type: 'guess', place: S.R.place }), /Only Pat/);
+    assert.match(run(S, 'h', { type: 'calloff' }), /^The vote caught an outsider, so this round ends with their last guess\.$/);
     run(S, 'p2', { type: 'guess', place: S.R.list.find((p) => p !== S.R.place) });
     assert.equal(S.R.end, 'cornered');
     assert.equal(S.R.winner, 'group');
@@ -428,7 +435,7 @@ describe('two outsiders', () => {
     Object.assign(B.players.p3, { online: false, offlineAt: at + 5000 });
     assert.equal(expire(B, B.deadline), false, 'Sam has only been gone 15 seconds');
     assert.equal(B.deadline, at + 5000 + TAKEOVER_AFTER, 'the host looks again once both have been gone long enough');
-    assert.match(run(B, 'h', { type: 'calloff' }, B.deadline), /ends with their last guess/);
+    assert.match(run(B, 'h', { type: 'calloff' }, B.deadline), /^The vote caught both outsiders, so this round ends with their last guess\.$/);
     assert.equal(expire(B, B.deadline), true);
     assert.equal(B.R.end, 'cornered');
     assert.equal(B.revealAt, at + 5000 + TAKEOVER_AFTER, 'without waiting out the clock');
@@ -653,7 +660,7 @@ describe('time’s up', () => {
     for (const [from, to] of [['h', 'p2'], ['p3', 'p2'], ['p2', 'h']]) run(S, from, { type: 'suspect', id: to }, at);
     assert.equal(S.phase, 'last');
     const ends = S.voteEnds;
-    assert.match(run(S, 'h', { type: 'calloff' }, at), /ends with their last guess/);
+    assert.match(run(S, 'h', { type: 'calloff' }, at), /^The vote caught the outsider, so this round ends with their last guess\.$/);
     S.players.p2.online = false;
     S.players.p2.offlineAt = at + 5000;
     assert.equal(expire(S, S.deadline), false);
