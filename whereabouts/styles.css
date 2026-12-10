@@ -75,6 +75,15 @@
 .asks .qn,.ppl .qn{display:inline-grid;place-items:center;min-width:22px;height:22px;padding:0 6px;border-radius:99px;background:color-mix(in srgb,var(--ink) 12%,transparent);font-size:13px;font-weight:700;font-style:normal;font-variant-numeric:tabular-nums}
 .asks .qn{margin-left:8px}
 .pgroup h4{flex-wrap:wrap;row-gap:0}.pgroup h4 small{font-size:13px;font-weight:500;color:var(--mute)}
+/* your own marks on the other players in a round (notes.js): their name is a button, and the mark sits by
+   it. Neither takes the outsider's or the group's colour, and everyone's look the same */
+.tapname{display:inline-flex;align-items:center;min-height:32px;margin:-4px -6px;padding:2px 6px;border:0;border-radius:8px;background:none;color:inherit;font:inherit;font-weight:600;text-align:left;cursor:pointer;text-decoration:underline dotted color-mix(in srgb,var(--ink) 45%,transparent);text-underline-offset:4px}
+.tapname:hover{background:color-mix(in srgb,var(--ink) 8%,transparent)}
+.tapname:focus-visible{outline:3px solid var(--sun);outline-offset:-2px}
+.ppl em.pm{font-weight:700}
+.ppl em.pm.suspect{background:var(--ink);color:var(--bg)}
+.ppl em.pm.trust{background:none;box-shadow:inset 0 0 0 1.5px var(--ink)}
+.pmnote{margin:8px 0 0!important}
 .qlog{margin-top:10px}
 .qlog summary{cursor:pointer;font-weight:600;font-size:15px;min-height:32px}
 .qlog ol{margin:6px 0 0;padding-left:1.3em;font-size:15px;color:var(--mute)}
@@ -149,6 +158,14 @@ button.plmark:hover,button.plname:hover{background:color-mix(in srgb,var(--ink) 
 .rolelist li{display:flex;flex-wrap:wrap;gap:2px 10px;overflow-wrap:anywhere}
 .rolelist li span{color:var(--mute)}
 .rolelist li.out span{color:var(--Otext);font-weight:700}
+/* the notes someone chose to show, under their name: the place and the outsiders stand out */
+.rolelist .shown{flex-basis:100%;display:flex;flex-direction:column;gap:2px;margin:0 0 4px 12px;padding-left:10px;border-left:2px solid var(--line);font-size:14px}
+.rolelist li .shown span{color:var(--ink);font-weight:400}
+.rolelist .shown i{font-style:normal;font-weight:700;color:var(--mute)}
+.rolelist .shown .it{text-decoration:underline;text-decoration-thickness:2px}
+.rolelist .shown .o{color:var(--Otext)}
+.sharebar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:10px 0 0!important}
+.sharebar .note{margin:0}
 .gains{display:flex;flex-wrap:wrap;gap:6px;margin:14px 0 0!important}
 .gains span{padding:4px 12px;border-radius:99px;background:var(--sun);color:#1b1526;font-weight:600}
 
@@ -182,6 +199,14 @@ button.plmark:hover,button.plname:hover{background:color-mix(in srgb,var(--ink) 
 .pack input{width:18px;height:18px;margin:0;accent-color:var(--ink)}
 .pack.on{border-color:var(--ink)}
 .pack small{color:var(--mute);font-weight:500}
+/* every pack's places, folded under its name, for anyone in the waiting room to look through */
+.browse h3 small{font-size:14px;font-weight:500;color:var(--mute)}
+.peeks{display:flex;flex-direction:column;gap:6px}
+.peek{border-radius:12px;border:1px solid var(--line);background:var(--panel);padding:0 12px}
+.peek>summary{cursor:pointer;min-height:40px;padding:9px 0;font-weight:600;font-size:15px}
+.peek>summary small{color:var(--mute);font-weight:500}
+.peeklist{columns:150px;column-gap:16px;margin:0 0 12px;padding:0;list-style:none;font-size:15px}
+.peeklist li{break-inside:avoid;padding:1px 0}
 .setrow{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center}
 .hint{font-size:14px;color:var(--mute);margin:6px 0 0}
 .setrow .hint{margin:0;flex:1 1 220px}
@@ -232,6 +257,9 @@ details.howto:not([open])>summary{margin:0}
   /* the place's size shrinks a little on phones narrower than 375px, so the longest still takes two lines */
   .tag{padding:12px 14px 14px 34px}.tag .where{font-size:clamp(26px,8vw,30px)}.tag .role{font-size:18px}
   .qline{font-size:19px}
+  /* each pack on a row of its own, its blurb under its name if need be, so the name isn't squeezed onto two lines */
+  .packs .pack{flex:1 1 100%;flex-wrap:wrap;row-gap:0}
+  .packs .pack small{flex-basis:100%;padding-left:26px}
   .clockctl{margin-left:0}
   .tonight table{font-size:14px}
 }

@@ -9,12 +9,14 @@
 //   - outsiders and people watching can't tell the place: the view is the same
 //     with another place from the list, and other roles;
 //   - nobody sees anyone else's role, nor anyone else's vote before it's counted;
+//   - nobody's notes can be shown while a round is on, and no view has any then;
 //   - no secret token, and nothing of S.secrets, is ever sent.
 // It also checks that every field is one the screen knows how to clean, that every
-// screen draws, that during a round an outsider's panel, card and list of places
-// carry the same classes as everyone else's (so nothing gives them away across a
-// table), that only players in the round have a question count by their name, and
-// that the buttons a screen offers send something the host accepts.
+// screen draws, that during a round an outsider's panel, card, list of places and
+// players card carry the same classes as everyone else's (so nothing gives them
+// away across a table), that only players in the round have a question count by
+// their name, and that the buttons a screen offers send something the host accepts
+// (showing your notes on a round's result too, with notes made up for the tab).
 // Seeded, so a failure can be replayed. Run with: node --test
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -23,6 +25,7 @@ import { seeded, pick, stringsIn, kindsIn, shapeProblems, focusClashes } from '.
 import { act, viewFor, newGame, addPlayer, expire, LIVE, MINUTE_CHOICES, ROUND_CHOICES, PAIR_FROM } from '../js/rules.js';
 import { PACKS } from '../js/places.js';
 import { state, render, cleanView, VIEW_SHAPE } from '../js/ui.js';
+import { notesKey, sharedNotes } from '../js/notes.js';
 import { MARKS } from '../../common/profile.js';
 
 const GAMES = 8; // with one outsider a round
@@ -41,12 +44,37 @@ function junk(rng) {
 /** A secret token for a player, as net.js keeps them in S.secrets. */
 const token = (id) => `Tok${id}Secret99`;
 
+/** Some of a list, each item with chance `p`. */
+const some = (rng, list, p = 0.2) => list.filter(() => rng() < p);
+
+/**
+ * Someone tries to show their notes on the round (the share action): made-up notes they could have
+ * made, or now and then nonsense. The host must refuse them unless the round's result is up and they
+ * played it; then it must take any they could have made.
+ */
+function tryShare(S, rng, now) {
+  const by = pick(rng, Object.keys(S.players));
+  const R = S.R;
+  const list = R ? R.list : ['bakery', 'ferry'];
+  const others = (R ? R.ids : Object.keys(S.players)).filter((x) => x !== by);
+  const ruledOut = some(rng, list);
+  const suspect = some(rng, others, 0.4);
+  const notes = { ruledOut, maybe: some(rng, list.filter((p) => !ruledOut.includes(p))), suspect, trust: some(rng, others.filter((x) => !suspect.includes(x)), 0.4) };
+  const nonsense = rng() < 0.25;
+  if (nonsense) notes[pick(rng, ['ruledOut', 'maybe', 'suspect', 'trust'])] = pick(rng, [['nowhere'], [by], 'x', {}, [7], [...list, ...list], [list[0], list[0]], [...others, by]]);
+  const said = act(S, by, { type: 'share', ...notes }, { now });
+  const where = `${by} showing notes in phase ${S.phase}`;
+  if (S.phase !== 'reveal' || !R.ids.includes(by) || nonsense) assert.equal(typeof said, 'string', `${where}: should be refused`);
+  else if (Object.values(notes).some((x) => x.length)) assert.equal(said, null, `${where}: should be taken`);
+}
+
 /**
  * Plays random games in one room, calling check(S, now, step) after every step. With `pair`, a room of
  * nine players and the setting for two outsiders, so most rounds have two (and some, with people
- * gone, one).
+ * gone, one). With `side`, a second stream of random numbers, now and then someone tries to show their
+ * notes (tryShare): a stream of its own, so each seed still plays the same game.
  */
-function play(rng, check, { pair = false } = {}) {
+function play(rng, check, { pair = false, side = null } = {}) {
   let now = 1_000_000;
   const S = newGame('ABCDE', 'h');
   S.secrets = {};
@@ -126,6 +154,7 @@ function play(rng, check, { pair = false } = {}) {
       else if (r2 < 0.7) run(S.host, { type: 'reset' });
       else if (r2 < 0.75) run(S.host, { type: 'clearStats' });
     }
+    if (side && side() < (S.phase === 'reveal' ? 0.5 : 0.08)) tryShare(S, side, now);
     check(S, now, step);
   }
 }
@@ -170,23 +199,41 @@ function offered(html, V) {
   for (const [, i] of html.matchAll(/data-act="guess" data-i="(\d+)"/g)) out.push([{ type: 'guess', place: V.round.list[+i] }, `guess ${i}`]);
   for (const [, ok] of html.matchAll(/data-act="vote" data-ok="([01])"/g)) out.push([{ type: 'vote', yes: ok === '1' }, `vote ${ok}`]);
   for (const type of ['take', 'nudge', 'pass', 'calloff', 'play', 'watch']) if (html.includes(`data-act="${type}"`)) out.push([type === 'play' || type === 'watch' ? { type: 'seat', play: type === 'play' } : { type }, type]);
+  // showing your notes sends the ones this tab kept (main.js)
+  if (html.includes('data-act="share"')) out.push([{ type: 'share', ...sharedNotes(state.local, V) }, 'share']);
   return out;
 }
 
 /**
  * What a screen in a round looks like at a glance: the classes on its panel, its card, and its list of
- * places and each place on it, leaving out words only screen readers hear.
+ * places and each place on it, and those in its players card, leaving out words only screen readers hear.
+ * In the players card, everyone's own row differs from the rest (their own symbol is a button, and others'
+ * names are buttons to mark them), and the host's has buttons to make someone else host: so its classes
+ * are counted, not listed in order, and those are left out.
  */
 function lookOf(html) {
   const list = html.match(/<(details|section) class="placelist[^]*?<\/\1>/)?.[0] || '';
   const classes = (part) => [...part.matchAll(/class="([^"]*)"/g)].map((m) => m[1]).filter((c) => c !== 'sr').join(' ');
   const places = [...list.matchAll(/<ul class="places">[^]*?<\/ul>/g)].map(([ul]) => classes(ul)).join(' | ');
-  return `${html.match(/<section class="(panel[^"]*)"/)?.[1]} / ${html.match(/<section class="(tag[^"]*)"/)?.[1]} / ${list.match(/class="(placelist[^"]*)"/)?.[1]} / ${places}`;
+  const card = html.match(/<section class="card"><h3 class="ct">Players[^]*?<\/section>/)?.[0] || '';
+  const people = [...card.matchAll(/class="([^"]*)"/g)].map((m) => m[1]).filter((c) => !['sr', 'mark', 'markbtn', 'acts', 'x'].includes(c)).sort().join(' ');
+  return `${html.match(/<section class="(panel[^"]*)"/)?.[1]} / ${html.match(/<section class="(tag[^"]*)"/)?.[1]} / ${list.match(/class="(placelist[^"]*)"/)?.[1]} / ${places} / ${people}`;
+}
+
+/** Made-up notes for player `id`'s tab, kept under the round in view (notes.js), as if they'd marked these. */
+function makeNotes(V, id, rng) {
+  const marks = Object.create(null);
+  const people = Object.create(null);
+  for (const p of some(rng, V.round.list, 0.15)) marks[p] = pick(rng, ['out', 'maybe']);
+  for (const other of some(rng, V.round.ids.filter((x) => x !== id), 0.3)) people[other] = pick(rng, ['suspect', 'trust']);
+  state.local.notes = { key: notesKey(V), marks, people };
 }
 
 /** Plays seed `g`'s games, checking every view after every step (see the top of this file). Returns what it saw. */
 function checkGames(g, pair) {
   const rng = seeded(g);
+  const side = seeded(g + 1000); // for showing notes (see play)
+  const notesRng = seeded(g + 2000); // for the notes a tab makes up before it's drawn
   const kinds = new Map();
   const seen = { rounds: 0, ended: 0, pairs: 0, lastOne: false, lastBoth: false };
   const random = Math.random;
@@ -237,20 +284,25 @@ function checkGames(g, pair) {
           if (!inIt) assert.equal(v.card, null, `${where}: someone watching has no card`);
           // votes: nobody else's until they're counted
           if (S.phase === 'accuse' || S.phase === 'final') assert.deepEqual(viewFor(otherVotes(S, id), id, now), v, `${where}: could see someone else’s vote`);
+          // notes: nobody's, nor that anyone has any, until the round is over
+          assert.equal(v.round.shared, null, `${where}: notes shown during the round`);
+          assert.deepEqual(R.shared, {}, `${where}: notes taken during the round`);
         } else assert.equal(v.card, null);
         kindsIn(v, VIEW_SHAPE.maps, kinds);
         if (step % 3 === 0) {
           for (const key of Object.keys(state.local)) delete state.local[key];
           state.view = cleanView(JSON.parse(json));
           state.viewAt = Date.now();
+          // on a round's result, a player in it may have made notes, which they can show
+          if (S.phase === 'reveal' && R.ids.includes(id) && notesRng() < 0.6) makeNotes(state.view, id, notesRng);
           assert.doesNotThrow(render, `${where}: the screen broke`);
           const html = page();
           assert.ok(html.length > 0);
           assert.deepEqual(focusClashes(html), [], `${where}: two controls focus can’t tell apart`);
           // every button the screen offers sends something the host accepts
           for (const [a, what] of offered(html, state.view)) assert.equal(act(structuredClone(S), id, a, { now }), null, `${where}: the ${what} button`);
-          // a player's marks on the list are their own (notes.js), and nobody made any here
-          assert.doesNotMatch(html, /class="pl (out|maybe)/, `${where}: a mark nobody made`);
+          // a player's marks on the list, and on other players, are their own (notes.js), and nobody made any here
+          assert.doesNotMatch(html, /class="pl (out|maybe)|class="pm /, `${where}: a mark nobody made`);
           // in the players card, how many questions each has had: only for those in the round (and still in the room)
           const counts = (html.match(/<em class="qn"/g) || []).length;
           assert.equal(counts, isLive ? R.ids.filter((x) => S.players[x]).length : 0, `${where}: a question count for someone not in the round`);
@@ -262,13 +314,13 @@ function checkGames(g, pair) {
         if (!looks.has(o)) continue;
         for (const [id, look] of looks) assert.equal(look, looks.get(o), `seed ${g}, step ${step}, phase ${S.phase}: ${id}’s screen looks different from outsider ${o}’s`);
       }
-    }, { pair });
+    }, { pair, side });
   } finally {
     Math.random = random;
   }
   assert.deepEqual(shapeProblems(kinds, VIEW_SHAPE), [], 'view fields VIEW_SHAPE in ui.js doesn’t cover');
   assert.ok(seen.rounds > 0 && seen.ended > 0, `rounds were played (${seen.rounds}) and a game ended (${seen.ended})`);
-  for (const k of ['vote', 'accusations', 'suspects', 'result', 'winners', 'card', ...(pair ? ['others'] : [])]) {
+  for (const k of ['vote', 'accusations', 'suspects', 'shared', 'result', 'winners', 'card', ...(pair ? ['others'] : [])]) {
     assert.ok([...(kinds.get(k) || [])].some((x) => x !== 'null'), `the random games reached a view with ${k}`);
   }
   return seen;

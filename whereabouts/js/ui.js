@@ -5,9 +5,9 @@
 // Anything that came from another player (names, chat) or from the host (place
 // names and roles, which a host running changed code could set) is passed
 // through esc() before it goes into HTML.
-import { PHASES, ENDS, LIVE, MINUTE_CHOICES, ROUND_CHOICES, MIN_SEATS, MAX_SEATS, POINTS, VOTE_SECS, FINAL_SECS, LAST_SECS, PASS_AFTER, PAIR_FROM } from './rules.js';
+import { PHASES, ENDS, LIVE, MINUTE_CHOICES, ROUND_CHOICES, MIN_SEATS, MAX_SEATS, POINTS, VOTE_SECS, FINAL_SECS, LAST_SECS, PASS_AFTER, PAIR_FROM, caughtBy } from './rules.js';
 import { PACKS } from './places.js';
-import { notesFor, markOf } from './notes.js';
+import { notesFor, markOf, peopleFor, personMarkOf, sharedNotes } from './notes.js';
 import { soundOn } from '../../common/sound.js';
 import { rememberFocus, restoreFocus, announce, holdWhileBusy, coerceView, esc, fresh } from '../../common/dom.js';
 import { armed, inviteBox, signal, confetti } from '../../common/page.js';
@@ -33,10 +33,10 @@ export const VIEW_SHAPE = {
     'passIn', 'awayIn', 'pts', 'r', 'left', 'nextIn', 'games', 'played', 'won', 'total', 'asOut', 'outWon', 'catches'],
   oneOf: { phase: PHASES, end: ENDS, winner: ['outsider', 'group'], turn: ['taken', 'passed'] },
   text: ['room', 'host', 'me', 'id', 'name', 'mark', 'packs', 'upNext', 'place', 'role', 'ids', 'list', 'asker', 'from', 'to', 'nudgeBy', 'accused',
-    'by', 'target', 'voted', 'yes', 'no', 'none', 'myPick', 'caught', 'outsider', 'others', 'guess', 'winners', 'text'],
+    'by', 'target', 'voted', 'yes', 'no', 'none', 'myPick', 'caught', 'outsider', 'others', 'guess', 'winners', 'text', 'ruledOut', 'maybe', 'suspect', 'trust'],
   flags: ['withRoles', 'online', 'plays', 'ticking', 'paused', 'outside', 'mine', 'passed', 'elsewhere'],
   maps: ['players'],
-  groups: ['settings', 'card', 'round', 'who', 'log', 'vote', 'accusations', 'suspects', 'result', 'cards', 'gains', 'score', 'history', 'chat', 'stats'],
+  groups: ['settings', 'card', 'round', 'who', 'log', 'vote', 'accusations', 'suspects', 'shared', 'result', 'cards', 'gains', 'score', 'history', 'chat', 'stats'],
 };
 /** Cleans a view from the host before anything is drawn from it. */
 export const cleanView = (view) => coerceView(view, VIEW_SHAPE);
@@ -161,7 +161,15 @@ function header(/** @type {View} */ V, /** @type {Local} */ L) {
 
 // ---------------------------------------------------------------- lobby
 
-function playerItem(/** @type {View} */ V, id, { tags = '', mine = false } = {}) {
+// A player's own mark on someone in the round (notes.js), in words.
+const PERSON_WORDS = { '': 'not marked', suspect: 'suspect', trust: 'trust' };
+
+/**
+ * A row of a list of players. `pm`: during a round, your own mark on them ('', 'suspect' or 'trust'), and
+ * their name is a button that moves it on; null for no button (yourself, someone not in the round, a
+ * covered card).
+ */
+function playerItem(/** @type {View} */ V, id, { tags = '', mine = false, pm = null } = {}) {
   const p = V.players[id];
   if (!p) return `<li><i class="dot"></i><span class="who"><span class="pn">${esc(nameOf(V, id))}</span><em>left</em></span></li>`;
   const lockedIn = live(V) && V.round.ids.includes(id); // in the round: removed only once it's over (rules.js)
@@ -174,9 +182,12 @@ function playerItem(/** @type {View} */ V, id, { tags = '', mine = false } = {})
   ].join('');
   // your own symbol is a button that lets you pick another (setup.js opens the picker), once on the page
   const mark = mine && id === V.me ? myMarkButton(p.mark) : markHtml(p.mark);
+  const name = pm == null ? `<span class="pn">${mark}${esc(p.name)}</span>`
+    : `<button class="pn tapname" data-act="suspicion" data-id="${esc(id)}" title="Mark ${esc(p.name)} for yourself: suspect, then trust, then clear">${mark}${esc(p.name)}<span class="sr">: ${PERSON_WORDS[pm]}</span></button>`
+      + (pm ? `<em class="pm ${pm}" aria-hidden="true">${PERSON_WORDS[pm]}</em>` : '');
   return `<li>
     <i class="dot${p.online ? ' on' : ''}" title="${p.online ? 'Online' : 'Offline'}"></i>
-    <span class="who"><span class="pn">${mark}${esc(p.name)}</span>
+    <span class="who">${name}
       ${id === V.me ? '<em>you</em>' : ''}${id === V.host ? '<em>host</em>' : ''}${tags}${p.online ? '' : '<em>offline</em>'}${lookHtml(p)}</span>
     ${actions ? `<span class="acts">${actions}</span>` : ''}
   </li>`;
@@ -192,14 +203,30 @@ function seatLists(/** @type {View} */ V) {
   return { playing: order, watching: ids.filter((id) => !V.players[id].plays), up };
 }
 
-function settingsPanel(/** @type {View} */ V) {
+/**
+ * Every pack's places, each folded under the pack's name, so anyone in the waiting room (not just the
+ * host) can look through them before the game starts. Each fold stays open or shut in this tab (main.js).
+ */
+function packBrowser(/** @type {View} */ V, /** @type {Local} */ L) {
+  const open = L.peek || {};
+  const folds = Object.entries(PACKS).map(([id, p]) => {
+    const names = p.places.map((x) => x.name).sort((a, b) => a.localeCompare(b));
+    const chosen = V.settings.packs.includes(id) ? ' · in play' : '';
+    return `<details class="peek" id="peek-${esc(id)}"${open[id] ? ' open' : ''}><summary id="peeksum-${esc(id)}">${esc(p.name)} <small>${esc(p.places.length)}${chosen}</small></summary>
+      <ul class="peeklist">${names.map((n) => `<li>${esc(cap(n))}</li>`).join('')}</ul></details>`;
+  }).join('');
+  return `<div class="browse"><h3>What’s in each pack <small>tap one to see its places</small></h3><div class="peeks">${folds}</div></div>`;
+}
+
+function settingsPanel(/** @type {View} */ V, /** @type {Local} */ L) {
   const S = V.settings;
   if (!isHost(V)) {
     const packs = S.packs.map((id) => PACKS[id]?.name).filter(Boolean).join(', ') || 'none';
     return `<div class="settings readonly"><h3 class="sethead">Game settings <small>chosen by the host</small></h3>
       <p><b>Places:</b> ${esc(packs)} (${esc(S.listSize)} in all)</p>
       <p><b>Rounds:</b> ${esc(S.rounds)} · <b>Each round:</b> ${esc(S.minutes)} minutes · <b>Roles:</b> ${S.withRoles ? 'everyone but the outsider gets one' : 'off, just the place'}</p>
-      <p><b>Outsiders:</b> ${S.outsiders === 2 ? `two in a round of ${PAIR_FROM} players or more, who don’t know about each other (one with fewer)` : 'one'}</p></div>`;
+      <p><b>Outsiders:</b> ${S.outsiders === 2 ? `two in a round of ${PAIR_FROM} players or more, who don’t know about each other (one with fewer)` : 'one'}</p>
+      ${packBrowser(V, L)}</div>`;
   }
   const packs = Object.entries(PACKS).map(([id, p]) => {
     const on = S.packs.includes(id);
@@ -210,6 +237,7 @@ function settingsPanel(/** @type {View} */ V) {
     <h3 class="sethead">Game settings <small>only you can change these, and this browser remembers them for your next room</small></h3>
     <div><h3>Places</h3><div class="packs">${packs.join('')}</div>
       <p class="hint">${esc(S.listSize)} places in play. Everyone sees the list during a round, the outsider included. A place doesn’t come up twice tonight until the list runs short.</p></div>
+    ${packBrowser(V, L)}
     <div class="setrow">
       <label class="sel">Rounds <select id="rounds">${choices(ROUND_CHOICES, S.rounds, (n) => n)}</select></label>
       <label class="sel">Each round <select id="minutes">${choices(MINUTE_CHOICES, S.minutes, (n) => `${n} minutes`)}</select></label>
@@ -243,7 +271,7 @@ function lobby(/** @type {View} */ V, /** @type {Local} */ L) {
         <ul class="ppl">${watching.map(item).join('') || '<li class="mute">Nobody</li>'}</ul></div>
     </div>
     <div class="actions">${me?.plays ? '<button class="btn ghost sm" data-act="watch">Watch instead</button>' : '<button class="btn ghost sm" data-act="play">Play</button>'}</div>
-    ${settingsPanel(V)}
+    ${settingsPanel(V, L)}
     <div class="actions">${isHost(V) ? hostControls : `<p class="mute">${signal()}Waiting for ${esc(nameOf(V, V.host))} to start the game.</p>`}</div>
     ${isHost(V) ? moveRoomBox('whereabouts/', L.arm) : ''}`;
 }
@@ -310,6 +338,13 @@ function askable(/** @type {View} */ V) {
   return others.length ? others : here;
 }
 
+/**
+ * Players in the order the asker's Ask buttons go: whoever has had the fewest questions this round first,
+ * so the quiet ones get asked too. Players who have had as many stay in the round's order, so the buttons
+ * don't jump about.
+ */
+export const quietFirst = (/** @type {View} */ V, ids) => ids.slice().sort((a, b) => askedOf(V, a) - askedOf(V, b));
+
 /** Whose turn it is to ask, the latest question, a nudge or taking an absent asker's turn, and the questions so far. */
 function questions(/** @type {View} */ V, /** @type {Local} */ L) {
   const R = V.round;
@@ -324,8 +359,8 @@ function questions(/** @type {View} */ V, /** @type {Local} */ L) {
   let body;
   if (mine) {
     const nudged = R.nudges ? `<p class="nudged" role="status">${esc(nameOf(V, R.nudgeBy))} sent a nudge: everyone is waiting for your question.</p>` : '';
-    // by each name, how many questions they've had this round, so the quiet ones get asked too
-    const buttons = askable(V).map((id) => {
+    // by each name, how many questions they've had this round, and the fewest first, so the quiet ones get asked too
+    const buttons = quietFirst(V, askable(V)).map((id) => {
       const n = askedOf(V, id);
       return `<button class="btn ghost sm ask" data-act="ask" data-id="${esc(id)}">Ask ${nameHtml(V, id)}<b class="qn" aria-hidden="true">${esc(n)}</b><span class="sr"> (${timesAsked(n)})</span></button>`;
     }).join('');
@@ -334,7 +369,7 @@ function questions(/** @type {View} */ V, /** @type {Local} */ L) {
       : 'You go first. Ask someone a question about the place, out loud or in chat.';
     body = `${nudged}<p>${what}</p>
       <div class="actions asks">${buttons || '<span class="mute">Nobody else is online to ask.</span>'}</div>
-      ${buttons ? '<p class="note">The number by each name: questions they’ve had this round.</p>' : ''}`;
+      ${buttons ? '<p class="note">The number by each name: questions they’ve had this round. Whoever has had the fewest comes first.</p>' : ''}`;
   } else {
     const away = R.takeIn != null;
     const wait = waitSecs(R.takeIn);
@@ -609,12 +644,98 @@ function questionChain(/** @type {View} */ V) {
     ${items ? `<ol>${items}</ol>` : '<p class="mute">Nobody asked a question.</p>'}</div>`;
 }
 
-function revealPhase(/** @type {View} */ V) {
+/**
+ * The round's close calls, once it's over, worked out from the votes everyone sees then: each accusation
+ * that failed with every vote but one a yes (so one more yes would have carried it), and a vote when time
+ * was up that caught nobody, where one vote cast differently would have caught an outsider (counted as
+ * the host counts it: caughtBy in rules.js). `voted`: the one who held the accusation up voted no, rather
+ * than not voting. `caught`: it accused an outsider. Nothing for a round called off.
+ * @returns {({ kind: 'accusation', by: string, target: string, held: string, voted: boolean, caught: boolean } | { kind: 'vote', near: string[] })[]}
+ */
+export function closeCalls(/** @type {View} */ V) {
+  const R = V.round;
+  const r = R?.result;
+  if (!r || r.end === 'void') return [];
+  const outs = outsidersOf(r);
+  /** @type {ReturnType<typeof closeCalls>} */
+  const calls = [];
+  for (const x of R.accusations) {
+    const against = [...x.no, ...x.none];
+    if (!x.passed && against.length === 1) calls.push({ kind: 'accusation', by: x.by, target: x.target, held: against[0], voted: x.no.length === 1, caught: outs.includes(x.target) });
+  }
+  if (r.end === 'escaped' && R.suspects?.length) {
+    const votes = Object.fromEntries(R.suspects.map((s) => [s.from, s.to]));
+    const near = new Set();
+    for (const v of R.ids) {
+      for (const t of R.ids) {
+        if (t === v || votes[v] === t) continue;
+        for (const id of caughtBy(R.ids, outs, { ...votes, [v]: t })) near.add(id);
+      }
+    }
+    if (near.size) calls.push({ kind: 'vote', near: outs.filter((id) => near.has(id)) });
+  }
+  return calls;
+}
+
+/** The round's close calls (closeCalls), in plain words, for its result: only what the votes show. */
+function closeCallsBox(/** @type {View} */ V) {
+  const calls = closeCalls(V);
+  if (!calls.length) return '';
+  const two = (V.round.result.others || []).length > 0;
+  const items = calls.map((c) => {
+    if (c.kind === 'vote') {
+      const who = c.near.length > 1 ? c.near.map((id) => youOr(V, id)).join(' or ') : `${youOr(V, c.near[0])}, ${two ? 'an' : 'the'} outsider`;
+      return `<li>When time was up, one vote cast differently would have caught ${who}.</li>`;
+    }
+    const whose = c.by === V.me ? 'Your' : `${nameHtml(V, c.by)}’s`;
+    const then = c.caught ? `caught ${two ? 'an' : 'the'} outsider` : `won the round for ${two ? 'the outsiders' : 'the outsider'}`;
+    return `<li>${whose} accusation of ${youOr(V, c.target)} was one yes short: ${youOr(V, c.held)} ${c.voted ? 'voted no' : 'didn’t vote'}. One more yes would have ${then}.</li>`;
+  }).join('');
+  return `<div class="accused close"><h3>Close calls</h3><ul>${items}</ul></div>`;
+}
+
+/** A list from a view, or [] if a doctored view left it out. */
+const listOf = (x) => (Array.isArray(x) ? x : []);
+
+/**
+ * The notes a player chose to show once the round was over (see share in rules.js), by their name in
+ * "Who was who": the places they thought maybe or ruled out, and who they suspected or trusted. The place
+ * and the outsiders stand out, so everyone can see who was on the right track. '' if they showed none.
+ */
+function shownNotes(/** @type {View} */ V, id) {
+  const R = V.round, r = R.result;
+  const s = listOf(R.shared).find((x) => x.id === id);
+  if (!s) return '';
+  const outs = outsidersOf(r);
+  const places = (list) => list.map((p) => (p === r.place ? `<b class="it">${esc(cap(p))}</b>` : esc(cap(p)))).join(', ');
+  const people = (list) => namesHtml(list.map((x) => (outs.includes(x) ? `<b class="o">${youOr(V, x)}</b>` : youOr(V, x))));
+  const row = (what, list, show) => (listOf(list).length ? `<span><i>${what}</i> ${show(listOf(list))}</span>` : '');
+  const parts = row('maybe', s.maybe, places) + row('ruled out', s.ruledOut, places) + row('suspected', s.suspect, people) + row('trusted', s.trust, people);
+  return parts ? `<div class="shown">${parts}</div>` : '';
+}
+
+/**
+ * For a player in the round, once it's over: a button to show everyone the notes they made during it
+ * (notes.js), by their name. Nothing is sent until they press it, and nothing can be while a round is on.
+ */
+function shareBar(/** @type {View} */ V, /** @type {Local} */ L) {
+  if (!inRound(V)) return '';
+  if (listOf(V.round.shared).some((x) => x.id === V.me)) return '<p class="note sharebar">Your notes are showing, by your name.</p>';
+  const notes = sharedNotes(L, V);
+  if (!notes) return '';
+  const places = notes.ruledOut.length + notes.maybe.length;
+  const people = notes.suspect.length + notes.trust.length;
+  const what = [places ? `${places} place${places === 1 ? '' : 's'}` : '', people ? `${people} player${people === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ');
+  return `<div class="sharebar"><button class="btn ghost sm" id="sharenotes" data-act="share">Show my notes</button>
+    <span class="note">You marked ${what} this round. Only you see your marks unless you show them.</span></div>`;
+}
+
+function revealPhase(/** @type {View} */ V, /** @type {Local} */ L) {
   const R = V.round, r = R.result;
   const an = (r.others || []).length ? 'an outsider' : 'the outsider';
   const roles = [
-    ...outsidersOf(r).map((id) => `<li class="out"><b>${youOr(V, id, 'You')}</b> <span>${an}</span></li>`),
-    ...r.cards.map((c) => `<li><b>${youOr(V, c.id, 'You')}</b> <span>${c.role ? esc(cap(c.role)) : 'knew the place'}</span></li>`),
+    ...outsidersOf(r).map((id) => `<li class="out"><b>${youOr(V, id, 'You')}</b> <span>${an}</span>${shownNotes(V, id)}</li>`),
+    ...r.cards.map((c) => `<li><b>${youOr(V, c.id, 'You')}</b> <span>${c.role ? esc(cap(c.role)) : 'knew the place'}</span>${shownNotes(V, c.id)}</li>`),
   ].join('');
   const gains = r.gains.length
     ? `<p class="gains">${r.gains.map((g) => `<span>${youOr(V, g.id, 'You')} <b>+${esc(g.pts)}</b></span>`).join('')}</p>`
@@ -630,10 +751,10 @@ function revealPhase(/** @type {View} */ V) {
   return `<div class="banner ${r.winner === 'outsider' ? 'tO' : r.winner === 'group' ? 'tG' : ''}"><h2>${winnerLine(r)}</h2>${you}<p>${storyHtml(V, r)}</p></div>
     <div class="reveal">
       <div class="placecard"><span class="lbl">The place</span><b>${esc(cap(r.place))}</b></div>
-      <div class="rolelist"><h3>Who was who</h3><ul>${roles}</ul></div>
+      <div class="rolelist"><h3>Who was who</h3><ul>${roles}</ul>${shareBar(V, L)}</div>
       ${questionChain(V)}
     </div>
-    ${gains}${accusationsList(V)}${suspectsList(V)}
+    ${gains}${accusationsList(V)}${suspectsList(V)}${closeCallsBox(V)}
     <div class="actions">${next}</div>`;
 }
 
@@ -713,11 +834,17 @@ export function outsiderHighlight(/** @type {View} */ V) {
  * The players, during a game: who's in the round, who joins at the next, and who's watching. During a
  * round, by each name in it: how many questions they've had, so the quiet ones get asked too. Your own
  * symbol is a button to change it.
+ * During a round, everyone (the outsider too, and anyone watching) can tap the name of anyone else in it
+ * to mark them for themselves: suspect, then trust, then clear (notes.js). Only this tab sees the marks.
+ * A covered card covers them too: they could say what you're thinking to someone looking over your shoulder.
  */
-function playersCard(/** @type {View} */ V) {
+function playersCard(/** @type {View} */ V, /** @type {Local} */ L) {
   const R = V.round;
   const inIt = R ? R.ids : [];
   const counting = !!R && live(V);
+  const covered = !!V.card && !!L.hide;
+  const people = counting && !covered ? peopleFor(L, V) : null;
+  const pm = (id) => (people && R.ids.includes(id) && id !== V.me ? personMarkOf(people, id) : null);
   // only for players in the round: someone watching, or joining at the next, hasn't been in it to be asked.
   // The count is a small number, 0 included (the quiet ones are the point), with words for screen readers.
   const tags = (id) => {
@@ -729,9 +856,12 @@ function playersCard(/** @type {View} */ V) {
   const rest = Object.keys(V.players).filter((id) => !inIt.includes(id));
   const next = rest.filter((id) => V.upNext.includes(id));
   const watching = rest.filter((id) => !V.upNext.includes(id));
-  const group = (title, ids) => (ids.length ? `<div class="pgroup"><h4>${title}</h4><ul class="ppl">${ids.map((id) => playerItem(V, id, { tags: tags(id), mine: true })).join('')}</ul></div>` : '');
+  const group = (title, ids, after = '') => (ids.length
+    ? `<div class="pgroup"><h4>${title}</h4><ul class="ppl">${ids.map((id) => playerItem(V, id, { tags: tags(id), mine: true, pm: pm(id) })).join('')}</ul>${after}</div>` : '');
   const inTitle = !R ? 'Playing' : counting ? 'In this round <small>the number: times asked</small>' : 'In this round';
-  return `<section class="card"><h3 class="ct">Players</h3>${group(inTitle, inIt)}${group(R ? 'Joining next round' : 'Next game', next)}${group('Watching', watching)}</section>`;
+  const how = !counting ? '' : covered ? '<p class="note pmnote">Your marks are hidden while your card is covered.</p>'
+    : '<p class="note pmnote">Tap a name to mark them for yourself: suspect, then trust, then clear. Only you see your marks.</p>';
+  return `<section class="card"><h3 class="ct">Players</h3>${group(inTitle, inIt, how)}${group(R ? 'Joining next round' : 'Next game', next)}${group('Watching', watching)}</section>`;
 }
 
 /** This game's points so far, during it. */
@@ -769,15 +899,15 @@ function scoreboard(/** @type {View} */ V) {
 /** The rules, as the host has set them: with two outsiders, how that goes too. */
 const howToBody = (/** @type {View} */ V) => `<ol>
   <li>Each round, everyone but one player sees the place and their role there. The other player is the outsider, and sees only the list of places it could be.</li>
-  <li>Someone picked at random asks a player a question about the place. That player answers, then asks someone else (not the one who just asked them), and so on. If an asker holds the turn for ${PASS_AFTER / 1000} seconds, the host can pass it to the next player.</li>
+  <li>Someone picked at random asks a player a question about the place. That player answers, then asks someone else (not the one who just asked them), and so on. The Ask buttons put whoever has had the fewest questions first. If an asker holds the turn for ${PASS_AFTER / 1000} seconds, the host can pass it to the next player.</li>
   <li>Show you know where you are without giving it away. The outsider tries to blend in and work it out.</li>
   <li>Once a round, each player can stop the clock and accuse someone. If everyone else votes yes, the round ends: catch the outsider and the group wins; catch anyone else and the outsider wins.</li>
   <li>The outsider can name the place at any time outside a vote. Right, and the outsider wins; wrong, and the group does.</li>
   <li>When time’s up, everyone votes. If the outsider alone gets the most votes, they’re caught, but one last right guess at the place steals the round.</li>
   <li>An outsider’s win scores ${POINTS.outsider}; a group win, ${POINTS.group} each, and ${POINTS.accuser} more for whoever made the accusation that caught them. Most points after the last round wins.</li></ol>
   ${V.settings.outsiders === 2 ? `<p><b>Two outsiders</b> (in a round of ${PAIR_FROM} players or more): neither knows who the other is, and they win or lose together. Catch either one with an accusation and the group wins. Either can name the place: right, and both win; wrong, and both lose. When time’s up, if the most votes go to an outsider (or to both, tied), they’re caught, and either caught outsider can make the last guess: the first counts. A win scores ${POINTS.outsider} for each outsider, and only someone in the group scores for catching one.</p>` : ''}
-  <p>Tap the circle by a place on the list to mark it for yourself: ruled out, then maybe. Everyone has these notes, and only you see yours. If someone’s looking over your shoulder, Cover hides them along with your card.</p>
-  <p class="mute">Votes take ${VOTE_SECS} seconds at most for an accusation and ${FINAL_SECS} when time’s up, and a caught outsider has ${LAST_SECS} seconds for their last guess. Nobody sees how anyone voted until the votes are in.</p>`;
+  <p>Tap the circle by a place on the list to mark it for yourself: ruled out, then maybe. Tap a name in the players list to mark them: suspect, then trust. Everyone has these notes, and only you see yours. If someone’s looking over your shoulder, Cover hides them along with your card. Once the round is over, you can show yours to everyone.</p>
+  <p class="mute">Votes take ${VOTE_SECS} seconds at most for an accusation and ${FINAL_SECS} when time’s up, and a caught outsider has ${LAST_SECS} seconds for their last guess. Nobody sees how anyone voted until the votes are in. The round’s result says when a vote came within one of going the other way.</p>`;
 
 /** The rules, in the waiting room. */
 const howTo = (/** @type {View} */ V) => `<section class="card howto"><h3 class="ct">How a round works</h3>${howToBody(V)}</section>`;
@@ -852,7 +982,7 @@ export function render() {
   let main = V.phase === 'lobby' ? lobby(V, L) : (PHASE_VIEWS[V.phase] || (() => ''))(V, L);
   if (isHost(V) && V.phase !== 'lobby' && V.phase !== 'over') main += endGameBar();
   const between = V.phase === 'lobby' || V.phase === 'over';
-  const side = chat(V, L) + (V.phase === 'lobby' ? '' : playersCard(V)) + pointsCard(V) + (V.phase === 'lobby' ? howTo(V) : V.phase === 'over' ? '' : howToFolded(V, L))
+  const side = chat(V, L) + (V.phase === 'lobby' ? '' : playersCard(V, L)) + pointsCard(V) + (V.phase === 'lobby' ? howTo(V) : V.phase === 'over' ? '' : howToFolded(V, L))
     + (between ? scoreboard(V) : '') + prefs();
   // The panel has no outsider or group colour during a round: anything coloured by it (the waiting
   // bars, the Ask buttons) would give the outsider away across a table. Only the result's banner has one.
