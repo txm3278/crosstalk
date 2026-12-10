@@ -720,16 +720,16 @@ function interceptVerdict(t, r, code) {
 const spokenCode = (code) => code.map((d) => d || 'blank').join(', ');
 
 function resultCard(/** @type {View} */ V, t) {
-  const r = V.result[t], o = OPP[t], words = V.teams[t].words;
+  const r = V.result[t], words = V.teams[t].words;
   const clues = r.clues.map((c, i) => `<li><b>${esc(r.code[i])}</b>${esc(c)}${words ? ` <small>(${esc(words[r.code[i] - 1])})</small>` : ''}</li>`);
-  // The intercept is marked for whoever reads it: good news for the other team is bad news for this
-  // one. Someone on the team that tried to intercept sees their own success as a ✓, and their miss as a ✗.
-  const good = V.myTeam === o ? r.icpOk : !r.icpOk;
+  // Each line's mark agrees with its words, the same for everyone: ✓ when the guess was right, ✗ when
+  // it missed. Marking good news for the reader instead put a ✓ by "Cobalt … missed" on Coral's
+  // screens, which read as a mistake.
   const intercepted = interceptVerdict(t, r, codeText);
   return `<div class="res t${t}"><h3>${TN[t]}’s code<small>Clues by ${esc(nameOf(V, r.enc))}</small></h3>
     ${ticket(r.code, null, true)}<ul class="rclues">${clues.join('')}</ul>
     <p class="${r.decOk ? 'ok' : 'bad'}">${r.decOk ? '✓' : '✗'} ${decodeVerdict(t, r, codeText)}</p>
-    <p class="${r.intercept ? (good ? 'ok' : 'bad') : 'mute'}">${r.intercept ? `${good ? '✓' : '✗'} ` : ''}${intercepted}</p></div>`;
+    <p class="${r.intercept ? (r.icpOk ? 'ok' : 'bad') : 'mute'}">${r.intercept ? `${r.icpOk ? '✓' : '✗'} ` : ''}${intercepted}</p></div>`;
 }
 
 /**
@@ -1043,11 +1043,10 @@ function replayCard(/** @type {View} */ V, t, r) {
   }).join('');
   const dec = h.decOk ? `${TN[t]} decoded it.` : `${TN[t]} missed it: a fumble.`;
   const icp = !h.intercept ? `${TN[o]} couldn’t intercept in round 1.` : h.icpOk ? `${TN[o]} intercepted it.` : `${TN[o]} didn’t intercept it.`;
-  // the intercept is marked for whoever reads it, as on a round's results (resultCard): good news for the team that made it
-  const good = V.myTeam === o ? h.icpOk : !h.icpOk;
+  // coloured by what the line says, as on a round's results (resultCard): a miss is red, whoever reads it
   return `<div class="rpcard t${t}"><div class="rphead"><h4>${TN[t]}’s code</h4>${ticket(h.code, null, true)}</div>
     <p class="mute">Clues by ${esc(nameOf(V, h.enc))}${h.late ? '. Time ran out, so the picks were locked in as they were' : ''}.</p>
-    <ul class="rpclues">${rows}</ul><p class="${h.decOk ? 'ok' : 'bad'}">${dec}</p><p class="${h.intercept ? (good ? 'ok' : 'bad') : 'mute'}">${icp}</p></div>`;
+    <ul class="rpclues">${rows}</ul><p class="${h.decOk ? 'ok' : 'bad'}">${dec}</p><p class="${h.intercept ? (h.icpOk ? 'ok' : 'bad') : 'mute'}">${icp}</p></div>`;
 }
 
 /**

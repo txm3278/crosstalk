@@ -904,7 +904,7 @@ describe('Crosstalk screens: keeping your place, waits, and the end of a game', 
     assert.match(draw(S, mate, t + 14000), /data-act="takeover">Take over as encryptor/);
   });
 
-  test('an intercept is marked for whoever reads it: good news for the team that made it', () => {
+  test('each result line is marked by what it says, the same for everyone: ✓ for a hit, ✗ for a miss', () => {
     const S = started();
     playThrough(S);
     for (const k of TEAMS) act(S, members(S, k)[0], { type: 'next' });
@@ -917,16 +917,12 @@ describe('Crosstalk screens: keeping your place, waits, and the end of a game', 
       (k === 'B' ? O : [O[1], O[0], O[2]]).forEach((v, i) => act(S, g, { type: 'pick', k: 'intercept', i, v }));
       assert.equal(act(S, g, { type: 'lock' }), null);
     }
-    // Cobalt sees its own intercept, and Coral's miss at its code, as good news
-    assert.match(draw(S, 'p2'), /<p class="ok">✓ Cobalt intercepted it! One intercept for Cobalt\.<\/p>/);
-    assert.match(page(), /<p class="ok">✓ Coral guessed [\d·]+ and missed\.<\/p>/);
-    // and Coral the other way round
-    assert.match(draw(S, 'h'), /<p class="bad">✗ Cobalt intercepted it! One intercept for Cobalt\.<\/p>/);
-    assert.match(page(), /<p class="bad">✗ Coral guessed [\d·]+ and missed\.<\/p>/);
-    // someone watching sees each card as its own team would
+    // Cobalt, Coral and someone watching all see the intercept as a ✓ and the miss as a ✗
     addPlayer(S, 'w', 'Jo');
-    assert.match(draw(S, 'w'), /<p class="bad">✗ Cobalt intercepted it!/);
-    assert.match(page(), /<p class="ok">✓ Coral guessed [\d·]+ and missed\.<\/p>/);
+    for (const who of ['p2', 'h', 'w']) {
+      assert.match(draw(S, who), /<p class="ok">✓ Cobalt intercepted it! One intercept for Cobalt\.<\/p>/);
+      assert.match(page(), /<p class="bad">✗ Coral guessed [\d·]+ and missed\.<\/p>/);
+    }
   });
 
   test('during a game the rules are in the side column, folded away; they stay open once opened', () => {
@@ -1262,19 +1258,16 @@ describe('Crosstalk screens: picking that ends on its own, focus, naming, being 
     assert.match(page(), /Coral’s transmissions <small>Every clue they’ve given, sorted by number\. Their words show once Cobalt has had a go/, 'Coral’s wait for Cobalt’s go');
   });
 
-  test('the replay marks an intercept as good news for the team that made it, as the results do', () => {
+  test('the replay colours an intercept by what the line says, the same for everyone, as the results do', () => {
     const S = started();
     playThrough(S);
     finish(S);
-    replayTo(look(S, 'h'), state.local, { i: 2 }); // Coral intercepted Cobalt's code in round 2
-    assert.match(draw(S, 'h'), /<p class="ok">Coral intercepted it\.<\/p>/);
-    for (const key of Object.keys(state.local)) delete state.local[key];
-    replayTo(look(S, 'p2'), state.local, { i: 2 });
-    assert.match(draw(S, 'p2'), /<p class="bad">Coral intercepted it\.<\/p>/);
     addPlayer(S, 'w', 'Jo');
-    for (const key of Object.keys(state.local)) delete state.local[key];
-    replayTo(look(S, 'w'), state.local, { i: 2 });
-    assert.match(draw(S, 'w'), /<p class="bad">Coral intercepted it\.<\/p>/, 'someone watching sees it as the results card does');
+    for (const who of ['h', 'p2', 'w']) {
+      for (const key of Object.keys(state.local)) delete state.local[key];
+      replayTo(look(S, who), state.local, { i: 2 }); // Coral intercepted Cobalt's code in round 2
+      assert.match(draw(S, who), /<p class="ok">Coral intercepted it\.<\/p>/, who);
+    }
   });
 
   test('anyone can be right back: watching, or waiting for a captain to pick them; and clear it again', () => {
