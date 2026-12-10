@@ -3,9 +3,10 @@
 import { test, describe, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { page } from '../../common/testing/dom-stub.js';
-import { newGame, addPlayer, act, viewFor, members, shiftClock, expire, TEAMS, OPP, TAKEOVER_AFTER, TIMEOUT_CLUE } from '../js/rules.js';
+import { newGame, addPlayer, act, viewFor, members, shiftClock, expire, TEAMS, OPP, TAKEOVER_AFTER, AWAY_AFTER, TIMEOUT_CLUE } from '../js/rules.js';
+import { PACKS } from '../js/words.js';
 import { state, render, cleanView, recapText, pageTitle, trickiestClue, mostIntercepted, resultRecord, resultAgain, notedBefore, pickAction, guessKey,
-  chatScrollTop, focusAfter, forgetOldClues, cluesWritten, spokenResults, spokenNews, replayTo, backNote } from '../js/ui.js';
+  chatScrollTop, focusAfter, forgetOldClues, cluesWritten, spokenResults, spokenNews, replayTo, backNote, cardContent } from '../js/ui.js';
 import { focusClashes } from '../../common/testing/random.js';
 
 /** Draws the screen as player `id` sees it, through the same cleaning as a view from the network. */
@@ -256,6 +257,23 @@ describe('Crosstalk screens', () => {
     assert.match(draw(S, 'p4'), /elphant <span class="mute">\(Elephant\)<\/span> <small class="near">close enough<\/small>/);
   });
 
+  test('at the end, the picture of the result can be copied too, where the browser can put a picture on the clipboard', () => {
+    const S = started();
+    playThrough(S);
+    Object.assign(S, { phase: 'over', winner: 'A', reason: 'Coral intercepted two codes.' });
+    assert.match(draw(S, 'p2'), /data-act="card">Share a picture of the result<\/button>\s*<span/, 'no copy button without a clipboard for pictures');
+    const real = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { write: async () => {} } } });
+    /** @type {any} */ (globalThis).ClipboardItem = class {};
+    try {
+      assert.match(draw(S, 'p2'), /data-act="card">Share a picture of the result<\/button><button class="btn ghost" data-act="cardcopy">Copy the picture<\/button>/);
+    } finally {
+      if (real) Object.defineProperty(globalThis, 'navigator', real);
+      else delete /** @type {any} */ (globalThis).navigator;
+      delete /** @type {any} */ (globalThis).ClipboardItem;
+    }
+  });
+
   test('at the end, the game recap lists each team’s words with their clues, ready to copy', () => {
     const S = started();
     playThrough(S);
@@ -353,7 +371,7 @@ describe('Crosstalk screens', () => {
     assert.equal(act(S, g, { type: 'pick', k: 'decode', i: 0, v: S.teams.A.code[0] }), null);
     assert.match(draw(S, g), /1 of 3 picked/);
     S.teams.A.code.forEach((v, i) => act(S, g, { type: 'pick', k: 'decode', i, v }));
-    assert.match(draw(S, g), /3 of 3 picked<\/span><button class="btn team tA" data-act="lock">Lock in<span class="wide"> our answers<\/span>/);
+    assert.match(draw(S, g), /3 of 3 picked<\/span><button class="btn team tA" data-act="lock">Lock in<span class="wide">&nbsp;our answers<\/span>/);
     assert.equal(act(S, g, { type: 'lock' }), null);
     assert.match(draw(S, g), /<span class="prog" id="lockprog" tabindex="-1">Locked in<\/span><button class="btn ghost" data-act="unlock">/);
     // the encryptor leaves locking in to their teammates, so has no bar
@@ -903,7 +921,7 @@ describe('Crosstalk screens: keeping your place, waits, and the end of a game', 
     assert.match(draw(S, mate, t + 14000), /data-act="takeover">Take over as encryptor/);
   });
 
-  test('an intercept is marked for whoever reads it: good news for the team that made it', () => {
+  test('each result line is marked by what it says, the same for everyone: ✓ for a hit, ✗ for a miss', () => {
     const S = started();
     playThrough(S);
     for (const k of TEAMS) act(S, members(S, k)[0], { type: 'next' });
@@ -916,16 +934,15 @@ describe('Crosstalk screens: keeping your place, waits, and the end of a game', 
       (k === 'B' ? O : [O[1], O[0], O[2]]).forEach((v, i) => act(S, g, { type: 'pick', k: 'intercept', i, v }));
       assert.equal(act(S, g, { type: 'lock' }), null);
     }
-    // Cobalt sees its own intercept, and Coral's miss at its code, as good news
-    assert.match(draw(S, 'p2'), /<p class="ok">✓ Cobalt intercepted it! One intercept for Cobalt\.<\/p>/);
-    assert.match(page(), /<p class="ok">✓ Coral guessed [\d·]+ and missed\.<\/p>/);
-    // and Coral the other way round
-    assert.match(draw(S, 'h'), /<p class="bad">✗ Cobalt intercepted it! One intercept for Cobalt\.<\/p>/);
-    assert.match(page(), /<p class="bad">✗ Coral guessed [\d·]+ and missed\.<\/p>/);
-    // someone watching sees each card as its own team would
+    // Cobalt, Coral and someone watching all see the intercept as a ✓ and the miss as a ✗,
+    // each on the card of the team that tried it, after that team's own decoding
     addPlayer(S, 'w', 'Jo');
-    assert.match(draw(S, 'w'), /<p class="bad">✗ Cobalt intercepted it!/);
-    assert.match(page(), /<p class="ok">✓ Coral guessed [\d·]+ and missed\.<\/p>/);
+    for (const who of ['p2', 'h', 'w']) {
+      const html = draw(S, who);
+      const card = (t) => html.slice(html.indexOf(`<div class="res t${t}">`)).split('<div class="res ')[1];
+      assert.match(card('B'), /<p class="ok">✓ Cobalt decoded it\.<\/p>\s*<p class="ok">✓ Cobalt intercepted Coral’s code! One intercept for Cobalt\.<\/p>/);
+      assert.match(card('A'), /<p class="ok">✓ Coral decoded it\.<\/p>\s*<p class="bad">✗ Coral guessed [\d·]+ for Cobalt’s code and missed\.<\/p>/);
+    }
   });
 
   test('during a game the rules are in the side column, folded away; they stay open once opened', () => {
@@ -1141,8 +1158,8 @@ describe('Crosstalk screens: progress, away, captains, naming, the replay and th
     playThrough(S);
     const said = spokenResults(look(S, 'p2'));
     const code = (t) => S.teams[t].code.join(', ');
-    assert.equal(said, `Round 1 results. Cobalt’s code was ${code('B')}, with clues by Pat. Cobalt decoded it. Coral couldn’t intercept in round 1. `
-      + `Coral’s code was ${code('A')}, with clues by Host. Coral decoded it. Cobalt couldn’t intercept in round 1.`);
+    assert.equal(said, `Round 1 results. Cobalt’s code was ${code('B')}, with clues by Pat. Cobalt decoded it. Cobalt couldn’t intercept in round 1. `
+      + `Coral’s code was ${code('A')}, with clues by Host. Coral decoded it. Coral couldn’t intercept in round 1.`);
     draw(S, 'p2');
     // what render() announced: dom.js keeps one live region, which the stand-in for the page hands out for every new element
     assert.equal(globalThis.document.createElement('div').textContent, said, 'what render() announces');
@@ -1261,19 +1278,16 @@ describe('Crosstalk screens: picking that ends on its own, focus, naming, being 
     assert.match(page(), /Coral’s transmissions <small>Every clue they’ve given, sorted by number\. Their words show once Cobalt has had a go/, 'Coral’s wait for Cobalt’s go');
   });
 
-  test('the replay marks an intercept as good news for the team that made it, as the results do', () => {
+  test('the replay colours an intercept by what the line says, the same for everyone, as the results do', () => {
     const S = started();
     playThrough(S);
     finish(S);
-    replayTo(look(S, 'h'), state.local, { i: 2 }); // Coral intercepted Cobalt's code in round 2
-    assert.match(draw(S, 'h'), /<p class="ok">Coral intercepted it\.<\/p>/);
-    for (const key of Object.keys(state.local)) delete state.local[key];
-    replayTo(look(S, 'p2'), state.local, { i: 2 });
-    assert.match(draw(S, 'p2'), /<p class="bad">Coral intercepted it\.<\/p>/);
     addPlayer(S, 'w', 'Jo');
-    for (const key of Object.keys(state.local)) delete state.local[key];
-    replayTo(look(S, 'w'), state.local, { i: 2 });
-    assert.match(draw(S, 'w'), /<p class="bad">Coral intercepted it\.<\/p>/, 'someone watching sees it as the results card does');
+    for (const who of ['h', 'p2', 'w']) {
+      for (const key of Object.keys(state.local)) delete state.local[key];
+      replayTo(look(S, who), state.local, { i: 2 }); // Coral intercepted Cobalt's code in round 2
+      assert.match(draw(S, who), /<p class="ok">Coral intercepted it\.<\/p>/, who);
+    }
   });
 
   test('anyone can be right back: watching, or waiting for a captain to pick them; and clear it again', () => {
@@ -1412,5 +1426,169 @@ describe('Crosstalk screens: picking that ends on its own, focus, naming, being 
     spokenNews(look(T, 'w'), W);
     assert.equal(act(T, 'h', { type: 'showwords', team: 'A' }), null);
     assert.match(spokenNews(look(T, 'w'), W), /^Cobalt missed its go at naming Coral’s words\. Coral’s words are out: /);
+  });
+});
+
+describe('Crosstalk screens: away by itself, who writes next, the rounds at the end, and the word packs', () => {
+  /** A player's page goes out of sight `ago` ms back, as net.js marks it; the host notes when as it sends views. */
+  const lookAway = (S, id, ago = 0) => {
+    delete S.players[id].elsewhere;
+    viewFor(S, 'h'); // the time starts afresh
+    S.players[id].elsewhere = true;
+    viewFor(S, 'h', Date.now() - ago);
+  };
+  /** One player's row in the lists of players, by name. */
+  const row = (html, name) => html.split('<li').find((x) => x.includes(`>${name}</span>`)) || '';
+
+  test('who writes next: a badge in the list of players for everyone, and a line for the team at the round’s results', () => {
+    const S = started();
+    addPlayer(S, 'w', 'Lu'); // watching
+    S.players.p3.name = '<i>Sam</i>';
+    for (const id of ['h', 'p2', 'w']) {
+      const html = draw(S, id);
+      assert.match(row(html, '&lt;i&gt;Sam&lt;/i&gt;'), /<em class="next" title="Next to write Coral’s clues: [^"]+">writes next<\/em>/, id);
+      assert.match(row(html, 'Alex'), /<em class="next" title="Next to write Cobalt’s clues: [^"]+">writes next<\/em>/, id);
+      assert.ok(!row(html, 'Host').includes('writes next'), 'this round’s encryptor isn’t next');
+      assert.ok(!html.includes('<i>Sam</i>'), 'names are escaped');
+    }
+    playThrough(S);
+    assert.match(draw(S, 'p3'), /<p class="nextup">Next round, you write your team’s clues\.<\/p>/);
+    assert.match(draw(S, 'h'), /<p class="nextup">Next round, &lt;i&gt;Sam&lt;\/i&gt; writes your team’s clues\.<\/p>/);
+    assert.match(draw(S, 'p2'), /<p class="nextup">Next round, Alex writes your team’s clues\.<\/p>/);
+    assert.ok(!draw(S, 'w').includes('class="nextup"'), 'someone watching has the badges');
+    // it skips anyone away
+    assert.equal(act(S, 'p3', { type: 'away', away: true }), null);
+    assert.match(draw(S, 'h'), /Next round, you write your team’s clues\./, 'nobody else on Coral is here');
+  });
+
+  test('who writes next switches by itself as a page out of sight is skipped, with no new view from the host', () => {
+    const S = started();
+    playThrough(S);
+    lookAway(S, 'p3', AWAY_AFTER - 10000); // Sam, next for Coral, has 10 seconds to go
+    let html = draw(S, 'h');
+    assert.match(html, /<p class="nextup">Next round, Sam writes your team’s clues\.<\/p>/);
+    assert.match(row(html, 'Sam'), /writes next/);
+    state.viewAt -= 10000; // ten seconds on, and nothing new has come
+    render();
+    html = page();
+    assert.match(html, /<p class="nextup">Next round, you write your team’s clues\.<\/p>/, 'nobody else on Coral is here');
+    assert.ok(!row(html, 'Sam').includes('writes next'));
+    assert.match(row(html, 'Host'), /writes next/);
+    // a doctored view can't break the screen with it
+    state.view = cleanView({ ...state.view, teams: { ...state.view.teams, A: { ...state.view.teams.A, nextLater: 5 } } });
+    assert.doesNotThrow(render);
+  });
+
+  test('an encryptor left alone by a teammate the game marked away waits a little, and is told why', () => {
+    const S = started();
+    playThrough(S);
+    lookAway(S, 'p4', AWAY_AFTER + 1000);
+    for (const k of TEAMS) assert.equal(act(S, members(S, k)[0], { type: 'next' }), null);
+    assert.equal(S.teams.B.enc, 'p2');
+    for (const k of TEAMS) assert.equal(act(S, S.teams[k].enc, { type: 'clues', clues: ['zqa', 'zqb', 'zqc'] }), null);
+    const html = draw(S, 'p2');
+    assert.match(html, /Your teammates aren’t looking at the game\. If they’re not back in about 20 seconds, you can decode and lock in for your team\./);
+    assert.ok(!html.includes('data-pick="decode"'), 'not yet');
+  });
+
+  test('an encryptor who looked away: teammates can nudge them, and after a couple of minutes take over', () => {
+    const S = started();
+    const enc = S.teams.A.enc, mate = guesser(S, 'A'), name = S.players[enc].name;
+    lookAway(S, enc, 60000);
+    let html = draw(S, mate);
+    assert.match(html, /data-act="nudge" data-team="A">Nudge /, 'a nudge flashes their tab’s title');
+    assert.ok(!html.includes('data-act="takeover"'), 'not yet');
+    assert.ok(!html.includes('data-wait') && !html.includes('for a couple of minutes.</span>'), 'no countdown either: they may be back any moment');
+    lookAway(S, enc, AWAY_AFTER + 1000);
+    html = draw(S, mate);
+    assert.match(html, new RegExp(`${name} hasn’t looked at the game for a couple of minutes\\.</span><button class="btn team tA" data-act="takeover">Take over as encryptor`));
+    assert.match(html, /data-act="nudge" data-team="A">Nudge /, 'the nudge is still there');
+    assert.ok(!draw(S, 'p2').includes('data-act="takeover"'), 'not for the other team');
+    // a teammate who's away is told they can, once they're back
+    assert.equal(act(S, mate, { type: 'away', away: true }), null);
+    assert.match(draw(S, mate), new RegExp(`${name} hasn’t looked at the game for a couple of minutes, so once you’re back you can take over this round’s clues\\.`));
+    assert.match(draw(S, mate), /Tap “I’m back” first, then you can take over as encryptor\./);
+  });
+
+  test('marked away by the game: everyone sees the badge, and looking again brings you back with a word why', () => {
+    const S = started();
+    playThrough(S);
+    const mate = guesser(S, 'A');
+    lookAway(S, mate, AWAY_AFTER + 1000);
+    for (const k of TEAMS) assert.equal(act(S, members(S, k)[0], { type: 'next' }), null);
+    assert.equal(S.round, 2);
+    assert.equal(S.teams.A.enc, 'h', 'nobody else on Coral is here, so the host writes again');
+    const name = S.players[mate].name;
+    assert.match(row(draw(S, 'p2'), name), /<em class="look"[^>]*>💤<\/em><em class="away"[^>]*>away<\/em>/);
+    const before = look(S, mate);
+    delete S.players[mate].elsewhere; // the page is back in sight
+    const after = look(S, mate);
+    assert.equal(after.players[mate].away, false);
+    assert.equal(backNote(before, after), 'Welcome back. This page was out of sight for a couple of minutes, so the game marked you as away until now.');
+    assert.equal(backNote(after, look(S, mate)), null, 'once');
+    assert.match(draw(S, mate), /If the game has been out of sight on your screen for a couple of minutes, you’re marked as away anyway when the next round starts/, 'the rules say so');
+  });
+
+  test('the end of a game shows its rounds in a strip: intercepts, fumbles and the best clue’s round, read out as a list', () => {
+    const S = started();
+    playThrough(S);
+    finish(S); // Coral intercepted in rounds 2 and 3
+    const V = look(S, 'p2');
+    const trick = trickiestClue(V);
+    const html = draw(S, 'p2');
+    const strip = /<section class="strip">[^]*?<\/section>/.exec(html)?.[0] || '';
+    assert.match(strip, /<h3>Round by round<\/h3>/);
+    assert.match(strip, /<div class="srow" style="--n:3"><span><\/span><b class="rn( best)?">1<\/b><b class="rn( best)?">2<\/b><b class="rn( best)?">3<\/b>/);
+    const lanes = /<span class="ln tA">Coral<\/span>(.*?)<span class="ln tB">Cobalt<\/span>(.*?)<\/div>/.exec(strip);
+    const marks = (lane) => [...lane.matchAll(/<span class="cell[^"]*">(.*?)<\/span>/g)].map((m) => m[1].replace(/<i class="mk (\w)"><\/i>/g, '$1'));
+    assert.deepEqual(marks(lanes[1]), ['q', 'i', 'i'], 'Coral’s intercepts, in rounds 2 and 3');
+    assert.deepEqual(marks(lanes[2]), ['q', 'q', 'q']);
+    assert.equal((strip.match(/class="rn best/g) || []).length, 1);
+    assert.match(strip, new RegExp(`<b class="rn best">${trick.r}</b>`), 'the trickiest clue’s round, before anyone votes');
+    assert.match(strip, /<span><i class="mk b"><\/i>Trickiest clue<\/span>/);
+    assert.match(strip, /<div aria-hidden="true"><div class="srow"/, 'screen readers get the list instead');
+    const said = [...strip.matchAll(/<li>(.*?)<\/li>/g)].map((m) => m[1]);
+    assert.deepEqual(said.map((s) => s.replace(/ The trickiest clue came from this round\./, '')), [
+      'Round 1: No intercepts or fumbles.', 'Round 2: Coral intercepted Cobalt’s code.', 'Round 3: Coral intercepted Cobalt’s code.']);
+    assert.match(said[trick.r - 1], /The trickiest clue came from this round\.$/);
+    assert.deepEqual(focusClashes(html), []);
+    // a vote moves it, with a pop (fresh() in dom.js), but not on a first look
+    assert.ok(!strip.includes('rn best new'));
+    assert.equal(act(S, 'h', { type: 'vote', clue: 'B:1:0' }), null);
+    const voted = draw(S, 'p2');
+    assert.match(voted, /<b class="rn best new" style="--age:-\d+ms">1<\/b>/);
+    assert.match(voted, /<li>Round 1: No intercepts or fumbles\. The best clue came from this round\.<\/li>/);
+    for (const key of Object.keys(state.local)) delete state.local[key];
+    assert.match(draw(S, 'p2'), /<b class="rn best">1<\/b>/, 'a first look');
+    // the vote moving to the other team's clue from the same round leaves the pill where it is, so it doesn't pop
+    for (const id of ['p2', 'p4']) assert.equal(act(S, id, { type: 'vote', clue: 'A:1:0' }), null);
+    assert.equal(cardContent(look(S, 'p2')).best.t, 'A');
+    assert.match(draw(S, 'p2'), /<b class="rn best">1<\/b>/);
+    // a fumble and an intercept in the same round sit side by side; a long game goes on over more rows, six rounds at most to a row, so a
+    // phone has room for both marks in a round
+    S.teams.A.history[2] = { ...S.teams.A.history[2], decOk: false };
+    for (let r = 4; r <= 7; r++) for (const t of TEAMS) S.teams[t].history.push({ ...S.teams[t].history[0], r });
+    const rowsOf = (drawn) => [...drawn.matchAll(/<div class="srow" style="--n:(\d)">/g)].map((m) => +m[1]);
+    assert.deepEqual(rowsOf(draw(S, 'h')), [4, 3], 'seven rounds');
+    for (let r = 8; r <= 9; r++) for (const t of TEAMS) S.teams[t].history.push({ ...S.teams[t].history[0], r });
+    S.teams.B.history[1] = { ...S.teams.B.history[1], decOk: false };
+    const long = draw(S, 'h');
+    assert.deepEqual(rowsOf(long), [5, 4]);
+    assert.match(long, /<span class="cell tA">(<i class="mk i"><\/i><i class="mk f"><\/i>)<\/span>/);
+    assert.match(long, /<li>Round 2: Coral intercepted Cobalt’s code, and Cobalt fumbled its own code\.<\/li>/);
+    assert.match(long, /<li>Round 3: Coral intercepted Cobalt’s code and fumbled its own\.<\/li>/);
+  });
+
+  test('the waiting room offers every word pack, the newer ones too, with how many words and how hard', () => {
+    const S = newGame('ABCDE', 'h');
+    for (const [id, name] of [['h', 'Host'], ['p2', 'Pat'], ['p3', 'Sam'], ['p4', 'Alex']]) addPlayer(S, id, name);
+    const host = draw(S, 'h');
+    for (const [id, p] of Object.entries(PACKS)) {
+      assert.match(host, new RegExp(`data-pack="${id}"( checked)?>${p.name.replace('&', '&amp;')} <small>${p.words.length}</small>\\s*<em class="lvl ${p.level}"`), id);
+    }
+    for (const id of ['house', 'sports', 'music', 'workshop']) assert.ok(host.includes(`data-pack="${id}"`), id);
+    assert.equal(act(S, 'h', { type: 'settings', packs: ['house', 'workshop'] }), null);
+    assert.match(draw(S, 'p2'), /<b>Words:<\/b> Around the house \(easy\), Workshop &amp; garden \(hard\) \(119 in all\)/);
+    assert.deepEqual(focusClashes(host), []);
   });
 });

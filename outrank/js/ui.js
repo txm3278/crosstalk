@@ -4,7 +4,7 @@
 // Anything another player typed (names, chat) goes through esc() first.
 import {
   SEATS, SPOTS, SPOT_NAMES, OTHER, SEAT_NAMES as SN, SIZE, HAND, HOME, RULES, TIMER_CHOICES, BANK_CHOICES, BANK_GRACE, MATCH_CHOICES, BOT_IDS, BOT_LEVELS, GRADES, legalCells, linked, cellAt, rankOf, suitOf,
-  rankName, cardName, cardLabel, score, boardAfterMoves, botChoice, whyMove, beats, colorOf, moveSpot, dayKey, SUIT_SYMBOLS,
+  rankName, cardName, cardLabel, score, boardAfterMoves, botChoice, whyMove, beats, colorOf, moveSpot, dayKey, SUIT_SYMBOLS, RUN_FROM,
 } from './rules.js';
 import { soundOn } from '../../common/sound.js';
 import { rememberFocus, restoreFocus, announce, holdWhileBusy, coerceView, esc, fresh } from '../../common/dom.js';
@@ -45,7 +45,7 @@ const armed = (key) => armedFor(state.local.arm, key);
 // What the fields of a view may hold, so a doctored view can't put markup on the page or break it (see coerceView).
 export const VIEW_SHAPE = {
   numbers: ['depth', 'held', 'deck', 'discards', 'cell', 'cells', 'round', 'cols', 'games', 'draws', 'won', 'played', 'spaces', 'ts', 'n', 'wait', 'turnIn', 'timer', 'bestOf', 'of', 'need',
-    'nudges', 'nudgeIn', 'acc', 'grades', 'others', 'bank', 'ms', 'due'],
+    'nudges', 'nudgeIn', 'acc', 'grades', 'others', 'bank', 'ms', 'due', 'newRecord'],
   // seat, turn: a color; mySpot, turnAt, upNext, order, nudgeTo, at: a place (with partners, one of four)
   oneOf: {
     seat: SEATS, mySeat: SEATS, turn: SEATS, winner: [...SEATS, 'draw'], phase: ['lobby', 'opening', 'play', 'over'], kind: ['open', 'play', 'discard'], rules: RULES, level: BOT_LEVELS,
@@ -55,7 +55,7 @@ export const VIEW_SHAPE = {
     'mate', 'mateName', 'by'],
   flags: ['online', 'bot', 'left', 'late', 'underdog', 'tiebreak', 'practice', 'declined', 'mayOffer', 'stayOn', 'mayUndo', 'planned', 'partners', 'elsewhere'],
   maps: ['players', 'seats', 'counts', 'down', 'spaces', 'cards', 'names', 'rematch', 'tally', 'banks', 'holds'],
-  groups: ['board', 'opening', 'last', 'log', 'history', 'final', 'stats', 'chat', 'under', 'settings', 'match', 'who', 'better', 'drawOffer', 'plan', 'planGone', 'streak', 'ended'],
+  groups: ['board', 'opening', 'last', 'log', 'history', 'final', 'stats', 'chat', 'under', 'settings', 'match', 'who', 'better', 'drawOffer', 'plan', 'planGone', 'streak', 'ended', 'longest'],
 };
 const CARD = /^(?:[2-9]|1[0-4])[hdsc]$/; // rank 2 to 14 (ace), then the suit
 const realCard = (c) => (typeof c === 'string' && CARD.test(c) ? c : null);
@@ -117,6 +117,10 @@ export function cleanView(view) {
   if (v.streak && (!object(v.streak) || !Object.hasOwn(ids, v.streak.id))) v.streak = null;
   // a run of wins a game ended: someone's, though they may have left the room since
   if (v.ended && (!object(v.ended) || !v.ended.id || !(v.ended.n >= 1))) v.ended = null;
+  // the night's longest run, the same, and how long a run that's just gone past it is: each a run, of two or more
+  const run = (n) => typeof n === 'number' && n >= RUN_FROM;
+  if (v.longest && (!object(v.longest) || !v.longest.id || !run(v.longest.n))) v.longest = null;
+  if (v.newRecord != null && !run(v.newRecord)) v.newRecord = null;
   if (v.drawOffer?.by != null && !Object.hasOwn(ids, v.drawOffer.by)) delete v.drawOffer.by;
   if (v.settings) v.settings.partners = !!v.settings.partners;
   // a place and its color agree (with two players they're the same), so the screen can go by either
@@ -327,8 +331,8 @@ function runTag(/** @type {View} */ V, ids) {
   const n = r ? Math.min(999, Math.floor(r.n) || 0) : 0;
   // noted at every count, none and one too, and the same in both colors' boxes, so the first run to reach two
   // pops in just as later ones do (fresh in dom.js)
-  const pop = fresh(state.local, 'run', r && n >= 2 ? `${r.id}:${n}` : '', { ms: 900 });
-  if (!r || n < 2 || !ids.includes(r.id)) return '';
+  const pop = fresh(state.local, 'run', r && n >= RUN_FROM ? `${r.id}:${n}` : '', { ms: 900 });
+  if (!r || n < RUN_FROM || !ids.includes(r.id)) return '';
   const what = `${n} ${V.settings.bestOf > 1 ? 'matches' : 'games'} in a row`;
   // with partners the pair's run, you first if it's yours
   const people = [r.id, r.mate && V.players[r.mate] ? r.mate : null].filter(Boolean).sort((a, b) => +(b === V.me) - +(a === V.me));
@@ -359,9 +363,10 @@ export function runEndedText(/** @type {View} */ V) {
 /**
  * What screen readers hear after a redraw (render() passes it to announce() in
  * dom.js, which speaks only when it changes): the panel's heading, and with a
- * result, the run of wins the game ended, if it did (runEndedText).
+ * result, the run of wins the game ended, if it did (runEndedText), or the new
+ * record it set (newRecordText).
  */
-export const spokenText = (/** @type {View} */ V, heading = '') => [heading, V.phase === 'over' ? runEndedText(V) : ''].filter(Boolean).join(' ');
+export const spokenText = (/** @type {View} */ V, heading = '') => [heading, V.phase === 'over' ? runEndedText(V) : '', newRecordText(V)].filter(Boolean).join(' ');
 
 /** The line for runEndedText. Whoever ended the run gets confetti as it happens, though not on a first view (see render). */
 function runEnded(/** @type {View} */ V) {
@@ -369,6 +374,78 @@ function runEnded(/** @type {View} */ V) {
   if (!text) return '';
   const f = state.local.runFresh;
   return `<span class="runover${f ? ' new' : ''}"${f ? f.style : ''}>${myColor(V) === V.winner && f ? confetti() : ''}${esc(text)}</span>`;
+}
+
+/** Games or matches, as a run of wins counts them while matches are (or aren't) being played. */
+const runUnit = (/** @type {View} */ V) => (V.settings.bestOf > 1 ? 'matches' : 'games');
+
+/**
+ * Winner stays on, after a game that took a run past the night's longest run
+ * before it: a line for the result, as plain text ('' if it didn't). A run
+ * that's already the longest goes on growing without saying so again.
+ */
+export function newRecordText(/** @type {View} */ V) {
+  const n = V.newRecord;
+  if (!n || V.phase !== 'over' || (V.winner !== 'R' && V.winner !== 'B')) return '';
+  return `A new record: ${Math.min(999, Math.floor(n))} ${runUnit(V)} in a row!`;
+}
+
+/** The line for newRecordText. It pops in as it happens, though not on a first view (see render). */
+function newRecord(/** @type {View} */ V) {
+  const text = newRecordText(V);
+  if (!text) return '';
+  const f = state.local.recordFresh;
+  return `<span class="newrecord${f ? ' new' : ''}"${f ? f.style : ''}>${esc(text)}</span>`;
+}
+
+/** Whether the run of wins going on is the night's longest, or as long as it and by the same people. */
+function runIsLongest(/** @type {View} */ V) {
+  const r = V.streak, l = V.longest;
+  return !!r && !!l && r.id === l.id && (r.mate || null) === (l.mate || null) && Math.floor(r.n) === Math.floor(l.n);
+}
+
+/**
+ * Winner stays on: the night's longest run, for the waiting room and the
+ * result, as HTML: "Longest run tonight: Ana, 4 games." With partners, both
+ * names. Names come with it, so someone who's left is still named. '' when
+ * there's none yet, or when it's the run going on, which says so itself (see
+ * lineView).
+ */
+function longestLine(/** @type {View} */ V) {
+  const l = V.longest;
+  if (!l || runIsLongest(V)) return '';
+  const name = (id, fallback) => (id === V.me ? 'You' : esc(V.players[id]?.name || fallback || 'Someone'));
+  const ids = [[l.id, l.name], ...(l.mate ? [[l.mate, l.mateName]] : [])].sort((a, b) => +(b[0] === V.me) - +(a[0] === V.me));
+  return `Longest run tonight: ${ids.map(([id, fallback]) => name(id, fallback)).join(' and ')}, ${esc(Math.min(999, Math.floor(l.n)))} ${runUnit(V)}.`;
+}
+
+/**
+ * Winner stays on: a heads-up for whoever is about to face the holder of a run
+ * of RUN_FROM wins or more, so they know there's a run to end: in the waiting
+ * room and after a game, for the next one, and in the opening of the game
+ * itself. Only on the challenger's own screen (with partners, on both of the
+ * pair's), naming their partner, or the practice bot if that's who it is. Not
+ * in the daily deal, which isn't part of the run. Plain text, '' for anyone else.
+ */
+export function stakeText(/** @type {View} */ V) {
+  const r = V.settings.stayOn && !V.daily ? V.streak : null;
+  const n = r ? Math.min(999, Math.floor(r.n) || 0) : 0;
+  if (!r || n < RUN_FROM || !V.mySeat || !['lobby', 'over', 'opening'].includes(V.phase)) return '';
+  if (V.players[r.id]?.seat !== OTHER[V.mySeat]) return '';
+  const holders = [r.id, r.mate && V.players[r.mate] ? r.mate : null].filter(Boolean).map((id) => nameOf(V, id));
+  // with partners, the other of your color, if anyone sits there yet
+  const by = spotsNow(V).find((s) => colorOf(s) === V.mySeat && s !== V.mySpot);
+  const mate = by ? V.seats[by] : null;
+  const together = mate && V.players[mate] ? ` with ${V.players[mate].bot ? 'the practice bot' : nameOf(V, mate)}` : '';
+  const now = V.phase === 'opening';
+  const which = V.settings.bestOf > 1 ? (now ? 'this match' : 'the match') : now ? 'this game' : 'the next game';
+  return `Win ${which}${together} to end ${holders.join(' and ')}’s run of ${n} ${runUnit(V)} in a row.`;
+}
+
+/** The line for stakeText, with the header's crown. */
+function stakeLine(/** @type {View} */ V) {
+  const text = stakeText(V);
+  return text ? `<p class="stake"><span aria-hidden="true">♛ </span>${esc(text)}</p>` : '';
 }
 
 // ---------------------------------------------------------------- match
@@ -660,9 +737,10 @@ const PARTNERS_TURNS = 'With partners, the lower opening card’s Red 2 or Black
 const ordinal = (n) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th'}`;
 
 /**
- * Winner stays on: who holds the table and how many they've won in a row,
- * who's in line to play next, and for someone watching, a button to get in
- * line or leave it. After a game, who comes on in the loser's place.
+ * Winner stays on: who holds the table and how many they've won in a row, the
+ * night's longest run, who's in line to play next, and for someone watching, a
+ * button to get in line or leave it. After a game, who comes on in the loser's
+ * place. For whoever is about to face a run, a heads-up first (stakeLine).
  */
 function lineView(/** @type {View} */ V) {
   if (!V.settings.stayOn) return '';
@@ -674,8 +752,11 @@ function lineView(/** @type {View} */ V) {
     // with partners, the pair holds the table together
     const mate = V.streak.mate && V.players[V.streak.mate] ? V.streak.mate : null;
     const plural = !!mate || V.streak.id === V.me;
-    parts.push(`${who(V.streak.id)}${mate ? ` and ${mate === V.me ? 'you' : who(mate)}` : ''} ${plural ? 'have' : 'has'} won ${what}.`);
+    const best = runIsLongest(V) ? ', the longest run tonight' : '';
+    parts.push(`${who(V.streak.id)}${mate ? ` and ${mate === V.me ? 'you' : who(mate)}` : ''} ${plural ? 'have' : 'has'} won ${what}${best}.`);
   }
+  const longest = longestLine(V);
+  if (longest) parts.push(longest);
   // after a game: whoever came on in the loser's place
   if (V.phase === 'over' && V.final) {
     for (const s of spotsNow(V)) {
@@ -694,7 +775,7 @@ function lineView(/** @type {View} */ V) {
   const button = !watching ? ''
     : mine >= 0 ? '<button class="btn ghost sm" id="linebtn" data-act="line" data-v="leave">Leave the line</button>'
       : '<button class="btn team sm" id="linebtn" data-act="line" data-v="join">Get in line to play</button>';
-  return `<div class="stayon"><p><b>Winner stays on.</b> ${parts.join(' ')}</p>${button}</div>`;
+  return `<div class="stayon">${stakeLine(V)}<p><b>Winner stays on.</b> ${parts.join(' ')}</p>${button}</div>`;
 }
 
 /** A match with a game played and no winner yet: a new length would throw its score away. */
@@ -828,7 +909,7 @@ function opening(/** @type {View} */ V) {
     const partner = V.seats[mine];
     const down = V.opening.down[mine] != null;
     const text = `${down ? '' : signal()}${partner ? esc(nameOf(V, partner)) : 'Your partner'} ${down ? 'has placed' : 'places'} ${SN[mine]}’s opening card. If ${SN[mine]}’s is the lower card, you make the first move, from your own hand: nobody else sees it, your partner included.`;
-    return `<h2>Opening cards</h2><p class="mute">${text}</p>${turnClock(V)}${nudgeLine(V)}${drawLine(V)}${opponentNote(V)}${first ? '' : lastMove(V)}
+    return `<h2>Opening cards</h2><p class="mute">${text}</p>${stakeLine(V)}${turnClock(V)}${nudgeLine(V)}${drawLine(V)}${opponentNote(V)}${first ? '' : lastMove(V)}
       ${boardView(V)}
       <div class="handbar">${handView(V, false)}</div>
       ${gameOptions(V)}`;
@@ -843,7 +924,7 @@ function opening(/** @type {View} */ V) {
   const selected = state.local.selected;
   const again = !placed && state.local.pending && selected ? ` Tap the space again to place the ${short(selected)} there.` : '';
   return `<h2>${placed ? 'Card placed' : first ? 'Choose your opening card' : 'Tie: choose again'}</h2>
-    <p class="mute">${text}${again}</p>${turnClock(V)}${nudgeLine(V)}${drawLine(V)}${opponentNote(V)}${placed ? '' : hintLine(V)}${first ? '' : lastMove(V)}
+    <p class="mute">${text}${again}</p>${stakeLine(V)}${turnClock(V)}${nudgeLine(V)}${drawLine(V)}${opponentNote(V)}${placed ? '' : hintLine(V)}${first ? '' : lastMove(V)}
     ${boardView(V, { openSpots: placed ? [] : spots })}
     <div class="handbar">${handView(V, !placed)}
       ${placed || cols.length !== 1 ? '' : `<button id="placecard" class="btn team steady s${mine}" data-act="open" data-col="${esc(cols[0])}" ${selected ? '' : 'disabled'}>${steady(`Place ${selected ? 'the ' + short(selected) : 'a card'} face down`, 'Place the 10♦ face down')}</button>`}
@@ -1240,7 +1321,7 @@ function over(/** @type {View} */ V) {
   const replay = replayView(V);
   const daily = V.daily ? `<p class="dailytag">${dailyLine(V.daily)}</p>` : '';
   return `<div class="banner ${w === 'draw' ? '' : 's' + esc(w)}">${mine && mine === w ? confetti() : ''}<h2>${title}</h2>${lost ? '<p class="lost">You lost.</p>' : ''}<p>${esc(V.reason)}</p>
-      ${V.underdog ? '<span class="underdog">Underdog finish: won on a 2 or a 3!</span>' : ''}${runEnded(V)}${m?.champ ? matchLine(V) : ''}${daily}</div>
+      ${V.underdog ? '<span class="underdog">Underdog finish: won on a 2 or a 3!</span>' : ''}${runEnded(V)}${newRecord(V)}${m?.champ ? matchLine(V) : ''}${daily}</div>
     ${midMatch ? matchLine(V) : ''}${headToHead(V)}${lineView(V)}
     ${replay ? `${replay.bar}${replay.turns}${replay.text}${replay.board}${replay.chart}` : `${lastMove(V)}${boardView(V)}`}
     ${tallyView(V)}
@@ -1785,7 +1866,7 @@ function endText(/** @type {View['settings']} */ s) {
   const tie = !s.tiebreak ? 'A tie is a draw.' : cutoff ? 'On a tie, fewest discards.' : 'On a tie, most spaces linked to home, then fewest discards.';
   // winner stays on: what happens to the seats after the game, and what starts a run of wins again (rules.js)
   const stay = s.stayOn
-    ? ` Then the ${s.partners ? 'losing pair’s seats go' : 'loser’s seat goes'} to the next in line${s.bestOf > 1 ? ', once a match is won' : ''}. The header shows the winner’s run of wins, and whoever ends a run of three or more gets confetti. A win by the bot, the winner leaving the table, a change to the number of players, or a switch between single games and matches starts the run again.`
+    ? ` Then the ${s.partners ? 'losing pair’s seats go' : 'loser’s seat goes'} to the next in line${s.bestOf > 1 ? ', once a match is won' : ''}. The header shows the winner’s run of wins, and whoever ends a run of three or more gets confetti. A win in a game with a practice bot doesn’t add to a run, but a loss there still ends one. The winner leaving the table${s.partners ? ', a change of partners' : ''}, a change to the number of players, or a switch between single games and matches starts the run again. Whoever is about to face a run of two or more is told there’s a run to end. The waiting room keeps the night’s longest run (single games and matches each have their own), and the result says when a run goes past it.`
     : '';
   return `When ${s.partners ? 'both colors' : 'both'} run out of cards, ${most}. ${tie}${stay}`;
 }
@@ -1944,6 +2025,8 @@ export function render() {
   L.champFresh = fresh(L, 'champ', V.match?.champ ? `${V.match.champ}:${V.match.games}` : '', { ms: 1600 });
   // winner stays on: a run of wins the game just ended, celebrated as it ends (not on a first view of the result)
   L.runFresh = fresh(L, 'ended', V.phase === 'over' && V.ended ? V.gameId : '', { ms: 2600 });
+  // and a run that's just gone past the night's longest
+  L.recordFresh = fresh(L, 'record', V.phase === 'over' && V.newRecord ? V.gameId : '', { ms: 1600 });
 
   const focus = rememberFocus();
   // the chat stays where it was: at the bottom, following new messages, or wherever the player scrolled up to

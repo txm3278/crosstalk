@@ -61,7 +61,9 @@ select{width:auto}
 .notifyme small{font-size:14px}
 .enter.invited>.notifyme{order:0}
 #notifyme[aria-pressed=true],.dk-notify[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
-.marklist{display:flex;flex-wrap:wrap;gap:6px;padding:8px 0 2px}
+/* the symbols in rows of six, as in the picker over a game (MARK_COLUMNS in profile.js), spread across the box */
+.marklist{display:grid;grid-template-columns:repeat(6,minmax(0,52px));justify-content:space-between;gap:6px;padding:8px 0 2px}
+.marklist .markpick{width:100%;height:auto;aspect-ratio:1}
 .markpick{width:44px;height:44px;padding:0;border-radius:12px;border:2px solid var(--line);background:var(--panel);font-size:22px;line-height:1;cursor:pointer}
 .markpick:hover{border-color:color-mix(in srgb,var(--ink) 40%,var(--line))}
 .markpick[aria-pressed=true]{border-color:var(--ink);background:color-mix(in srgb,var(--sun) 40%,var(--panel))}
@@ -124,7 +126,13 @@ select{width:auto}
 
 /* player lists */
 .ppl{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}
-.ppl li{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:4px 8px;min-height:30px}
+/* a row: the dot, the name with its badges, then what the host can do. The name gets the room it
+   needs and the links drop to the next line when they don't fit beside it, rather than a grid giving
+   the links their full width first and squeezing the name and badges into a column. The name's
+   max-width keeps it on the dot's line. */
+.ppl li{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-height:30px}
+.ppl li>.who{flex:1 1 auto;max-width:calc(100% - 17px)}
+.ppl li>.acts{margin-left:auto}
 .ppl li.mute{display:block}
 .who{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;min-width:0}
 .acts{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:0 12px}
@@ -227,8 +235,9 @@ footer{max-width:1220px;margin:0 auto;padding:0 max(5vw,16px) 32px;font-size:14p
 .markbox{padding:20px}
 .markbox h2{margin:0 0 4px;font-size:22px}
 .markbox p{margin:0 0 12px;font-size:15px}
-.markgrid{display:grid;grid-template-columns:repeat(4,52px);gap:8px;justify-content:center}
-.markgrid .markpick{width:52px;height:52px;font-size:26px}
+/* rows of six (MARK_COLUMNS in profile.js, which the arrow keys follow), narrower on the narrowest phones */
+.markgrid{display:grid;grid-template-columns:repeat(6,minmax(0,46px));gap:6px;justify-content:center}
+.markgrid .markpick{width:100%;height:auto;aspect-ratio:1;font-size:24px}
 .markbox .actions{justify-content:flex-end;margin-top:16px}
 /* between games, at the foot of the screen (the dock in overlays.js): "What next?" on a game's result,
    and a row of small buttons, for tonight's standings and notifications. It sits under the reactions
@@ -286,6 +295,24 @@ footer{max-width:1220px;margin:0 auto;padding:0 max(5vw,16px) 32px;font-size:14p
 .nighttables .dk-note{margin:6px 0 0;font-size:14px}
 .nightbox .actions{justify-content:flex-end;margin-top:16px}
 .nightbox .dk-said{margin:8px 0 0;font-size:14px;text-align:right}
+/* the best pair, under the night's games (pairLine in night.js) */
+.nightbox>.nightpair{font-weight:600;padding:8px 12px;border-radius:12px;background:color-mix(in srgb,var(--sun) 35%,var(--panel));overflow-wrap:anywhere}
+/* for the host: names joined into one person, each with Undo, and the way to join two more, folded away
+   (showJoins in overlays.js), as on the home page */
+.nightsame{margin-top:14px;font-size:15px}
+.nightsame .joins{list-style:none;margin:0;padding:0}
+.nightsame .joins li{padding:2px 0;overflow-wrap:anywhere}
+/* a list item, as a summary is to start with, so it keeps the arrow that says it opens; the padding makes it 44px to tap */
+.nightsame summary{cursor:pointer;font-weight:600;display:list-item;padding:10px 0;line-height:24px}
+.nightsame details p{margin:0 0 10px;font-size:14px}
+.nightsame .samerow{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px}
+/* each list with its label, Join with the second: "Count [name]" on one line and "as [name] Join" on the
+   next, wide enough for a long name, and on one line only where there's room for that */
+.nightsame .samepick{display:flex;align-items:center;gap:8px;flex:1 1 13em;min-width:0}
+.nightsame .samepick+.samepick{flex-basis:17em}
+.nightsame select{flex:1 1 auto;min-width:0;max-width:100%}
+.nightsame .samepick .btn{flex:none}
+.nightsame [role=status]{margin:6px 0 0;min-height:1.5em;font-size:14px}
 /* on the landing page after staying behind: where the others went, and a way to join them (setup.js);
    first in the form, invited or not */
 .enter>.joinothers,.enter.invited>.joinothers{order:-1;display:flex;flex-direction:column;align-items:flex-start;gap:10px;padding:12px 14px;border-radius:14px;background:color-mix(in srgb,var(--sun) 35%,var(--panel))}

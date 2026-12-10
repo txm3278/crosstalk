@@ -4,6 +4,7 @@ import { test, describe, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   resetNetwork, dropNext, rawClient, failSignIn, setReleaseDelay, hangConnects, Peer, findPeer, goQuiet, loseSignal, switchTab, JSON_LIMIT,
+  linkedPeers,
 } from '../testing/fake-peer.js';
 import { BUILD } from '../version.js';
 import { keysFor, noteMovedOn } from '../storage.js';
@@ -371,12 +372,14 @@ describe('host hand-off', () => {
     const { H } = await withWes();
     dropNext('handoff-ok');
     H.net.leaveRoom();
+    tick(10); // everyone answers the check
     const first = handingTo(H);
     tick(10000);
     assert.ok(H.view, 'still here');
     assert.match(H.toasts.at(-1), new RegExp(`Couldn’t hand the game to ${first}.*Leave again to go anyway`));
     dropNext('handoff-ok');
     H.net.leaveRoom();
+    tick(10);
     const second = handingTo(H);
     assert.ok(second && second !== first, `tried ${second} after ${first}`);
     tick(10000);
@@ -401,6 +404,11 @@ describe('host hand-off', () => {
     const { H, P } = await room();
     const patId = P.view.me;
     H.net.leaveRoom();
+    assert.match(H.status, /Handing the game on/, 'checking who’s there first');
+    H.net.leaveRoom();
+    assert.ok(H.view, 'still here');
+    assert.match(H.toasts.at(-1), /Still finding someone to hand the game to/);
+    for (let ms = 0; ms < 50 && !/Handing the game to Pat/.test(H.status); ms++) tick(1); // Pat answers
     assert.match(H.status, /Handing the game to Pat/);
     H.net.leaveRoom();
     assert.ok(H.view, 'still here');
@@ -441,6 +449,54 @@ describe('host hand-off', () => {
       assert.equal(b.view.players[wes].elsewhere, true, 'out of sight');
       assert.equal(b.view.players[wes].mark, '🦊');
     }
+  });
+
+  test('a leaving host skips a player whose connection has gone quiet, and the next one gets the game a second later', async () => {
+    const { H, P, W } = await withWes();
+    const [patPeer] = linkedPeers(findPeer(roomPeer)); // Pat joined first
+    P.net.send({ type: 'chat', text: 'back in a sec' }); // Pat was heard from last, so Leave would pick Pat first
+    tick(5);
+    goQuiet(patPeer); // Pat's phone sleeps: nothing gets through, and the host can't tell
+    H.net.leaveRoom();
+    let t = 0;
+    while (W.view?.host !== W.view?.me && t < 10000) {
+      tick(10);
+      t += 10;
+    }
+    assert.equal(W.view.host, W.view.me, 'Wes has the game');
+    assert.ok(t >= 1000 && t < 2500, `after ${t} ms: a second for Pat to answer, not the whole hand-off timeout`);
+    tick(3000);
+    assert.equal(H.view, null, 'the old host left');
+    assert.ok(!H.toasts.some((m) => /Couldn’t hand/.test(m)), 'no hand-off failed');
+    assert.ok(!P.toasts.some((m) => /You’re the host/.test(m)), 'Pat never had it');
+  });
+
+  test('a leaving host hands the game to someone looking at the page before someone whose page is out of sight', async () => {
+    const { H, P, W } = await withWes();
+    P.net.lookAway(true); // Pat's phone is in a pocket, but still answers for now
+    tick(5);
+    P.net.send({ type: 'chat', text: 'brb' }); // and Pat was heard from last
+    tick(5);
+    assert.equal(H.view.players[P.view.me].elsewhere, true);
+    H.net.leaveRoom();
+    tick(10); // everyone answers the check
+    assert.equal(handingTo(H), 'Wes');
+    tick(3000);
+    assert.equal(W.view.host, W.view.me, 'Wes has the game');
+  });
+
+  test('a leaving host whose players all go unanswered hands the game to the first anyway, as before', async () => {
+    const { H } = await withWes();
+    const host = findPeer(roomPeer);
+    for (const p of linkedPeers(host)) goQuiet(p);
+    H.net.leaveRoom();
+    assert.match(H.status, /Handing the game on/);
+    tick(1100);
+    const first = handingTo(H);
+    assert.ok(first, 'tried after the second was up');
+    tick(9000); // the hand-off's own timeout, the last resort
+    assert.ok(H.view, 'still here');
+    assert.match(H.toasts.at(-1), new RegExp(`Couldn’t hand the game to ${first}.*Leave again to go anyway`));
   });
 
   test('a hand-off that times out leaves exactly one host', async () => {
@@ -971,6 +1027,26 @@ describe('the heads-up before the room moves', () => {
     assert.equal(P.offs, 1);
     assert.equal(W.offs, 1);
     assert.equal(H.net.moveRoomNow(), false);
+  });
+
+  test('a host who leaves calls the move off as the check before the hand-off starts, and the room can’t move during it', async () => {
+    const { H, P, W } = await three();
+    const [patPeer] = linkedPeers(findPeer(roomPeer)); // Pat joined first
+    P.net.send({ type: 'chat', text: 'ready' }); // Pat was heard from last, so the check waits for Pat first
+    tick(5);
+    H.net.moveRoom('crosstalk/', 'NEWRM', 5000);
+    tick(4500);
+    goQuiet(patPeer); // Pat's answer won't come, so the check runs its whole second
+    H.net.leaveRoom();
+    assert.match(H.status, /Handing the game on/);
+    tick(10);
+    assert.deepEqual([H.offs, W.offs], [1, 1], 'called off at once, on the host’s page and the others’');
+    tick(600); // the heads-up's time comes during the check
+    assert.equal(H.net.moveRoomNow(), false);
+    assert.equal(H.net.moveRoom('crosstalk/', 'NEWRM', 0), null, 'and no new move can start');
+    tick(3000);
+    assert.deepEqual(W.goes, [], 'nobody is taken anywhere');
+    assert.equal(W.view.host, W.view.me, 'Wes has the game');
   });
 
   test('a game starting during the heads-up calls the move off, on the host’s page and everyone’s', async () => {

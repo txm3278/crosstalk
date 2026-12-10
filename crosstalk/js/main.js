@@ -4,10 +4,10 @@
 import * as net from '../../common/net.js';
 import * as rules from './rules.js';
 import { state, render, clockText, clueWarning, cleanView, recapText, chatTab, pageTitle, resultRecord, resultAgain, notedBefore, pickAction, guessKey, forgetOldClues,
-  cluesWritten, replayTo, cardContent, backNote } from './ui.js';
+  cluesWritten, replayTo, cardContent, backNote, nextChanges } from './ui.js';
 import { clean, clueProblem, TIMEOUT_CLUE, TEAMS } from './rules.js';
 import { makeCardFile, shareFile } from './card.js';
-import { toast, copyText, armed } from '../../common/page.js';
+import { toast, copyText, armed, copyPicture } from '../../common/page.js';
 import { startPage } from '../../common/setup.js';
 import { announceMessage } from '../../common/dom.js';
 import { getAttention, setTitle } from '../../common/attention.js';
@@ -40,9 +40,10 @@ const { confirmThen } = startPage({
     // Each device counts down on its own clock from "ms left" in the view.
     state.deadlineAt = v && v.deadlineIn != null ? Date.now() + v.deadlineIn : null;
     // Waits the host counts: an encryptor's to decode alone, a teammate's to take over from an encryptor
-    // who dropped out, the host's to settle a tiebreak. Redraw as each is over, since the host sends nothing then.
+    // who dropped out, the host's to settle a tiebreak, and until someone out of sight is skipped as next to
+    // write a team's clues (nextLater). Redraw as each is over, since the host sends nothing then.
     const mine = v?.myTeam ? v.teams[v.myTeam] : null;
-    const waits = v ? [mine?.soloIn, mine?.takeoverIn, ...TEAMS.map((t) => v.teams[t]?.awayIn)] : [];
+    const waits = v ? [mine?.soloIn, mine?.takeoverIn, ...TEAMS.flatMap((t) => [v.teams[t]?.awayIn, ...nextChanges(v.teams[t]).map((x) => x.ms)])] : [];
     for (const w of waits) if (w > 0) setTimeout(() => state.view === v && render(), w + 50);
     soundsFor(before, v);
     readOutChat(before, v);
@@ -144,6 +145,20 @@ async function shareCard() {
   } catch {
     card.key = ''; // to try again next time
     toast('Your browser couldn’t make the picture. Copy the game recap instead.');
+  }
+}
+
+/** Puts the picture of the result on the clipboard, to paste into a chat such as Discord. */
+async function copyCard() {
+  const V = state.view;
+  if (V?.phase !== 'over') return;
+  prepareCard(V);
+  try {
+    await copyPicture(card.file);
+    toast('Copied the picture. Paste it into your group chat.');
+  } catch {
+    card.key = ''; // to try again next time
+    toast('Your browser couldn’t copy the picture. Share it or save it instead.');
   }
 }
 
@@ -345,6 +360,7 @@ document.addEventListener('click', (e) => {
     replayTo(state.view, state.local, { op: b.dataset.op, i: +b.dataset.i || 0 });
     render();
   } else if (a === 'card') shareCard();
+  else if (a === 'cardcopy') copyCard();
 });
 
 // Folding sections stay open or shut across redraws: the game as text (for this game), and the rules during a game.

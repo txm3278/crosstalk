@@ -5,7 +5,7 @@ import { resetNetwork, failSignIn, hangConnects, Peer } from '../testing/fake-pe
 import { test, describe, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { MARKS, MARK_NAMES, cleanMark, savedMark, saveMark, markHtml, myMarkButton } from '../profile.js';
+import { MARKS, MARK_NAMES, MARK_COLUMNS, cleanMark, savedMark, saveMark, markHtml, myMarkButton } from '../profile.js';
 import {
   results, noteResult, resultsSummary, resultsCsv, sawItEnd, MAX_RESULTS, isPractice, tonight, nightSummary, NIGHT_GAP, NIGHT_OVER,
   playingAs, onNoted, opponents, headToHead, nameJoins, joinNames, unjoinName, sameAs, withJoins, playedTogether, localDay,
@@ -15,6 +15,7 @@ import { findRoom, PEER_SCRIPT } from '../probe.js';
 import { keepAwake, holdingWakeLock } from '../awake.js';
 import { tallyText, showResults, showTonight, showHeadToHead } from '../home.js';
 import { installDom, h as make } from '../testing/fake-dom.js';
+import { canCopyPicture, copyPicture } from '../page.js';
 
 const tick = (ms) => {
   for (let i = 0; i < ms; i++) mock.timers.tick(1);
@@ -29,6 +30,18 @@ describe('the symbol by your name', () => {
       assert.ok(MARK_NAMES[m], `a name for ${m}`);
     }
     for (const bad of ['', 'x', '<b>', '🦊🦊', null, 5, {}]) assert.equal(cleanMark(bad), '');
+  });
+
+  test('every symbol is offered once, as a single emoji, and the ones from before are all still there', () => {
+    assert.equal(new Set(MARKS).size, MARKS.length);
+    for (const m of MARKS) assert.equal([...m].length, 1, `${m} (${MARK_NAMES[m]}) is one character, with nothing added`);
+    assert.ok(MARKS.includes('🐻'), 'the bear, as asked');
+    assert.equal(MARKS.length % MARK_COLUMNS, 0, 'full rows in the picker');
+    // a room or a browser saved before more were added keeps the symbol it had
+    const before = ['🦊', '🐙', '🦉', '🐢', '🦄', '🐝', '🌵', '🍄', '🌙', '⭐', '🔥', '🍀', '🎲', '🎯', '🎈', '👾'];
+    for (const m of before) assert.equal(cleanMark(m), m);
+    window.localStorage.setItem('gn-mark', JSON.stringify('🦉'));
+    assert.equal(savedMark(), '🦉');
   });
 
   test('a picked symbol is kept for every game, and can be cleared', () => {
@@ -681,5 +694,71 @@ describe('keeping the host’s screen on', () => {
     keepAwake(true, nav, visible);
     await settle();
     assert.equal(nav.requests, 2, 'it can ask again later');
+  });
+});
+
+describe('copying a picture, to paste into a chat', () => {
+  const real = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  /**
+   * A stand-in clipboard: keeps what each write was given, and can refuse the first one.
+   * @param {{ refuse?: string }} [o]
+   */
+  function fakeClipboard({ refuse = '' } = {}) {
+    const writes = [];
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        clipboard: {
+          write: async (items) => {
+            writes.push(items);
+            if (refuse && writes.length === 1) throw Object.assign(new Error('no'), { name: refuse });
+          },
+        },
+      },
+    });
+    /** @type {any} */ (globalThis).ClipboardItem = class {
+      constructor(parts) {
+        this.parts = parts;
+      }
+    };
+    return writes;
+  }
+  afterEach(() => {
+    if (real) Object.defineProperty(globalThis, 'navigator', real);
+    else delete /** @type {any} */ (globalThis).navigator;
+    delete /** @type {any} */ (globalThis).ClipboardItem;
+  });
+
+  test('only where the browser has a clipboard that takes pictures', () => {
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {} });
+    assert.equal(canCopyPicture(), false);
+    fakeClipboard();
+    assert.equal(canCopyPicture(), true);
+  });
+
+  test('the clipboard is asked at once with a PNG to follow, and gets the picture', async () => {
+    const writes = fakeClipboard();
+    const file = new Blob(['picture'], { type: 'image/png' });
+    let ready;
+    const coming = new Promise((r) => {
+      ready = r;
+    });
+    const copied = copyPicture(coming);
+    assert.equal(writes.length, 1, 'asked before the picture is ready, still inside the tap');
+    ready(file);
+    await copied;
+    const png = writes[0][0].parts['image/png'];
+    assert.equal(await png, file);
+  });
+
+  test('a browser that won’t wait for the picture gets it once it’s ready; one that says no is left alone', async () => {
+    let writes = fakeClipboard({ refuse: 'TypeError' });
+    const file = new Blob(['picture'], { type: 'image/png' });
+    await copyPicture(file);
+    assert.equal(writes.length, 2);
+    assert.equal(writes[1][0].parts['image/png'], file);
+    writes = fakeClipboard({ refuse: 'NotAllowedError' });
+    await assert.rejects(copyPicture(file), { name: 'NotAllowedError' });
+    assert.equal(writes.length, 1);
   });
 });

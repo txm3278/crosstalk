@@ -28,6 +28,7 @@ const MAX_DEALT = 2000; // words remembered for not repeating; far more than a n
 export const TIMEOUT_CLUE = '—'; // stands in for a clue that wasn't written in time
 export const NOTE_MAX = 60; // characters per team note
 export const TAKEOVER_AFTER = 20000; // ms an encryptor must be gone before a teammate can take over
+export const AWAY_AFTER = 120000; // ms a player's page must be out of sight before the game treats them as away (see markHidden)
 export const NUDGE_EVERY = 20000; // ms between nudges for the same encryptor
 export const ADD_TIME = 30; // seconds the host's "+30 s" adds to the clock
 export const CLOCK_FROM = ['first', 'start']; // the timer starts when one team finishes a step, or for both teams at its start
@@ -222,12 +223,17 @@ export function newGame(room, hostId) {
     maxRounds: 0, // 0 = no limit
     settings: defaultSettings(),
     deadline: null, // when the timer runs out (host clock, ms), or null
+    cluesInAt: 0, // when (host clock) both teams' clues were in this round and the guessing began (see soloWait)
     paused: null, // ms left on the clock while the host has it paused, or null
     held: false, // the host paused the clock: it stays paused, into the next steps too, until they start it again
     encSeq: 0, // counts encryptor turns; each player's encAt is when they last had one, across games
     seq: 0, // counter that orders players within a team, and numbers chat messages
-    // id → { name, team: 'A' | 'B' | null (watching), online, seq }; away while they're away, and back once acting has brought them back (see the away action)
+    // id → { name, team: 'A' | 'B' | null (watching), online, seq }; away while they're away, and back once acting has brought them back (see the away action);
+    // awayAuto too while the game marked them away because their page was out of sight (markHidden)
     players: {},
+    // player id → when (host clock) the host first saw their page out of sight this time, or since they last did
+    // something (see tidyLooks). Kept with the host, never in a view: only the mark by the name goes out (lookOf).
+    hiddenAt: {},
     teams: { A: newTeam(), B: newTeam() },
     chat: [], // the room-wide channel
     result: null, // the round's reveal, while phase is 'reveal'
@@ -278,13 +284,17 @@ export function normalizeState(S) {
   for (const list of [S.chat, S.teams.A.chat, S.teams.B.chat]) for (const m of list) if (!m.n) m.n = ++S.seq; // saves from before chat was numbered
   // saves from before captains picked teams (a picking with no pool left is over: its players are all on teams)
   if (!S.picking || typeof S.picking !== 'object' || S.phase !== 'lobby' || !Array.isArray(S.picking.pool)) S.picking = null;
+  if (!S.hiddenAt || typeof S.hiddenAt !== 'object') S.hiddenAt = {}; // saves from before the game noticed pages out of sight
+  if (typeof S.cluesInAt !== 'number') S.cluesInAt = 0; // saves from before: long ago, so nobody is waited for
   return S;
 }
 
 /** Moves the game's timestamps onto another browser's clock (after a host hand-off), or past the time the room was closed (a host reopening a saved room). */
 export function shiftClock(S, ms) {
   if (S.deadline) S.deadline += ms;
+  if (S.cluesInAt) S.cluesInAt += ms;
   for (const list of [S.chat, S.teams.A.chat, S.teams.B.chat]) for (const m of list) m.ts += ms;
+  for (const id of Object.keys(S.hiddenAt || {})) S.hiddenAt[id] += ms;
 }
 
 /**
@@ -296,17 +306,33 @@ export const removable = (S, id) => S.phase === 'lobby' || (S.players[id].team =
 
 /**
  * For a teammate of the team's encryptor, while clues are written: ms until they can take over (0 =
- * now), or null while the encryptor is connected. The encryptor must have been gone TAKEOVER_AFTER,
- * so a dropped connection that comes right back (or a host reload) doesn't count.
+ * now), or null while the encryptor is connected and looking at the game. The encryptor must have been
+ * gone TAKEOVER_AFTER, so a dropped connection that comes right back (or a host reload) doesn't count;
+ * or, still connected, have had their page out of sight for AWAY_AFTER, as long as it takes the game
+ * to treat someone as away (markHidden). They aren't marked away, though: the job is theirs until a
+ * teammate takes it, and their clues still count if they come back and send them.
  */
 function takeoverWait(S, T, now) {
   const enc = has(S.players, T.enc) ? S.players[T.enc] : null;
-  if (enc?.online) return enc.away ? 0 : null; // someone who said they'd be right back went on purpose: no need to wait
+  if (enc?.online) {
+    if (enc.away) return 0; // someone who said they'd be right back went on purpose: no need to wait
+    const hid = hiddenFor(S, T.enc, now);
+    return hid === null ? null : Math.max(0, AWAY_AFTER - hid);
+  }
   return enc ? Math.max(0, TAKEOVER_AFTER - (now - (enc.offlineAt ?? 0))) : 0;
 }
 
 /** Whether a player is here to play: connected, and not marked away (see the away action). */
 const isHere = (q) => !!q && q.online && !q.away;
+
+/** How long (ms) a player's page has been out of sight while they're connected (see tidyLooks), or null if it's in sight. */
+function hiddenFor(S, id, now) {
+  const q = has(S.players, id) ? S.players[id] : null;
+  return q?.online && q.elsewhere === true && has(S.hiddenAt, id) ? Math.max(0, now - S.hiddenAt[id]) : null;
+}
+
+/** Whether a player is here to write clues: here (isHere), with their page not out of sight for AWAY_AFTER or more. */
+const present = (S, id, now) => isHere(S.players[id]) && (hiddenFor(S, id, now) ?? 0) < AWAY_AFTER;
 
 /**
  * For an encryptor deciding for their team alone: null while a teammate is
@@ -314,6 +340,10 @@ const isHere = (q) => !!q && q.online && !q.away;
  * TAKEOVER_AFTER (0 = now), so a host reload or a blip doesn't count.
  * With `away`, a teammate who said they'd be right back counts as gone, at once: the round
  * goes on without them. The tiebreak waits for them, though (tbsettle): it has no clock, and it decides the game.
+ * One the game marked away (markHidden) never said so, though: they may just not have looked at the game
+ * for a while, and their tab's title flashes as the clues come in (main.js). While guessing, they count as
+ * gone once the clues have been in TAKEOVER_AFTER, as if they'd dropped out just then, so the encryptor
+ * doesn't get to decode their own code alone straight away while a teammate could still come back to it.
  */
 export function soloWait(S, team, id, now, away = false) {
   let wait = 0;
@@ -321,7 +351,8 @@ export function soloWait(S, team, id, now, away = false) {
     if (m === id) continue;
     const q = S.players[m];
     if (q.online && !(away && q.away)) return null;
-    if (!q.online) wait = Math.max(wait, TAKEOVER_AFTER - (now - (q.offlineAt ?? 0)));
+    const since = !q.online ? (q.offlineAt ?? 0) : q.awayAuto && S.phase === 'guess' ? S.cluesInAt : null;
+    if (since !== null) wait = Math.max(wait, TAKEOVER_AFTER - (now - since));
   }
   return wait;
 }
@@ -330,8 +361,9 @@ export function soloWait(S, team, id, now, away = false) {
 function soloProblem(S, team, id, now, whenOnline) {
   const wait = soloWait(S, team, id, now, true);
   if (wait === null) return whenOnline;
-  if (wait > 0) return `Your teammates only just dropped out. If they’re not back in ${Math.ceil(wait / 1000)} seconds, you can decide for your team.`;
-  return null;
+  if (wait <= 0) return null;
+  const dropped = members(S, team).every((m) => m === id || !S.players[m].online);
+  return `Your teammates ${dropped ? 'only just dropped out' : 'aren’t looking at the game'}. If they’re not back in ${Math.ceil(wait / 1000)} seconds, you can decide for your team.`;
 }
 
 /** Player ids on a team (or watching, with team null), in the order they joined it. */
@@ -359,17 +391,59 @@ export function addPlayer(S, id, name) {
 
 /**
  * Whoever on the team has gone longest without being encryptor (in this game
- * or an earlier one): players who are here first (online, and not away), then
- * anyone online, then anyone; ties go to who joined the team first. `not` leaves
- * one player out (someone passing).
+ * or an earlier one): players who are here first (online, not away, and with
+ * their page not out of sight for AWAY_AFTER: present), then anyone online, then
+ * anyone; ties go to who joined the team first. `not` leaves one player out
+ * (someone passing). Nothing secret goes into it, so every view can say who
+ * writes each team's clues next (viewFor).
  */
-function nextEncryptor(S, team, not = null) {
+function nextEncryptor(S, team, now, not = null) {
   const m = members(S, team).filter((id) => id !== not);
-  const here = m.filter((id) => isHere(S.players[id]));
+  const here = m.filter((id) => present(S, id, now));
   const online = m.filter((id) => S.players[id].online);
   const pool = here.length ? here : online.length ? online : m;
   const at = (id) => S.players[id].encAt || 0;
   return pool.reduce((best, id) => (best === null || at(id) < at(best) ? id : best), null);
+}
+
+/**
+ * Who'll write the team's clues next round later on, if nothing else changes: as someone's page passes
+ * AWAY_AFTER out of sight, they're no longer present, so nextEncryptor can pick someone else with nobody doing
+ * anything, and nothing sends a new view then. [{ ms, id }]: from `ms` after now it's `id`, soonest first, each
+ * a change from the one before. Each page counts these down on its own clock and redraws as each is due
+ * (main.js), so "writes next" never names someone the round won't pick. Like nextEncryptor, nothing secret.
+ */
+function nextLater(S, team, now) {
+  const due = members(S, team)
+    .map((id) => (isHere(S.players[id]) ? hiddenFor(S, id, now) : null))
+    .filter((hid) => hid !== null && hid < AWAY_AFTER)
+    .map((hid) => AWAY_AFTER - hid)
+    .sort((a, b) => a - b);
+  const later = [];
+  let was = nextEncryptor(S, team, now);
+  for (const ms of new Set(due)) {
+    const id = nextEncryptor(S, team, now + ms);
+    if (id !== was) later.push({ ms, id });
+    was = id;
+  }
+  return later;
+}
+
+/**
+ * Away by itself: as a round's encryptors are picked, anyone on the team whose page has been out of sight
+ * for AWAY_AFTER is marked as away, as if they'd tapped "Be right back", so the job doesn't go to someone
+ * who isn't there to do it, and the round doesn't wait on them (bothReady; an encryptor they leave alone
+ * waits a little once the clues are in, though, see soloWait). awayAuto says the game
+ * did it, so they're back as soon as their page is in sight again (tidyLooks). Only as a round starts: never
+ * someone part way through writing clues, whose job a teammate can take over instead (takeoverWait).
+ */
+function markHidden(S, team, now) {
+  for (const id of members(S, team)) {
+    const q = S.players[id];
+    if (q.away || (hiddenFor(S, id, now) ?? 0) < AWAY_AFTER) continue;
+    q.away = true;
+    q.awayAuto = true;
+  }
 }
 
 /** Makes `id` the team's encryptor for this round, and notes the turn for choosing later encryptors. */
@@ -408,7 +482,8 @@ function startRound(S, now) {
   S.predRound = null;
   for (const k of TEAMS) {
     const T = S.teams[k];
-    setEncryptor(S, T, nextEncryptor(S, k));
+    markHidden(S, k, now);
+    setEncryptor(S, T, nextEncryptor(S, k, now));
     dealCode(T);
     T.clues = null;
     T.draft = { decode: [0, 0, 0], intercept: [0, 0, 0] };
@@ -483,13 +558,37 @@ function skipGoneNaming(S, now) {
 }
 
 /**
+ * Who's looking (common/looking.js): the network code marks a player whose page is out of sight with
+ * `elsewhere`, and clears it when the page is back in sight (or they go offline), without an action. So the
+ * game notes when it first sees each connected player's page out of sight (S.hiddenAt), to tell when it has
+ * been AWAY_AFTER (markHidden, takeoverWait), and forgets it once the page is in sight again. Someone
+ * offline keeps theirs: a phone that drops the connection while out of sight is still out of sight. Anyone
+ * the game marked away for it is back as soon as their page is in sight, and told why (myBack).
+ */
+function tidyLooks(S, now) {
+  for (const id of Object.keys(S.hiddenAt)) if (!has(S.players, id)) delete S.hiddenAt[id];
+  for (const id of Object.keys(S.players)) {
+    const q = S.players[id];
+    if (!q.online) continue;
+    if (q.elsewhere === true) {
+      if (!has(S.hiddenAt, id)) S.hiddenAt[id] = now;
+      continue;
+    }
+    delete S.hiddenAt[id];
+    if (q.awayAuto) comeBack(q, 'look');
+  }
+}
+
+/**
  * Puts right what changes without an action. The network code drops players who leave the waiting room
  * and marks players offline, then sends everyone new views; so before and after each action, and before
  * each view, the captains' picking lets go of anyone who has gone, and after a game, a team with nobody
  * here misses its go at naming the other team's words. Nobody is shown a picking that has lost a captain
- * or has nobody left to pick, nor waits for ever on a team that has gone.
+ * or has nobody left to pick, nor waits for ever on a team that has gone. And the game keeps up with
+ * whose page is out of sight (tidyLooks).
  */
 function tidy(S, now) {
+  tidyLooks(S, now);
   tidyPicking(S);
   skipGoneNaming(S, now);
 }
@@ -599,6 +698,7 @@ export function expire(S, now = Date.now()) {
       if (!T.clues) T.clues = [TIMEOUT_CLUE, TIMEOUT_CLUE, TIMEOUT_CLUE];
     }
     S.phase = 'guess';
+    S.cluesInAt = now;
     stepClock(S, now);
     return true;
   }
@@ -1080,7 +1180,7 @@ const ACTIONS = {
     if (phase === 'clue') {
       for (const t of TEAMS) {
         const X = S.teams[t];
-        if (X.enc === target && !X.clues) newEncryptor(S, X, nextEncryptor(S, t, null), now);
+        if (X.enc === target && !X.clues) newEncryptor(S, X, nextEncryptor(S, t, now), now);
       }
     }
   },
@@ -1142,26 +1242,29 @@ const ACTIONS = {
     T.clues = c;
     if (TEAMS.every((t) => S.teams[t].clues)) {
       S.phase = 'guess';
+      S.cluesInAt = now;
       stepClock(S, now);
     } else startClock(S, now);
   },
 
-  // A teammate writes the clues instead of an encryptor who dropped out or is away (takeoverWait). Not someone
-  // who's away themselves: they'd be the encryptor while still marked as not here.
+  // A teammate writes the clues instead of an encryptor who dropped out, is away, or hasn't looked at the game
+  // for a while (takeoverWait). Not someone who's away themselves: they'd be the encryptor while still marked as not here.
   takeover(S, a, { id, p, T, phase, now }) {
     if (phase !== 'clue' || !T || T.clues) return 'You can’t take over right now.';
     if (T.enc === id) return;
     if (p.away) return 'Tap “I’m back” first.';
     const wait = takeoverWait(S, T, now);
     if (wait === null) return 'Your encryptor is still connected.';
-    if (wait > 0) return `${S.players[T.enc].name} only just dropped out. If they’re not back in ${Math.ceil(wait / 1000)} seconds, you can take over.`;
+    const secs = Math.ceil(wait / 1000), name = S.players[T.enc].name;
+    if (wait > 0 && S.players[T.enc].online) return `If ${name} still isn’t looking at the game in ${secs} seconds, you can take over.`;
+    if (wait > 0) return `${name} only just dropped out. If they’re not back in ${secs} seconds, you can take over.`;
     newEncryptor(S, T, id, now);
   },
 
   pass(S, a, { id, k, T, phase, now }) {
     if (phase !== 'clue' || !T || T.enc !== id || T.clues) return 'You can’t pass right now.';
-    const next = nextEncryptor(S, k, id);
-    if (!next || !isHere(S.players[next])) return 'No teammate is here to pass to.';
+    const next = nextEncryptor(S, k, now, id);
+    if (!next || !present(S, next, now)) return 'No teammate is here to pass to.';
     newEncryptor(S, T, next, now);
   },
 
@@ -1198,13 +1301,15 @@ const ACTIONS = {
   // and a teammate who comes back can take it over at once (takeoverWait), if they choose to. Away teammates
   // don't hold up an encryptor deciding alone (soloWait), nor the game moving on after a round's results
   // (bothReady). After a game, a team that's all away misses its go at naming the other team's words (tidy).
+  // Tapping it while the game has you marked away (markHidden) makes it yours: you stay away until you say.
   away(S, a, { id, p, k, T, phase, now }) {
     if (typeof a.away !== 'boolean') return 'Unknown setting.';
     if (a.away) p.away = true;
     else delete p.away;
+    delete p.awayAuto;
     if (a.away && phase === 'clue' && T && !T.clues && T.enc === id) {
-      const next = nextEncryptor(S, k, id);
-      if (next && isHere(S.players[next])) newEncryptor(S, T, next, now);
+      const next = nextEncryptor(S, k, now, id);
+      if (next && present(S, next, now)) newEncryptor(S, T, next, now);
     }
     if (phase === 'reveal' && S.settings.pause && bothReady(S)) moveOn(S, now);
   },
@@ -1456,12 +1561,15 @@ const ACTIONS = {
  * or the clues). Each says what brought them back, for their view (myBack). Not one their page sent without
  * them doing anything ({ auto: true }): the clues typed so far when the clock runs out, or the count put right
  * after a reload. Nor one its handler says showed nobody doing anything (NOTHING).
+ * Someone the game marked away because their page was out of sight is back as their page comes back in
+ * sight, without an action: the why is then 'look' (tidyLooks).
  */
 const BACK_ON = { pick: 'pick', predict: 'pick', lock: 'lock', tb: 'tb', name: 'name', chat: 'chat', progress: 'clue', clues: 'clue' };
 
-/** Marks a player who said they'd be right back as back, and notes why (see BACK_ON), so their page can tell them. */
+/** Marks a player who was away as back, and notes why (see BACK_ON), so their page can tell them. */
 function comeBack(p, why) {
   delete p.away;
+  delete p.awayAuto;
   p.back = { n: (p.back?.n || 0) + 1, why };
 }
 
@@ -1477,6 +1585,10 @@ export function act(S, id, a, opts = {}) {
   if (!handler) return 'Unknown action.';
   const now = opts.now ?? Date.now();
   tidy(S, now);
+  // Doing something says the page is in sight, whatever the host last heard (each page tells it only so
+  // often, see Who's looking in net.js): the wait before the game treats them as away starts again. Not
+  // what the page sends on its own, which it can while out of sight (see BACK_ON).
+  if (a.auto !== true && has(S.hiddenAt, id)) S.hiddenAt[id] = now;
   const ctx = {
     id,
     p,
@@ -1511,6 +1623,8 @@ export function viewFor(S, id, now = Date.now()) {
   const live = ph === 'clue' || ph === 'guess';
   const ended = ph === 'reveal' || ph === 'tiebreak' || ph === 'over';
   const sees = my === null && ph !== 'lobby' && has(S.seers, id); // let in on both teams' secrets by the host
+  // there's a round after this one, as far as anyone can tell yet: during one that isn't the last the host set, or at results that go on to one
+  const upcoming = (live && (!S.maxRounds || S.round < S.maxRounds)) || (ph === 'reveal' && S.after === 'next');
 
   const players = {};
   for (const pid of Object.keys(S.players)) {
@@ -1525,6 +1639,11 @@ export function viewFor(S, id, now = Date.now()) {
     teams[k] = {
       members: members(S, k),
       enc: T.enc,
+      // who writes the team's clues next round, as things stand (nextEncryptor), for everyone: it gives nothing away,
+      // since who wrote each round is on show, and so is who's away, offline or not looking
+      next: upcoming ? nextEncryptor(S, k, now) : null,
+      // and who it'll be later, as pages out of sight pass the time it takes to be skipped, which sends no new view
+      nextLater: upcoming ? nextLater(S, k, now) : [],
       // after the game, the other team's words once it has had its go at naming them (wordsOut)
       words: mine || sees || wordsOut(S, k) ? T.words : null,
       code: live && ((mine && T.enc === id) || sees) ? T.code : null, // only the encryptor sees the code
@@ -1597,7 +1716,8 @@ export function viewFor(S, id, now = Date.now()) {
     // mid-game requests to join a team: the host sees them all, the asker their own
     asks: id === S.host ? Object.keys(S.asks).filter((pid) => has(S.players, pid) && S.players[pid].team === null).map((pid) => ({ id: pid, team: S.asks[pid] })) : null,
     myAsk: has(S.asks, id) ? S.asks[id] : null,
-    // picking a number, locking in, chatting and so on brought this player back from being away: how many times, and why the last (BACK_ON)
+    // picking a number, locking in, chatting and so on brought this player back from being away, or their page coming back in
+    // sight did, after the game marked them away for it: how many times, and why the last (BACK_ON, tidyLooks)
     myBack: p?.back ? { n: p.back.n, why: p.back.why } : null,
     // someone watching: their own guesses at both codes this round, which nobody else sees
     myPred: ph === 'guess' && my === null && !has(S.seers, id) && has(S.preds, id) ? S.preds[id] : null,

@@ -1,12 +1,13 @@
 // What's drawn over a game, outside #game: the heads-up before the room moves to another game,
 // the reactions that float up over the page, the picker for the symbol by your name, the dock at
 // the foot of the screen between games (what to play next, tonight's standings, notifications on
-// your turn) and the standings it opens (the whole night, then each game played, and a button for
-// a picture of them to share). A game's render() replaces everything in #game on every
-// update, which would cut these short or close them, so they live in the page's body instead and
-// the game never touches them. They're built from text nodes, since names come from other players.
+// your turn) and the standings it opens (the whole night, then each game played, the best pair, a
+// button for a picture of them to share, and for the host a way to join two names into one person).
+// A game's render() replaces everything in #game on every update, which would cut these short or
+// close them, so they live in the page's body instead and the game never touches them. They're
+// built from text nodes, since names come from other players.
 // Nothing here touches the network: setup.js wires them up.
-import { MARKS, MARK_NAMES, cleanMark } from './profile.js';
+import { MARKS, MARK_NAMES, MARK_COLUMNS, cleanMark } from './profile.js';
 import { announceMessage } from './dom.js';
 
 /** @returns {any} */
@@ -107,7 +108,6 @@ export function floatReaction(emoji, who) {
 
 // ---------------------------------------------------------------- the symbol picker
 
-const COLUMNS = 4; // the symbols sit in a 4×4 grid (base.css), which the arrow keys follow
 let picker = null;
 
 /**
@@ -186,7 +186,8 @@ function buildPicker() {
   // the dialog has no padding of its own, so a click that lands on it, not on the box, is outside the box
   dlg.addEventListener('click', (e) => e.target === dlg && closeMarkPicker());
   dlg.addEventListener('close', refocus);
-  const MOVES = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -COLUMNS, ArrowDown: COLUMNS };
+  // the symbols sit in rows of MARK_COLUMNS (base.css), which the arrow keys follow
+  const MOVES = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -MARK_COLUMNS, ArrowDown: MARK_COLUMNS };
   dlg.addEventListener('keydown', (e) => {
     const i = buttons.indexOf(document.activeElement);
     if (i < 0) return;
@@ -377,16 +378,28 @@ let night = null;
 /**
  * @typedef {object} StandingsModel
  * @property {string} line the night's games, as gamesLine (night.js) says them: "5 games: Crosstalk 3, Outrank 2"
+ * @property {string} [pair] the best pair, as pairLine (night.js) says it, or '' for none
  * @property {(import('./night.js').StandingsTable & { rows: { you?: boolean }[] })[]} tables as standingsTables
  *   (night.js) gives them: the night as a whole, then game by game; the player's own rows marked
  * @property {string} note a line under the tables
  * @property {() => void} [onPicture] shares a picture of the standings (the button for it shows only with this)
+ * @property {() => void} [onCopy] puts that picture on the clipboard (likewise)
+ * @property {JoinsModel | null} [joins] for the host only: the names joined, and a way to join two more
  */
 
 /**
- * Opens tonight's standings over the game, in a dialog: the night's games, and a table with a row for
- * each person (won, played, and drawn if anyone drew), then, with more than one game played, a table for
- * each game; and a button to share a picture of them. With `open: false` it only brings them up to date,
+ * @typedef {object} JoinsModel the host's way to count one name as another in tonight's standings
+ * @property {{ name: string, as: string }[]} list the names joined so far, each with the name it counts as
+ * @property {string[]} names the names in the standings, in order: the ones that can be joined
+ * @property {(name: string, as: string) => string} onJoin joins two names: '' when done, or why not
+ * @property {(name: string) => string} onUndo makes a joined name a person of their own again: '' when done, or why not
+ */
+
+/**
+ * Opens tonight's standings over the game, in a dialog: the night's games, the best pair, and a table with
+ * a row for each person (won, played, and drawn if anyone drew), then, with more than one game played, a
+ * table for each game; a button to share a picture of them; and for the host, the names joined into one
+ * person, each with Undo, and a way to join two more. With `open: false` it only brings them up to date,
  * if they're open. Escape, Close or a click outside closes it, and focus goes back to `returnTo`.
  * @param {StandingsModel} m @param {{ open?: boolean, returnTo?: string }} [o]
  */
@@ -399,7 +412,11 @@ export function showStandings(m, { open = true, returnTo = '[data-dock=standings
   night.returnTo = returnTo;
   night.onPicture = m.onPicture || null;
   night.picture.hidden = !m.onPicture;
+  night.onCopy = m.onCopy || null;
+  night.copy.hidden = !m.onCopy;
   night.line.textContent = m.line;
+  night.pair.textContent = m.pair || '';
+  night.pair.hidden = !m.pair;
   night.note.textContent = m.note;
   const cell = (tag, text, cls = '') => make(tag, cls, String(text));
   night.tables.textContent = '';
@@ -425,9 +442,11 @@ export function showStandings(m, { open = true, returnTo = '[data-dock=standings
     night.tables.append(table);
     if (t.note) night.tables.append(make('p', 'mute dk-note', t.note));
   }
+  showJoins(m.joins || null);
   const d = night.dlg;
   if (open && !d.open) {
     night.said.textContent = ''; // what happened to a picture last time is old news
+    night.same.status.textContent = '';
     if (typeof d.showModal === 'function') d.showModal(); // keeps focus inside, and the page behind out of reach
     else d.setAttribute('open', '');
     night.close.focus();
@@ -459,6 +478,120 @@ export const standingsOpen = () => !!night?.dlg.isConnected && !!night.dlg.open;
 
 const refocusOn = (selector) => /** @type {HTMLElement | null} */ (selector && document.querySelector(selector))?.focus();
 
+/** The Undo buttons of the joins listed in the standings window, in order. @returns {HTMLElement[]} */
+const undoButtons = () => [...night.same.list.querySelectorAll('[data-unjoin]')];
+
+/**
+ * The host's part of the standings window: each name joined, "Sammy counts as Sam", with Undo, and folded
+ * away, two lists of names and Join. Hidden with no model: everyone else sees only the standings that come
+ * of it. The joins and the lists are built again only when they change, so a list that's open, or a button
+ * with focus, stays as it is when the standings come in again for something else.
+ * @param {JoinsModel | null} j
+ */
+function showJoins(j) {
+  const same = night.same;
+  same.model = j;
+  same.box.hidden = !j;
+  if (!j) return;
+  const listKey = JSON.stringify(j.list);
+  if (same.listKey !== listKey) {
+    same.listKey = listKey;
+    const had = document.activeElement?.getAttribute?.('data-unjoin') ?? null;
+    same.list.textContent = '';
+    for (const x of j.list) {
+      const li = make('li');
+      const undo = make('button', 'x', 'Undo');
+      undo.type = 'button';
+      undo.setAttribute('data-unjoin', x.name);
+      undo.setAttribute('aria-label', `Undo: count ${x.name} as someone of their own again`);
+      li.append(make('b', '', x.name), ' counts as ', make('b', '', x.as), '. ', undo);
+      same.list.append(li);
+    }
+    same.list.hidden = !j.list.length;
+    // an Undo that had focus was built again: focus goes back to it, if it's still there
+    if (had !== null) undoButtons().find((b) => b.getAttribute('data-unjoin') === had)?.focus();
+  }
+  const namesKey = JSON.stringify(j.names);
+  if (same.namesKey !== namesKey) {
+    same.namesKey = namesKey;
+    // the lists keep the names picked while they're still there, and never start on the same name
+    const picked = same.selects.map((sel) => (j.names.includes(sel.value) ? sel.value : ''));
+    for (const sel of same.selects) {
+      sel.textContent = '';
+      for (const n of j.names) {
+        const o = make('option', '', n);
+        o.value = n;
+        sel.append(o);
+      }
+    }
+    if (!picked[0]) picked[0] = j.names.find((n) => n !== picked[1]) || '';
+    if (!picked[1]) picked[1] = j.names.find((n) => n !== picked[0]) || '';
+    same.selects.forEach((sel, i) => {
+      sel.value = picked[i];
+    });
+    // the last two names were just joined: focus was in the folded part, which goes, so it moves to that join's Undo
+    const lost = j.names.length < 2 && !same.fold.hidden && !!document.activeElement?.closest?.('.nightsame details');
+    same.fold.hidden = j.names.length < 2;
+    if (lost) undoButtons().at(-1)?.focus();
+  }
+}
+
+/** The host's way to join names, in the standings window: built once, and hidden until showJoins has a model for it. */
+function buildJoins() {
+  const box = make('div', 'nightsame');
+  const list = make('ul', 'joins');
+  list.setAttribute('aria-label', 'Names joined tonight');
+  list.hidden = true;
+  const fold = make('details');
+  const summary = make('summary', '', 'Same person, two names?');
+  const p = make('p', 'mute', 'Join two names and tonight’s standings count them as one person, for everyone in the room. Names that played in the same game can’t be joined.');
+  const row = make('div', 'samerow');
+  const join = make('button', 'btn sm', 'Join');
+  join.type = 'button';
+  join.setAttribute('data-night', 'join');
+  /** A list of names with its label (and after the second, Join), kept together where the row wraps. @returns {HTMLSelectElement} */
+  const pick = (text, id, ...after) => {
+    const label = make('label', '', text);
+    label.htmlFor = id;
+    const sel = make('select');
+    sel.id = id;
+    const part = make('span', 'samepick');
+    part.append(label, sel, ...after);
+    row.append(part);
+    return sel;
+  };
+  const selects = [pick('Count', 'night-name'), pick('as', 'night-as', join)];
+  fold.append(summary, p, row);
+  // what came of a join or an Undo, read out as it changes
+  const status = make('p', 'mute');
+  status.setAttribute('role', 'status');
+  status.setAttribute('aria-live', 'polite');
+  box.append(list, fold, status);
+  const same = { box, list, fold, summary, selects, status, model: /** @type {JoinsModel | null} */ (null), listKey: '', namesKey: '' };
+  join.addEventListener('click', () => {
+    const [a, b] = selects.map((sel) => sel.value);
+    if (!same.model) return;
+    const why = same.model.onJoin(a, b);
+    status.textContent = why || `${a} counts as ${b} now, for everyone in the room.`;
+  });
+  list.addEventListener('click', (e) => {
+    const undo = /** @type {HTMLElement} */ (e.target).closest?.('[data-unjoin]');
+    if (!undo || !same.model) return;
+    const name = undo.getAttribute('data-unjoin');
+    // focus goes on to the next join's Undo (or the one before), or else to the way to join two names
+    const names = same.model.list.map((x) => x.name);
+    const i = names.indexOf(name);
+    const next = names[i + 1] ?? names[i - 1];
+    const why = same.model.onUndo(name);
+    status.textContent = why || `${name} counts as someone of their own again.`;
+    if (why) return;
+    const to = undoButtons().find((b) => b.getAttribute('data-unjoin') === next);
+    (to || (fold.hidden ? night?.close : summary))?.focus();
+  });
+  box.hidden = true;
+  return same;
+}
+
 function buildStandings() {
   const dlg = make('dialog', 'nightdlg');
   dlg.setAttribute('aria-labelledby', 'nightdlg-h');
@@ -466,6 +599,9 @@ function buildStandings() {
   const h = make('h2', '', 'Tonight, all games');
   h.id = 'nightdlg-h';
   const line = make('p', 'mute');
+  // the two who won most often on the same side (pairLine in night.js), when there are two
+  const pair = make('p', 'nightpair');
+  pair.hidden = true;
   const tables = make('div', 'nighttables');
   const note = make('p', 'mute dk-note');
   // a picture of them, to save or post in a group chat (setup.js makes it: picture.js)
@@ -473,23 +609,30 @@ function buildStandings() {
   picture.type = 'button';
   picture.setAttribute('data-night', 'picture');
   picture.title = 'A picture of tonight’s standings, to post in your group chat';
+  // or the same picture on the clipboard, to paste into a chat such as Discord (where the browser can)
+  const copy = make('button', 'btn ghost sm', 'Copy the picture');
+  copy.type = 'button';
+  copy.setAttribute('data-night', 'copy');
+  copy.title = 'Copy a picture of tonight’s standings, to paste into your group chat';
   const close = make('button', 'btn sm', 'Close');
   close.type = 'button';
   close.setAttribute('data-night', 'close');
   const actions = make('div', 'actions');
-  actions.append(picture, close);
+  actions.append(picture, copy, close);
   // what became of the picture (sayInStandings), read out as it changes
   const said = make('p', 'mute dk-said');
   said.setAttribute('role', 'status');
   said.setAttribute('aria-live', 'polite');
-  box.append(h, line, tables, note, actions, said);
+  const same = buildJoins();
+  box.append(h, line, pair, tables, note, same.box, actions, said);
   dlg.append(box);
   picture.addEventListener('click', () => night?.onPicture?.());
+  copy.addEventListener('click', () => night?.onCopy?.());
   close.addEventListener('click', () => closeStandings());
   // the dialog has no padding of its own, so a click that lands on it, not on the box, is outside the box
   dlg.addEventListener('click', (e) => e.target === dlg && closeStandings());
   dlg.addEventListener('close', () => refocusOn(night?.returnTo));
   keepKeys(dlg);
   document.body.append(dlg);
-  return { dlg, line, tables, note, picture, close, said, onPicture: null, returnTo: '' };
+  return { dlg, line, pair, tables, note, same, picture, copy, close, said, onPicture: null, onCopy: null, returnTo: '' };
 }

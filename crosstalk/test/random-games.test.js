@@ -1,5 +1,6 @@
 // Plays random games of Crosstalk, with players dropping out, joining mid-game,
-// stepping away (and coming back by joining in), passing the encryptor role, running out the clock and sending
+// stepping away (and coming back by joining in), looking at something else long enough to be marked away
+// (and back as they look again), passing the encryptor role, running out the clock and sending
 // nonsense, while people watching guess the codes, captains pick teams in the
 // waiting room, and after each game the teams name each other's words and
 // everyone votes for the best clue.
@@ -7,8 +8,8 @@
 // words (after a game, until their own team has had its go at naming them),
 // either team's code before the reveal unless they wrote the clues, the other
 // team's chat, notes, picks or tiebreak answers, or who set each number before
-// the game is over; every field is one the screen knows how to clean; and the
-// screen draws without an error.
+// the game is over, or when anyone's page went out of sight; every field is one the
+// screen knows how to clean; and the screen draws without an error.
 // Seeded, so a failure can be replayed. Run with: node --test
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -30,8 +31,11 @@ function junk(rng) {
     ready: v(), force: v(), shuffle: v(), pause: v(), add: v(), clockFrom: v(), stakes: v(), clue: v(), skip: v(), away: v(), a: v(), b: v(), stop: v() };
 }
 
-/** Plays random games in one room, calling check(S, now, step) after every step. */
-function play(rng, check) {
+/**
+ * Plays random games in one room, calling check(S, now, step) after every step. `looks` decides when pages go
+ * out of sight and come back: a sequence of its own, so the games play out much as they did before it.
+ */
+function play(rng, check, looks) {
   let now = 1_000_000;
   const S = newGame('ABCDE', 'h');
   ['h', 'p2', 'p3', 'p4', 'p5', 'w'].forEach((id, i) => addPlayer(S, id, 'Nm' + i));
@@ -45,12 +49,20 @@ function play(rng, check) {
     expire(S, now);
     const ids = Object.keys(S.players);
     const anyone = () => pick(rng, ids);
+    if (looks() < 0.04) {
+      // a page goes out of sight (another app in front), or comes back, as net.js marks it; out of sight for two
+      // minutes, the game marks them away as a round starts, and they're back as they look again
+      const looker = pick(looks, ids.filter((id) => S.players[id].online));
+      if (looker && S.players[looker].elsewhere && looks() < 0.4) delete S.players[looker].elsewhere;
+      else if (looker) S.players[looker].elsewhere = true;
+    }
     const r = rng();
     if (r < 0.04) {
       const gone = pick(rng, ids.filter((id) => id !== S.host));
       const p = S.players[gone];
       if (p?.online) {
         p.online = false;
+        delete p.elsewhere; // as net.js does: an offline page says nothing about being in sight
         p.offlineAt = rng() < 0.3 ? 0 : now;
         // someone who clicks Leave in the waiting room is dropped by the network code, with no action
         if (p.offlineAt === 0 && S.phase === 'lobby' && rng() < 0.5) delete S.players[gone];
@@ -229,6 +241,15 @@ describe('random games', () => {
             for (const [at, c] of numberLists(v, ['draft', 'myLock', 'myPred'])) assert.ok(!codes.has(c), `${where}: sent a code before the reveal: ${c} at ${at}`);
             assert.deepEqual(v.myPred, S.phase === 'guess' && my === null && !sees && S.preds[id] ? S.preds[id] : null, `${where}: someone watching sees only their own guesses`);
             assert.ok(!JSON.stringify(v).includes('"dealt"'), `${where}: the words dealt in earlier games stay with the host`);
+            // so do when each page went out of sight, and who the game marked away for it (only "away" goes out)
+            assert.ok(!/"(hiddenAt|awayAuto)"/.test(JSON.stringify(v)), `${where}: sent what stays with the host about who's looking`);
+            for (const k of TEAMS) if (v.teams[k].next) assert.ok(members(S, k).includes(v.teams[k].next), `${where}: ${k} writes next with someone off the team`);
+            // who writes next later on, as a page out of sight is skipped, is who a view then would say, if nothing else happens
+            if (id === S.host) {
+              for (const k of TEAMS) {
+                for (const x of v.teams[k].nextLater) assert.equal(viewFor(structuredClone(S), id, now + x.ms).teams[k].next, x.id, `${where}: ${k} writes next in ${x.ms} ms`);
+              }
+            }
             // a picking shown is one that can go on: both captains in the room, and someone left to pick
             if (v.picking) assert.ok(v.picking.pool.length && v.players[v.picking.capA] && v.players[v.picking.capB], `${where}: a picking that's over`);
             for (const k of TEAMS) if (k !== my && !sees) assert.equal(v.teams[k].draft, null, `${where}: sent the other team’s picks`);
@@ -251,7 +272,7 @@ describe('random games', () => {
               }
             }
           }
-        });
+        }, seeded(1000 + g));
       } finally {
         Math.random = random;
       }
@@ -266,7 +287,11 @@ describe('random games', () => {
     has('written', 'number');
     has('away', 'boolean');
     has('myBack', 'object'); // someone away who picked a number, locked in, named the other team's words, chatted or wrote clues
-    for (const why of ['chat', 'lock', 'name']) has('why', `s:${why}`);
+    for (const why of ['chat', 'lock', 'name', 'look']) has('why', `s:${why}`); // look: marked away by the game, and looking again
+    has('elsewhere', 'boolean');
+    assert.ok([...(reached.get('next') || [])].some((k) => k.startsWith('s:')), 'no view said who writes next');
+    has('nextLater', 'object'); // and who would later, as someone's page out of sight is skipped
+    has('ms', 'number');
     has('named', 'object');
     has('skip', 'boolean');
     has('missed', 'boolean');

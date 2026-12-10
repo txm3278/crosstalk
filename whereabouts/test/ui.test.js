@@ -5,9 +5,11 @@ import { test, describe, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { page } from '../../common/testing/dom-stub.js';
 import { newGame, addPlayer, act, viewFor, expire, NUDGE_AFTER, TAKEOVER_AFTER, PASS_AFTER } from '../js/rules.js';
-import { state, render, cleanView, pageTitle, resultRecord, outsiderHighlight, listByPack, storyHtml, chatScrollTop, cap } from '../js/ui.js';
-import { notesFor, nextMark, notesKey } from '../js/notes.js';
+import { state, render, cleanView, pageTitle, resultRecord, outsiderHighlight, listByPack, storyHtml, chatScrollTop, cap, quietFirst, closeCalls } from '../js/ui.js';
+import { notesFor, nextMark, notesKey, peopleFor, nextPersonMark, sharedNotes } from '../js/notes.js';
 import { NOTES_KEY } from '../js/keys.js';
+import { PACKS } from '../js/places.js';
+import { focusClashes } from '../../common/testing/random.js';
 import { nightSummary } from '../../common/records.js';
 
 const T0 = 1_000_000;
@@ -59,8 +61,9 @@ function pairStarted() {
   return S;
 }
 
-/** The row of the player called `name` in the players card, or ''. */
-const rowOf = (html, name) => [...html.matchAll(/<li>\s*<i class="dot[^]*?<\/li>/g)].map(([li]) => li).find((li) => li.includes(`>${name}</span>`)) || '';
+/** The row of the player called `name` in the players card, or ''. During a round, their name may be a button (to mark them). */
+const rowOf = (html, name) => [...html.matchAll(/<li>\s*<i class="dot[^]*?<\/li>/g)].map(([li]) => li)
+  .find((li) => li.includes(`>${name}</span>`) || li.includes(`>${name}<span class="sr">`)) || '';
 
 /**
  * In the round's questions, a name, and with `words`, the arrow before it (with what screen readers
@@ -234,7 +237,7 @@ describe('Whereabouts screens', () => {
     assert.match(html, /data-act="vote" data-ok="1" aria-pressed="false">Yes/);
     assert.match(html, /Waiting for you\. Nobody sees how anyone voted/);
     assert.match(draw(S, 'p3'), /Waiting for Alex\./);
-    assert.doesNotMatch(html, /Host.{0,20}no/i);
+    assert.doesNotMatch(html, /Host.{0,20}\bno\b/i, 'nobody sees how Host voted');
     assert.match(html, /<details class="placelist" id="placelist">/, 'the list stays during a vote');
     assert.match(html, /Naming the place waits until the vote is over/);
     assert.doesNotMatch(draw(S, 'p2'), /data-act="guess"/, 'and the outsider can’t name it then');
@@ -715,5 +718,348 @@ describe('two outsiders', () => {
     const over = cleanView(viewFor(S, 'h', T0));
     assert.match(draw(S, 'h'), /<span class="wO">Outsiders’ round<\/span>/);
     assert.match(outsiderHighlight(over).text, /^Sam, an outsider, named the /);
+  });
+});
+
+describe('marks on the players in a round', () => {
+  /** The players card as player `id` sees it. */
+  const playersOf = (S, id) => draw(S, id).match(/<section class="card"><h3 class="ct">Players[^]*?<\/section>/)[0];
+
+  test('anyone can tap someone else’s name to mark them for themselves: suspect, then trust, then clear', () => {
+    const S = started();
+    let html = draw(S, 'p3');
+    for (const id of ['h', 'p2', 'p4']) assert.match(html, new RegExp(`<button class="pn tapname" data-act="suspicion" data-id="${id}" title="Mark [^"]+ for yourself: suspect, then trust, then clear">`));
+    assert.doesNotMatch(html, /data-act="suspicion" data-id="(p3|w)"/, 'not yourself, nor anyone watching');
+    assert.ok(rowOf(html, 'Pat').includes('Pat<span class="sr">: not marked</span></button>'), 'a screen reader hears the mark');
+    assert.match(html, /Tap a name to mark them for yourself: suspect, then trust, then clear\. Only you see your marks\./);
+    assert.deepEqual(focusClashes(html), [], 'each name keeps focus across a redraw');
+    assert.equal(nextPersonMark(state.local, state.view, 'p2'), 'suspect');
+    html = draw(S, 'p3');
+    assert.ok(rowOf(html, 'Pat').includes('Pat<span class="sr">: suspect</span></button><em class="pm suspect" aria-hidden="true">suspect</em>'));
+    assert.equal(nextPersonMark(state.local, state.view, 'p2'), 'trust');
+    assert.ok(rowOf(draw(S, 'p3'), 'Pat').includes('<em class="pm trust" aria-hidden="true">trust</em>'));
+    assert.equal(nextPersonMark(state.local, state.view, 'p2'), '');
+    assert.doesNotMatch(draw(S, 'p3'), /class="pm /);
+    assert.equal(nextPersonMark(state.local, state.view, 'p3'), '', 'not yourself');
+    assert.equal(nextPersonMark(state.local, state.view, 'w'), '', 'nor anyone not in the round');
+    nextPersonMark(state.local, state.view, 'h');
+    assert.match(draw(S, 'p3'), /class="pm suspect"/);
+    // they're this player's, kept in this tab: nobody else's screen has them, and the game knows nothing of them
+    assert.doesNotMatch(draw(S, 'p4'), /class="pm /);
+    assert.doesNotMatch(JSON.stringify(S), /"(suspect|trust)"/);
+    // and only during the round
+    act(S, 'p2', { type: 'guess', place: S.R.place }, { now: T0 });
+    assert.doesNotMatch(draw(S, 'p3'), /data-act="suspicion"/);
+  });
+
+  test('everyone has them, the outsider and anyone watching too, drawn the same; a covered card covers them', () => {
+    const S = started();
+    const look = (html) => [...html.matchAll(/class="([^"]*)"/g)].map((m) => m[1]).filter((c) => !['sr', 'mark', 'markbtn'].includes(c)).sort().join(' ');
+    assert.equal(look(playersOf(S, 'p2')), look(playersOf(S, 'p3')), 'the outsider’s players card looks like everyone else’s');
+    assert.equal(look(playersOf(S, 'p2')), look(playersOf(S, 'p4')));
+    assert.match(playersOf(S, 'w'), /data-act="suspicion" data-id="p2"/, 'someone watching can mark them too');
+    draw(S, 'p2');
+    nextPersonMark(state.local, state.view, 'p3');
+    assert.match(playersOf(S, 'p2'), /class="pm suspect"/);
+    state.local.hide = true;
+    let html = playersOf(S, 'p2');
+    assert.doesNotMatch(html, /class="pm |data-act="suspicion"/);
+    assert.match(html, /Your marks are hidden while your card is covered\./);
+    state.local.hide = false;
+    html = playersOf(S, 'p2');
+    assert.match(html, /class="pm suspect"/, 'and back when it’s shown');
+  });
+
+  test('they last through a reload during the round, with the marks on places; the next round starts with none', () => {
+    const S = started();
+    const store = fakeStore();
+    const reload = () => {
+      for (const key of Object.keys(state.local)) delete state.local[key];
+    };
+    draw(S, 'p3');
+    nextPersonMark(state.local, state.view, 'p2', store);
+    nextMark(state.local, state.view, S.R.list[0], store);
+    reload();
+    assert.deepEqual({ ...peopleFor(state.local, state.view, store) }, { p2: 'suspect' });
+    assert.deepEqual({ ...notesFor(state.local, state.view, store) }, { [S.R.list[0]]: 'out' });
+    // whatever else is in storage is left out: only real marks, on others in the round
+    store.setItem(NOTES_KEY, JSON.stringify({ key: notesKey(state.view), marks: {}, people: { p2: 'trust', p3: 'suspect', w: 'suspect', h: '<b>', constructor: 'trust' } }));
+    reload();
+    assert.deepEqual({ ...peopleFor(state.local, state.view, store) }, { p2: 'trust' });
+    act(S, 'p2', { type: 'guess', place: S.R.place }, { now: T0 });
+    act(S, 'h', { type: 'next' }, { now: T0 });
+    draw(S, 'p3');
+    reload();
+    assert.deepEqual({ ...peopleFor(state.local, state.view, store) }, {});
+  });
+});
+
+describe('the Ask buttons', () => {
+  test('put whoever has had the fewest questions first, with ties in the round’s order, and never whoever just asked', () => {
+    const S = started();
+    const order = (id) => [...draw(S, id).matchAll(/data-act="ask" data-id="([^"]+)"/g)].map((m) => m[1]);
+    assert.deepEqual(order('h'), ['p2', 'p3', 'p4'], 'nobody asked yet: the round’s order');
+    assert.match(draw(S, 'h'), /Whoever has had the fewest comes first\./);
+    for (const [from, to] of [['h', 'p2'], ['p2', 'p3'], ['p3', 'h']]) act(S, from, { type: 'ask', id: to }, { now: T0 });
+    // asked once each: Pat, Sam and Host; Alex not yet. Host asks, and Sam just asked them
+    assert.deepEqual(order('h'), ['p4', 'p2']);
+    act(S, 'h', { type: 'ask', id: 'p2' }, { now: T0 });
+    // Pat asks: Host and Sam once, Alex none; Host just asked them
+    assert.deepEqual(order('p2'), ['p4', 'p3']);
+    act(S, 'p2', { type: 'ask', id: 'p4' }, { now: T0 });
+    act(S, 'p4', { type: 'ask', id: 'p3' }, { now: T0 });
+    // Sam asks: Host once, Pat twice, Alex once; Alex just asked them
+    assert.deepEqual(order('p3'), ['h', 'p2']);
+    const V = cleanView(viewFor(S, 'p3', T0));
+    assert.deepEqual(quietFirst(V, ['p2', 'p4', 'h', 'p3']), ['p4', 'h', 'p2', 'p3'], 'Alex and Host once each, in the order given; then Pat and Sam, twice each');
+  });
+});
+
+describe('showing your notes on the result', () => {
+  test('once the round is over, a player who made marks can show them, by their name in Who was who', () => {
+    const S = started();
+    draw(S, 'p3');
+    const [a, b] = S.R.list.filter((p) => p !== S.R.place);
+    nextMark(state.local, state.view, a); // ruled out
+    nextMark(state.local, state.view, S.R.place);
+    nextMark(state.local, state.view, S.R.place); // maybe
+    nextPersonMark(state.local, state.view, 'p2'); // suspect
+    nextPersonMark(state.local, state.view, 'p4');
+    nextPersonMark(state.local, state.view, 'p4'); // trust
+    assert.equal(sharedNotes(state.local, state.view), null, 'never while the round is on');
+    assert.doesNotMatch(draw(S, 'p3'), /data-act="share"/);
+    act(S, 'p2', { type: 'guess', place: b }, { now: T0 });
+    let html = draw(S, 'p3');
+    assert.match(html, /<div class="sharebar"><button class="btn ghost sm" id="sharenotes" data-act="share">Show my notes<\/button>/);
+    assert.match(html, /You marked 2 places and 2 players this round\. Only you see your marks unless you show them\./);
+    const notes = sharedNotes(state.local, state.view);
+    assert.deepEqual(notes, { ruledOut: [a], maybe: [S.R.place], suspect: ['p2'], trust: ['p4'] });
+    assert.equal(act(S, 'p3', { type: 'share', ...notes }, { now: T0 }), null);
+    html = draw(S, 'h');
+    // the place and the outsider stand out
+    assert.ok(html.includes(`<li><b>Sam</b> <span>${cap(S.R.roles.p3)}</span><div class="shown"><span><i>maybe</i> <b class="it">${cap(S.R.place)}</b></span>`
+      + `<span><i>ruled out</i> ${cap(a)}</span><span><i>suspected</i> <b class="o">Pat</b></span><span><i>trusted</i> Alex</span></div></li>`));
+    assert.doesNotMatch(html, /data-act="share"/, 'the host made no marks');
+    // the line saying so keeps the button's id, and can take focus, so pressing it doesn't drop focus to the page
+    html = draw(S, 'p3');
+    assert.match(html, /<p class="note sharebar" id="sharenotes" tabindex="-1">Your notes are showing, by your name\.<\/p>/);
+    assert.doesNotMatch(html, /data-act="share"/, 'they can’t be shown again');
+    assert.doesNotMatch(draw(S, 'w'), /data-act="share"|Your notes/, 'someone watching has none to show');
+  });
+
+  test('marks on players alone can be shown; a doctored view can’t put markup on the page', () => {
+    const S = started();
+    draw(S, 'p2');
+    nextPersonMark(state.local, state.view, 'p3');
+    act(S, 'p2', { type: 'guess', place: S.R.place }, { now: T0 });
+    assert.match(draw(S, 'p2'), /You marked 1 player this round/);
+    assert.equal(act(S, 'p2', { type: 'share', ...sharedNotes(state.local, state.view) }, { now: T0 }), null);
+    assert.match(draw(S, 'p3'), /<li class="out"><b>Pat<\/b> <span>the outsider<\/span><div class="shown"><span><i>suspected<\/i> you<\/span><\/div><\/li>/);
+    const v = JSON.parse(JSON.stringify(viewFor(S, 'h', T0)));
+    const evil = '<img src=x onerror=alert(1)>';
+    v.round.shared = [{ id: 'p2', ruledOut: [evil], maybe: null, suspect: [evil], trust: 'x' }];
+    state.view = cleanView(v);
+    state.viewAt = Date.now();
+    render();
+    assert.ok(!page().includes('<img'));
+    // nor folded, in a long list
+    v.round.shared = [{ id: 'p2', ruledOut: Array(12).fill(evil), maybe: [], suspect: [], trust: [] }];
+    v.round.result.place = evil;
+    state.view = cleanView(v);
+    render();
+    assert.match(page(), /<summary id="ruledsum-p2"><i>ruled out<\/i> 12 places, the <b class="it">&lt;img/);
+    assert.ok(!page().includes('<img'));
+  });
+
+  test('more than 8 places ruled out are folded under how many, with the place named by the fold if it’s there; maybes stay in sight', () => {
+    const S = started();
+    act(S, 'p2', { type: 'guess', place: S.R.list.find((p) => p !== S.R.place) }, { now: T0 });
+    const list = S.R.list;
+    // the outsider thought it could be one place, and ruled out every other, the place included
+    const maybe = list.find((p) => p !== S.R.place);
+    const ruledOut = list.filter((p) => p !== maybe);
+    assert.equal(act(S, 'p2', { type: 'share', ruledOut, maybe: [maybe] }, { now: T0 }), null);
+    // Sam ruled out 8, which are listed as they are
+    const eight = list.filter((p) => p !== S.R.place).slice(0, 8);
+    assert.equal(act(S, 'p3', { type: 'share', ruledOut: eight }, { now: T0 }), null);
+    const html = draw(S, 'h');
+    assert.ok(html.includes(`<li class="out"><b>Pat</b> <span>the outsider</span><div class="shown"><span><i>maybe</i> ${cap(maybe)}</span>`
+      + `<details class="ruled" id="ruled-p2"><summary id="ruledsum-p2"><i>ruled out</i> ${ruledOut.length} places, the <b class="it">${S.R.place}</b> among them</summary>`));
+    assert.ok(html.includes(`<span><i>ruled out</i> ${eight.map(cap).join(', ')}</span>`), 'eight aren’t folded');
+    assert.equal((html.match(/<details class="ruled"/g) || []).length, 1);
+    // the place isn't mentioned by a fold it isn't in
+    const T = started();
+    act(T, 'p2', { type: 'guess', place: T.R.place }, { now: T0 });
+    act(T, 'p2', { type: 'share', ruledOut: T.R.list.filter((p) => p !== T.R.place) }, { now: T0 });
+    assert.match(draw(T, 'h'), new RegExp(`<summary id="ruledsum-p2"><i>ruled out</i> ${T.R.list.length - 1} places</summary>`));
+    // opened, it stays open across redraws in this tab, for this round only
+    assert.ok(!html.includes('id="ruled-p2" open'));
+    state.local.ruled = { [`${S.R.deal - 1}:p2`]: true };
+    assert.ok(!draw(S, 'h').includes('id="ruled-p2" open'), 'opened in another round');
+    state.local.ruled = { [`${S.R.deal}:p2`]: true };
+    assert.ok(draw(S, 'h').includes('<details class="ruled" id="ruled-p2" open>'));
+  });
+});
+
+describe('close calls', () => {
+  test('an accusation one yes short says who held it up, and what one more yes would have done', () => {
+    const S = started();
+    // Sam accuses Pat, the outsider: Host yes, Alex no
+    act(S, 'p3', { type: 'accuse', id: 'p2' }, { now: T0 });
+    act(S, 'h', { type: 'vote', yes: true }, { now: T0 });
+    act(S, 'p4', { type: 'vote', yes: false }, { now: T0 });
+    // Host accuses Alex: two noes, which is no close call
+    act(S, 'h', { type: 'accuse', id: 'p4' }, { now: T0 });
+    act(S, 'p2', { type: 'vote', yes: false }, { now: T0 });
+    act(S, 'p3', { type: 'vote', yes: false }, { now: T0 });
+    // Alex accuses Sam: Host yes, Pat no
+    act(S, 'p4', { type: 'accuse', id: 'p3' }, { now: T0 });
+    act(S, 'h', { type: 'vote', yes: true }, { now: T0 });
+    act(S, 'p2', { type: 'vote', yes: false }, { now: T0 });
+    // Pat accuses Host: Sam yes, and Alex doesn't vote in time
+    act(S, 'p2', { type: 'accuse', id: 'h' }, { now: T0 });
+    act(S, 'p3', { type: 'vote', yes: true }, { now: T0 });
+    expire(S, S.deadline);
+    assert.equal(S.R.accusations.length, 4);
+    assert.ok(S.R.accusations.every((x) => !x.passed));
+    assert.doesNotMatch(draw(S, 'h'), /Close calls/, 'not while the round is on');
+    act(S, 'p2', { type: 'guess', place: S.R.list.find((p) => p !== S.R.place) }, { now: T0 });
+    const html = draw(S, 'w');
+    assert.ok(html.includes('<div class="accused close"><h3>Close calls</h3><ul>'
+      + '<li>Sam’s accusation of Pat was one yes short: Alex voted no. One more yes would have caught the outsider.</li>'
+      + '<li>Alex’s accusation of Sam was one yes short: Pat voted no. One more yes would have won the round for the outsider.</li>'
+      + '<li>Pat’s accusation of Host was one yes short: Alex didn’t vote. One more yes would have won the round for the outsider.</li></ul></div>'));
+    assert.match(draw(S, 'p4'), /Sam’s accusation of Pat was one yes short: you voted no\.[^]*Your accusation of Sam was one yes short/);
+    assert.deepEqual(closeCalls(cleanView(viewFor(S, 'h', T0))).map((c) => c.kind === 'accusation' && [c.by, c.target, c.held, c.voted, c.caught]), [
+      ['p3', 'p2', 'p4', true, true], ['p4', 'p3', 'p2', true, false], ['p2', 'h', 'p4', false, false],
+    ]);
+  });
+
+  test('a vote when time was up that one vote cast differently would have caught the outsider; nothing that isn’t so', () => {
+    const vote = (votes) => {
+      const S = started();
+      expire(S, S.ends);
+      for (const [from, to] of Object.entries(votes)) act(S, from, { type: 'suspect', id: to }, { now: T0 });
+      if (S.phase === 'final') expire(S, S.deadline);
+      return S;
+    };
+    // Sam 2, Pat 1, Host 1: had Host voted for Pat instead, Pat would have been caught
+    let S = vote({ h: 'p3', p4: 'p3', p3: 'p2', p2: 'h' });
+    assert.equal(S.R.end, 'escaped');
+    assert.match(draw(S, 'h'), /<li>When time was up, one vote cast differently would have caught Pat, the outsider\.<\/li>/);
+    assert.match(draw(S, 'p2'), /would have caught you, the outsider\./);
+    // Sam 3 and Alex 1: no one vote would have done it
+    S = vote({ h: 'p3', p4: 'p3', p2: 'p3', p3: 'p4' });
+    assert.equal(S.R.end, 'escaped');
+    assert.doesNotMatch(draw(S, 'h'), /Close calls/);
+    // nobody voted: no vote to have gone the other way
+    S = vote({});
+    assert.equal(S.R.end, 'escaped');
+    assert.deepEqual(closeCalls(cleanView(viewFor(S, 'h', T0))), []);
+    // a vote that caught the outsider wasn't a near miss
+    S = vote({ h: 'p2', p4: 'p2', p3: 'p2', p2: 'h' });
+    act(S, 'p2', { type: 'guess', place: S.R.place }, { now: T0 });
+    assert.equal(S.R.end, 'stolen');
+    assert.doesNotMatch(draw(S, 'h'), /Close calls/);
+  });
+
+  /** A started game with these players (h, then p2, p3, …): Pat (p2) is the outsider, and Host asks first. */
+  const playing = (...names) => {
+    const S = newGame('ABCDE', 'h');
+    names.forEach((name, i) => addPlayer(S, i ? `p${i + 1}` : 'h', name));
+    assert.equal(act(S, 'h', { type: 'start' }, { now: T0 }), null);
+    outsidersAre(S, 'p2');
+    S.R.q = { from: null, to: 'h', at: T0 };
+    return S;
+  };
+  /** Someone who has been gone long enough not to hold up a vote. */
+  const gone = (S, id) => Object.assign(S.players[id], { online: false, offlineAt: T0 - TAKEOVER_AFTER });
+
+  test('an accusation one yes short counts who held it up, not anyone away who didn’t vote', () => {
+    // Sam accuses Pat: Host yes, Alex no, and Jo, who has gone, doesn't vote
+    const S = playing('Host', 'Pat', 'Sam', 'Alex', 'Jo');
+    gone(S, 'p5');
+    act(S, 'p3', { type: 'accuse', id: 'p2' }, { now: T0 });
+    act(S, 'h', { type: 'vote', yes: true }, { now: T0 });
+    act(S, 'p4', { type: 'vote', yes: false }, { now: T0 });
+    assert.equal(S.phase, 'play');
+    act(S, 'p2', { type: 'guess', place: S.R.place }, { now: T0 });
+    assert.deepEqual(closeCalls(cleanView(viewFor(S, 'h', T0))), [{ kind: 'accusation', by: 'p3', target: 'p2', held: 'p4', voted: true, caught: true }]);
+    assert.ok(draw(S, 'h').includes('<li>Sam’s accusation of Pat was one yes short: Alex voted no. One more yes would have caught the outsider.</li>'));
+    // with Jo here, not voting held it up as well: two short, which is no close call
+    const T = playing('Host', 'Pat', 'Sam', 'Alex', 'Jo');
+    act(T, 'p3', { type: 'accuse', id: 'p2' }, { now: T0 });
+    act(T, 'h', { type: 'vote', yes: true }, { now: T0 });
+    act(T, 'p4', { type: 'vote', yes: false }, { now: T0 });
+    expire(T, T.deadline);
+    act(T, 'p2', { type: 'guess', place: T.R.place }, { now: T0 });
+    assert.deepEqual(closeCalls(cleanView(viewFor(T, 'h', T0))), []);
+  });
+
+  test('when time was up, only votes cast can have been cast differently, and never an outsider’s; failing that, one more vote for them', () => {
+    // Host, Pat (the outsider) and Sam, who has gone: Host votes for Pat and Pat for Host, a tie.
+    // Nobody's vote would have caught Pat; Sam's, had Sam been there, would have
+    const S = playing('Host', 'Pat', 'Sam');
+    expire(S, S.ends);
+    gone(S, 'p3');
+    act(S, 'h', { type: 'suspect', id: 'p2' }, { now: T0 });
+    act(S, 'p2', { type: 'suspect', id: 'h' }, { now: T0 });
+    assert.equal(S.R.end, 'escaped');
+    assert.deepEqual(closeCalls(cleanView(viewFor(S, 'h', T0))), [{ kind: 'vote', near: ['p2'], more: true }]);
+    const html = draw(S, 'h');
+    assert.ok(html.includes('<li>When time was up, one more vote for Pat, the outsider, would have caught them.</li>'));
+    assert.doesNotMatch(html, /cast differently/);
+    assert.match(draw(S, 'p2'), /one more vote for you, the outsider, would have caught you\./);
+    // Two outsiders: Host and Alex vote for Sam, Pat and Sam for Jo, and nobody else votes. Pat's vote,
+    // moved to Sam, would have caught Sam, but Pat is on Sam's side: only one more vote would have done it
+    const P = pairStarted();
+    expire(P, P.ends);
+    for (const [from, to] of Object.entries({ h: 'p3', p4: 'p3', p2: 'p5', p3: 'p5' })) act(P, from, { type: 'suspect', id: to }, { now: T0 });
+    expire(P, P.deadline);
+    assert.equal(P.R.end, 'escaped');
+    assert.deepEqual(closeCalls(cleanView(viewFor(P, 'h', T0))), [{ kind: 'vote', near: ['p3'], more: true }]);
+    assert.ok(draw(P, 'h').includes('<li>When time was up, one more vote for Sam, an outsider, would have caught them.</li>'));
+  });
+
+  test('with two outsiders, and not for a round called off', () => {
+    const S = pairStarted();
+    expire(S, S.ends);
+    // Lee 3; Pat and Sam, the outsiders, 2 each
+    for (const [from, to] of Object.entries({ h: 'p7', p4: 'p7', p5: 'p7', p6: 'p2', p8: 'p2', p2: 'p3', p7: 'p3', p3: 'p4' })) act(S, from, { type: 'suspect', id: to }, { now: T0 });
+    assert.equal(S.R.end, 'escaped');
+    assert.match(draw(S, 'h'), /<li>When time was up, one vote cast differently would have caught Pat or Sam\.<\/li>/);
+    const T = started();
+    act(T, 'p3', { type: 'accuse', id: 'p2' }, { now: T0 });
+    act(T, 'h', { type: 'vote', yes: true }, { now: T0 });
+    act(T, 'p4', { type: 'vote', yes: false }, { now: T0 });
+    T.players.p4.online = false;
+    T.players.p4.offlineAt = T0;
+    act(T, 'h', { type: 'calloff' }, { now: T0 + TAKEOVER_AFTER });
+    assert.equal(T.R.end, 'void');
+    assert.doesNotMatch(draw(T, 'h'), /Close calls/);
+  });
+});
+
+describe('looking through the packs', () => {
+  test('in the waiting room, anyone can open a pack to see its places, and it stays open in this tab', () => {
+    const S = newGame('ABCDE', 'h');
+    addPlayer(S, 'h', 'Host');
+    addPlayer(S, 'p2', 'Pat');
+    for (const id of ['h', 'p2']) {
+      const html = draw(S, id);
+      assert.match(html, /What’s in each pack <small>tap one to see its places<\/small>/);
+      for (const [pid, p] of Object.entries(PACKS)) {
+        const chosen = S.settings.packs.includes(pid) ? ' · in play' : '';
+        assert.ok(html.includes(`<details class="peek" id="peek-${pid}"><summary id="peeksum-${pid}">${p.name} <small>${p.places.length}${chosen}</small></summary>`), `${id}: ${pid}`);
+      }
+      assert.match(html, /<ul class="peeklist"><li>Airport lounge<\/li><li>Aquarium<\/li>/, 'in order, each with a capital');
+      assert.match(html, /<li>New Year’s Eve party<\/li>/);
+      assert.deepEqual(focusClashes(html), []);
+    }
+    state.local.peek = { party: true };
+    const html = draw(S, 'p2');
+    assert.match(html, /<details class="peek" id="peek-party" open>/);
+    assert.doesNotMatch(html, /id="peek-town" open/);
+    assert.doesNotMatch(draw(started(), 'h'), /class="peek"/, 'not during a game');
   });
 });

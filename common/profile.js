@@ -3,7 +3,19 @@
 // so it can go on the page as it is, and the host drops anything else (see net.js).
 import { local, load, save } from './storage.js';
 
-export const MARKS = ['🦊', '🐙', '🦉', '🐢', '🦄', '🐝', '🌵', '🍄', '🌙', '⭐', '🔥', '🍀', '🎲', '🎯', '🎈', '👾'];
+// In rows of MARK_COLUMNS, as the picker over a game shows them: animals, then nature and the sky, then things.
+// Each is a single emoji with nothing added to it (no variation selector), and has been one long enough to
+// draw on any phone. Symbols are saved as they are (with a room's players, and this browser's own), so one
+// can join the list but never leave it: a saved one that's gone would vanish from the room.
+export const MARKS = [
+  '🦊', '🐙', '🦉', '🐢', '🦄', '🐝',
+  '🐻', '🐧', '🐸', '🦁', '🦋', '🐳',
+  '🌵', '🍄', '🍀', '🌻', '🌊', '🌈',
+  '🌙', '⭐', '⚡', '🔥', '🍉', '💎',
+  '🎲', '🎯', '🎈', '🚀', '🎸', '👾',
+];
+/** How many symbols each row of the picker over a game holds (base.css lays it out so, and the arrow keys follow it). */
+export const MARK_COLUMNS = 6;
 const KEY = 'gn-mark';
 
 /** The symbol if it's one of MARKS, otherwise ''. */
@@ -20,8 +32,11 @@ export const markHtml = (m) => (cleanMark(m) ? `<span class="mark" aria-hidden="
 
 /** What each symbol is called, for the picker's buttons (screen readers announce these). */
 export const MARK_NAMES = {
-  '🦊': 'Fox', '🐙': 'Octopus', '🦉': 'Owl', '🐢': 'Turtle', '🦄': 'Unicorn', '🐝': 'Bee', '🌵': 'Cactus', '🍄': 'Mushroom',
-  '🌙': 'Moon', '⭐': 'Star', '🔥': 'Fire', '🍀': 'Clover', '🎲': 'Die', '🎯': 'Target', '🎈': 'Balloon', '👾': 'Space invader',
+  '🦊': 'Fox', '🐙': 'Octopus', '🦉': 'Owl', '🐢': 'Turtle', '🦄': 'Unicorn', '🐝': 'Bee',
+  '🐻': 'Bear', '🐧': 'Penguin', '🐸': 'Frog', '🦁': 'Lion', '🦋': 'Butterfly', '🐳': 'Whale',
+  '🌵': 'Cactus', '🍄': 'Mushroom', '🍀': 'Clover', '🌻': 'Sunflower', '🌊': 'Wave', '🌈': 'Rainbow',
+  '🌙': 'Moon', '⭐': 'Star', '⚡': 'Lightning', '🔥': 'Fire', '🍉': 'Watermelon', '💎': 'Gem',
+  '🎲': 'Die', '🎯': 'Target', '🎈': 'Balloon', '🚀': 'Rocket', '🎸': 'Guitar', '👾': 'Space invader',
 };
 
 /**

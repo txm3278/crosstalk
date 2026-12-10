@@ -28,14 +28,31 @@ export interface NightRow {
   drawn: number;
   named?: number; // in a game's own rows: the words their team named, over the games that said (Crosstalk's)
 }
+/** A name the host counts as another in the night's standings (Sammy as Sam), for everyone in the room. */
+export interface NightJoin {
+  name: string;
+  as: string; // the name it counts as (which may count as another in turn)
+}
+/** … as the host keeps it, made or taken back (as: ''), and when, on the host's clock, so two tables can be merged. */
+export interface NightJoinAt extends NightJoin {
+  at: number;
+}
+/** The best pair tonight: the two people who won most often on the same side (common/night.js). */
+export interface NightPair {
+  names: [string, string][]; // each pair, in order of their names: more than one when they tie, PAIRS_SHOWN at most
+  wins: number; // the games each of these pairs won together, PAIR_MIN at least
+  more: number; // how many more pairs won as many, past those named
+}
 /**
  * The night's standings as everyone sees them (net.js's 'night'): games of each kind tonight, by folder, a row
- * per person, and each game's own rows, by folder.
+ * per person, each game's own rows, by folder, the names the host joined, if any, and the best pair, if any.
  */
 export interface Standings {
   games: Record<string, number>;
   rows: NightRow[];
   by: Record<string, NightRow[]>;
+  joins?: NightJoin[]; // names that count as another, so their rows are that person's
+  pair?: NightPair;
 }
 /** One finished game in the night's standings, as the host counted it. */
 export interface NightGame {
@@ -50,6 +67,7 @@ export interface NightGame {
 export interface Night extends Standings {
   at: number; // when the last game was added, on the host's clock
   counted: NightGame[]; // the games in them, in the order they were counted, so two tables can be merged
+  joined?: NightJoinAt[]; // each name's latest join, or join taken back, in the order they were made; joins is worked out from it
 }
 
 /** Every action has a type; 'handoff' and 'kick' are the two net.js knows about. */
@@ -102,6 +120,7 @@ export type PlayerMsg =
   | { t: 'react'; e: string }
   | { t: 'vote'; g: string }
   | { t: 'elsewhere'; on: boolean } // the page went out of sight (on: true) or came back into view (see Who's looking in net.js)
+  | { t: 'pong'; n: string } // answers the host's 'ping', with its n, at once (see Handing off in net.js)
   | PartMsg;
 
 /** Part i of n of a message too big to send whole: d is a slice of its JSON. */
@@ -111,6 +130,7 @@ export type HostMsg =
   | { t: 'state'; v: object; b?: number }
   | { t: 'err'; msg: string }
   | { t: 'pong' }
+  | { t: 'ping'; n: string } // a host about to hand the game on checks the player is there (see Handing off in net.js)
   | { t: 'kicked' }
   | { t: 'full' }
   | { t: 'replaced' }

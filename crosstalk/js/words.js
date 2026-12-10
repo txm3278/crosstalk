@@ -103,6 +103,59 @@ export const PACKS = {
       'warlock', 'werewolf', 'witch', 'wraith', 'yeti', 'zombie',
     ],
   },
+  house: {
+    name: 'Around the house',
+    level: 'easy',
+    words: [
+      'alarm', 'armchair', 'banister', 'bathtub', 'blender', 'calendar', 'chandelier', 'coaster', 'colander', 'comb',
+      'cradle', 'dishwasher', 'doormat', 'drawer', 'dustpan', 'fireplace', 'fork', 'frame', 'fridge', 'grater',
+      'hairdryer', 'hammock', 'hamper', 'hanger', 'iron', 'jar', 'ladle', 'lamp', 'lightbulb', 'mattress',
+      'mop', 'mug', 'napkin', 'oven', 'pantry', 'plug', 'porch', 'radiator', 'remote', 'saucepan',
+      'shelf', 'shower', 'sink', 'slipper', 'sofa', 'spatula', 'staircase', 'stool', 'tablecloth', 'teddy',
+      'television', 'thermos', 'thimble', 'tissue', 'toilet', 'toothbrush', 'towel', 'tray', 'vase', 'wallpaper',
+      'whisk',
+    ],
+  },
+  // Many of these mean something else away from the game (cricket, squash, pool, deck, club, bat), which
+  // gives an encryptor a way round the obvious "sport" clue.
+  sports: {
+    name: 'Sports & games',
+    level: 'medium',
+    words: [
+      'ace', 'archery', 'badminton', 'bat', 'baton', 'bingo', 'boomerang', 'boxing', 'bullseye', 'checkers',
+      'club', 'cricket', 'croquet', 'dart', 'deck', 'dice', 'domino', 'goalpost', 'golf', 'hockey',
+      'hoop', 'hopscotch', 'hurdle', 'javelin', 'jersey', 'jigsaw', 'joker', 'karate', 'marathon', 'mascot',
+      'mitt', 'net', 'paddle', 'pawn', 'pinball', 'podium', 'polo', 'pool', 'puck', 'racket',
+      'referee', 'rook', 'rugby', 'scoreboard', 'ski', 'slide', 'snorkel', 'spade', 'squash', 'stopwatch',
+      'sumo', 'surfboard', 'swing', 'tag', 'tee', 'tennis', 'trampoline', 'trophy', 'volleyball', 'wetsuit',
+    ],
+  },
+  music: {
+    name: 'Music & stage',
+    level: 'medium',
+    words: [
+      'accordion', 'acrobat', 'amplifier', 'bagpipes', 'ballet', 'bandstand', 'bongo', 'bow', 'cassette', 'choir',
+      'clarinet', 'clown', 'concert', 'conductor', 'confetti', 'costume', 'cymbal', 'didgeridoo', 'disco', 'gong',
+      'harmonica', 'headphones', 'horn', 'juggler', 'jukebox', 'karaoke', 'kazoo', 'lullaby', 'magician', 'mandolin',
+      'maraca', 'megaphone', 'metronome', 'microphone', 'mime', 'oboe', 'organ', 'piccolo', 'poster', 'puppet',
+      'record', 'ringmaster', 'saxophone', 'script', 'speaker', 'spotlight', 'stage', 'tambourine', 'trapeze', 'triangle',
+      'tuba', 'tutu', 'tuxedo', 'ukulele', 'unicycle', 'usher', 'wig', 'xylophone',
+    ],
+  },
+  // Hard: nearly every word is something you fix or build with, so the first clue that comes to mind
+  // ("tool", "garden") helps the other team as much as yours.
+  workshop: {
+    name: 'Workshop & garden',
+    level: 'hard',
+    words: [
+      'anvil', 'apron', 'axe', 'beam', 'bolt', 'bonfire', 'bulldozer', 'bush', 'cable', 'cart',
+      'cement', 'chisel', 'compost', 'cone', 'crane', 'drill', 'file', 'flowerpot', 'funnel', 'gate',
+      'glue', 'gnome', 'goggles', 'gutter', 'hinge', 'hook', 'hose', 'lawnmower', 'log', 'overalls',
+      'pallet', 'patio', 'plank', 'pliers', 'plywood', 'putty', 'roller', 'ruler', 'sandpaper', 'scaffold',
+      'screwdriver', 'seed', 'shears', 'shed', 'soil', 'splinter', 'sprinkler', 'staple', 'stencil', 'string',
+      'tape', 'tile', 'toolbox', 'trowel', 'varnish', 'wire', 'workbench', 'wrench',
+    ],
+  },
 };
 
 export const DEFAULT_PACKS = ['classic'];

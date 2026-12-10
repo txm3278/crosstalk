@@ -45,6 +45,9 @@ export const TIMER_CHOICES = [0, 30, 60, 90]; // seconds per turn; 0 = no turn t
 export const BANK_CHOICES = [0, 180, 300, 600];
 export const BANK_GRACE = 10000;
 export const DAILY_LEVEL = 'hard'; // everyone plays the daily deal against the same bot
+// Winner stays on: this many wins in a row make a run. It shows in the header, whoever is about to face it is told
+// there's a run to end, and the night's longest is kept (a single win isn't a run, so it's none of these)
+export const RUN_FROM = 2;
 // Winner stays on: a run of wins this long or longer is worth a celebration for whoever ends it
 export const RUN_TO_END = 3;
 export const BOT_ID = 'bot'; // the practice bot's player id
@@ -215,6 +218,9 @@ const defaultSettings = () => ({ tiebreak: false, rules: 'standard', timer: 0, b
 const noNudge = () => ({ n: 0, by: null, at: null });
 const noOffers = () => ({ R: -9, B: -9 }); // the move count when each color last offered a draw
 const noStreak = () => ({ id: null, n: 0 });
+const noLongest = () => ({ games: null, matches: null });
+/** Winner stays on: what a run of wins counts, as the settings stand: games, or in matches, matches won. */
+const runKind = (S) => (S.settings.bestOf > 1 ? 'matches' : 'games');
 const noBank = () => ({ R: 0, B: 0 });
 const bankStopped = () => ({ R: null, B: null });
 
@@ -278,7 +284,7 @@ export function newGame(room, hostId) {
     chat: [],
     stats: newStats(),
     recorded: false,
-    practice: false, // this game started against the practice bot, so it doesn't count on the scoreboard
+    practice: false, // this game started against the practice bot, so it doesn't count on the scoreboard or for a run
     // a best-of-3 or best-of-5 match under way, or just won: { of, ids, mates?, names, wins, draws, games, champ, last }
     // (ids: the two sides, who swap colors each game, each by one player's id; mates: with partners, each side's other
     // player, by the first's id; wins by side; champ: the side that won it; last: which side played which color in
@@ -310,6 +316,14 @@ export function newGame(room, hostId) {
     // winner stays on: the run of wins the game just finished brought to an end, if it was RUN_TO_END or more:
     // { n, id, name, mate?, mateName? } (names too, so the result can say whose it was if they've left)
     ended: null,
+    // winner stays on: the night's longest run of wins, of RUN_FROM or more, one for single games and one for
+    // matches, since a run counts one or the other: { n, id, name, mate?, mateName?, live } or null, the first to
+    // reach it keeping it. live: the run that set it is still going, so it grows with that run. Kept as long as the
+    // room is, apart from clearing the scoreboard
+    longest: noLongest(),
+    // winner stays on: how long a run is now, when the game just finished took it past the longest run before it
+    // (one that was already the longest goes on growing without being told again), or null
+    newRecord: null,
   };
 }
 
@@ -345,6 +359,11 @@ export function normalizeState(S) {
   if (!Array.isArray(S.line)) S.line = [];
   if (!S.streak || typeof S.streak !== 'object') S.streak = noStreak();
   if (!S.ended || typeof S.ended !== 'object') S.ended = null; // saves from before a run's end was noted
+  // saves from before the night's longest run was kept. One that isn't a run as S.longest keeps it goes, since
+  // a record nobody could see or go past would stand for the rest of the night
+  if (!S.longest || typeof S.longest !== 'object' || Array.isArray(S.longest)) S.longest = noLongest();
+  for (const k of ['games', 'matches']) S.longest[k] = savedRun(S.longest[k]);
+  if (typeof S.newRecord !== 'number') S.newRecord = null;
   // saves from before partners were two-player games, whose places are their colors, with no order of turns
   if (S.order === undefined) S.order = null;
   if (!S.settings.partners) {
@@ -361,6 +380,16 @@ export function normalizeState(S) {
     }
   }
   return S;
+}
+
+/**
+ * A night's longest run from a save, as S.longest keeps one ({ n, id, name, mate?, mateName?, live }), or null
+ * if it isn't one: a count of RUN_FROM or more, whose, and their names.
+ */
+function savedRun(r) {
+  if (!r || typeof r !== 'object' || !Number.isInteger(r.n) || r.n < RUN_FROM || typeof r.id !== 'string' || !r.id) return null;
+  if (typeof r.name !== 'string' || (r.mate != null && (typeof r.mate !== 'string' || !r.mate || typeof r.mateName !== 'string'))) return null;
+  return { n: r.n, id: r.id, name: r.name, ...(r.mate ? { mate: r.mate, mateName: r.mateName } : {}), live: r.live === true };
 }
 
 /** Moves the game's timestamps onto another browser's clock (after a host hand-off), or past the time the room was closed (a host reopening a saved room). */
@@ -725,7 +754,7 @@ function deal(S, daily = null) {
   S.phase = 'opening';
   S.opening = { round: 0, picks: { R: null, B: null } };
   Object.assign(S, { turn: null, order: null, last: null, log: [], history: [], moves: 0, lastPlayed: { R: null, B: null }, winner: null, final: null, reason: '', underdog: false, recorded: false, rematch: noRematch(S),
-    how: null, drawOffer: null, offeredAt: noOffers(), plans: {}, planGone: {}, undo: [], daily, ended: null });
+    how: null, drawOffer: null, offeredAt: noOffers(), plans: {}, planGone: {}, undo: [], daily, ended: null, newRecord: null });
   // each player's time bank, full; it starts running when their clock does (see runBanks)
   S.bank = bySpot(S, (S.settings.bank || 0) * 1000);
   S.bankFrom = bySpot(S, null);
@@ -958,20 +987,29 @@ function finish(S, early = null) {
  * - On a draw, whoever already held the table (won the game before) keeps it, and the other player steps
  *   down. With neither holding it (their first game together, say), both stay and play again.
  * - A practice bot gives its seat to the next in line after any game, won or lost, so it only plays while
- *   nobody is waiting; the person who played it stays. A win by bots holds nothing, and ends the run of wins.
+ *   nobody is waiting; the person who played it stays.
  * - Not after a daily deal, which is someone's game against the bot.
  * - With partners, it goes by pairs: the losing pair's two seats go to the next two in line (with only one
  *   waiting, they take the first partner's seat, and the second partner stays on). The winning pair holds
  *   the table, and a run of wins is theirs together.
  * - A win by anyone else ends the run of wins of whoever held the table: one of RUN_TO_END or more is noted
  *   in S.ended, so the result can make something of it.
+ * - A practice game (one with a bot in it, or that started with one) counts for runs no more than it does on
+ *   the scoreboard: a win there adds to nobody's run and starts none, so it can't grow the night's longest
+ *   run either. A loss there still ends the loser's run, as any loss does, so whoever is told there's a run
+ *   to end (stakeText in ui.js) can end it, bot partner or not.
+ * - The night's longest run (S.longest) grows with the run that set it. A run that goes past a longest run
+ *   before it takes its place, and is noted in S.newRecord for the result.
  */
 function stayOnAfterGame(S) {
   S.ended = null;
+  S.newRecord = null;
   if (!S.settings.stayOn || S.daily || !S.final) return;
   if (S.match && !S.match.champ) return;
   const f = S.final;
   const spots = finalSpots(S);
+  const bots = spots.filter((s) => botIn(S, s));
+  const practice = S.practice || bots.length > 0;
   const person = (id) => !!id && has(S.players, id) && !S.players[id].bot;
   // the people who played a color (bots don't hold the table)
   const people = (c) => spots.filter((s) => colorOf(s) === c).map((s) => f[s]).filter(person);
@@ -980,16 +1018,26 @@ function stayOnAfterGame(S) {
   if (S.winner !== 'draw') {
     const [w, mate] = people(S.winner);
     const kept = !!w && holds(people(S.winner));
-    if (!kept && holding.length && S.streak.n >= RUN_TO_END) {
-      const name = (id) => S.players[id]?.name || '';
-      const { id, mate: was } = S.streak;
-      S.ended = { n: S.streak.n, id, name: name(id), ...(was ? { mate: was, mateName: name(was) } : {}) };
+    if (!kept && holding.length && S.streak.n >= RUN_TO_END) S.ended = { n: S.streak.n, ...whose(S, S.streak) };
+    if (practice) {
+      // a practice win holds nothing: a run it kept stays as it was, and any other run is over
+      if (!kept) S.streak = noStreak();
+    } else {
+      const won = kept ? S.streak.n + 1 : 1;
+      // a win whose players have all left the room holds nothing, and still ends whoever's run of wins it was
+      S.streak = !w ? noStreak() : mate ? { id: w, n: won, mate } : { id: w, n: won };
     }
-    const n = kept ? S.streak.n + 1 : 1;
-    // a win by bots alone holds nothing, and ends whoever's run of wins it was
-    S.streak = !w ? noStreak() : mate ? { id: w, n, mate } : { id: w, n };
+    // the night's longest run: the run that set it grows on; any other is over. A run going past it takes its place
+    const n = S.streak.n;
+    const kind = runKind(S);
+    const was = S.longest[kind];
+    if (kept && was?.live) was.n = n;
+    settleLongest(S);
+    if (!practice && n >= RUN_FROM && !was?.live && (!was || n > was.n)) {
+      if (was) S.newRecord = n;
+      S.longest[kind] = longestNow(S);
+    }
   }
-  const bots = spots.filter((s) => botIn(S, s));
   let out = bots;
   if (!bots.length) {
     if (S.winner !== 'draw') out = spots.filter((s) => colorOf(s) === OTHER[S.winner]);
@@ -1017,14 +1065,34 @@ function stayOnAfterGame(S) {
   S.rematch = noRematch(S);
 }
 
+/** Whose a run of wins is, with their names too, so the screen can still name them once they've left the room. */
+function whose(S, run) {
+  const name = (id) => S.players[id]?.name || '';
+  return { id: run.id, name: name(run.id), ...(run.mate ? { mate: run.mate, mateName: name(run.mate) } : {}) };
+}
+
+/** The run going on, as the night's longest (see S.longest): it grows with it while it lasts. */
+const longestNow = (S) => ({ n: S.streak.n, ...whose(S, S.streak), live: true });
+
+/**
+ * Winner stays on: a longest run whose own run is over (its holder lost, left
+ * the table, or the count started again) stops growing. Whoever goes past it
+ * next takes its place.
+ */
+function settleLongest(S) {
+  for (const r of Object.values(S.longest)) if (r?.live && (r.id !== S.streak.id || r.n !== S.streak.n)) r.live = false;
+}
+
 /** Winner stays on: the line as it stands, first in line first: only people still here and watching. */
 export const lineOf = (S) => S.line.filter((id, i) => has(S.players, id) && !S.players[id].seat && !S.players[id].bot && S.line.indexOf(id) === i);
 
 /**
  * After any change: drops what's left over from players who've gone or moved:
  * places in line of people now playing or gone, a run of wins whose holder
- * isn't playing any more (with partners, either of the pair, or a pair split
- * up), and plans made by someone no longer sitting in a game.
+ * isn't playing any more (with partners, either of the pair, a pair split up,
+ * or a side someone new has joined), and with it the growing of the night's
+ * longest run, if that was the one, and plans made by someone no longer
+ * sitting in a game.
  */
 function tidy(S) {
   if (!S.settings.stayOn) S.line = [];
@@ -1032,7 +1100,12 @@ function tidy(S) {
   const run = S.streak;
   const holding = [run.id, run.mate].filter(Boolean);
   const gone = holding.some((id) => !has(S.players, id) || !S.players[id].seat || S.players[id].bot);
-  if (holding.length && (gone || (run.mate && S.players[run.id].seat !== S.players[run.mate].seat))) S.streak = noStreak();
+  // A run is its side's: the people playing the holder's color now must be the ones who won it. So it also starts
+  // again when someone new joins that side (a person taking a bot partner's seat, say): otherwise that side's own
+  // next win would read as ending it, and whoever faces them would be told of a run that ends whoever wins
+  const side = gone || !holding.length ? [] : sideAt(S, S.players[holding[0]].seat).filter((id) => !!id && !S.players[id].bot);
+  if (holding.length && (gone || side.length !== holding.length || side.some((id) => !holding.includes(id)))) S.streak = noStreak();
+  settleLongest(S);
   for (const k of ['plans', 'planGone']) {
     for (const id of Object.keys(S[k])) if (!has(S.players, id) || !S.players[id].seat || S.phase !== 'play') delete S[k][id];
   }
@@ -1341,12 +1414,13 @@ const ACTIONS = {
     }
     if (newLength || newPlayers) S.match = null;
     // three games won in a row aren't three matches: from single games to matches or back, the run starts again,
-    // and a run just ended goes from the result too, since it was counted in the other
+    // and a run just ended or a new record goes from the result too, since it was counted in the other. Each
+    // kind keeps its own longest run (see S.longest)
     const newCount = newLength && (a.bestOf > 1) !== (S.settings.bestOf > 1);
     for (const k of ['tiebreak', 'rules', 'timer', 'bank', 'bestOf', 'stayOn']) if (a[k] !== undefined) S.settings[k] = a[k];
     if (a.timer > 0) S.settings.bank = 0;
     if (a.bank > 0) S.settings.timer = 0;
-    if (newCount) Object.assign(S, { streak: noStreak(), ended: null });
+    if (newCount) Object.assign(S, { streak: noStreak(), ended: null, newRecord: null });
     if (newPlayers) setPartners(S, a.partners);
     if (!S.settings.stayOn) Object.assign(S, { line: [], streak: noStreak() });
   },
@@ -1543,7 +1617,7 @@ const ACTIONS = {
     // the colors the next game gives them, so the waiting room shows them (after a won match too: the next
     // match carries on the swapping)
     Object.assign(S, { phase: 'lobby', board: Array(SIZE * SIZE).fill(null), opening: null, turn: null, order: null, last: null, log: [], history: [], moves: 0, winner: null, final: null, reason: '', underdog: false, rematch: noRematch(S),
-      how: null, drawOffer: null, undo: [], plans: {}, planGone: {}, daily: null, ended: null });
+      how: null, drawOffer: null, undo: [], plans: {}, planGone: {}, daily: null, ended: null, newRecord: null });
     for (const s of SEATS) {
       S.decks[s] = [];
       S.discards[s] = 0;
@@ -1553,10 +1627,15 @@ const ACTIONS = {
     matchColors(S, true);
   },
 
+  // The night's longest runs go with the scoreboard, as tonight's other tallies do. A run going on stays, and is
+  // the longest so far.
   clearStats(S, a, { isHost, phase }) {
     if (!isHost) return 'Only the host can clear the scoreboard.';
     if (phase !== 'lobby' && phase !== 'over') return 'Clear the scoreboard between games.';
     S.stats = newStats();
+    S.longest = noLongest();
+    S.newRecord = null;
+    if (S.streak.n >= RUN_FROM) S.longest[runKind(S)] = longestNow(S);
   },
 
   // Makes another player the host. The network code then moves the game to their browser.
@@ -1625,6 +1704,7 @@ export function viewFor(S, id, now = Date.now()) {
   const nudgeTo = midGame ? nudgeTarget(S) : null;
   // the opening card is the first partner's to place: only they see theirs, and where else it may go
   const opener = !!spot && SEATS.includes(spot);
+  const longest = S.longest[runKind(S)];
   return {
     room: S.room,
     host: S.host,
@@ -1704,6 +1784,12 @@ export function viewFor(S, id, now = Date.now()) {
     ended: over && S.ended
       ? { n: S.ended.n, id: S.ended.id, name: S.ended.name, ...(S.ended.mate ? { mate: S.ended.mate, mateName: S.ended.mateName } : {}) }
       : null,
+    // the night's longest run of the kind being played (games or matches), whose it is, and their names in case
+    // they've gone; and after a game that took a run past the longest before it, how long it is now
+    longest: S.settings.stayOn && longest
+      ? { n: longest.n, id: longest.id, name: longest.name, ...(longest.mate ? { mate: longest.mate, mateName: longest.mateName } : {}) }
+      : null,
+    newRecord: over && S.settings.stayOn ? S.newRecord : null,
   };
 }
 

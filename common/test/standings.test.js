@@ -1,12 +1,12 @@
 // Tests for tonight's standings game by game (night.js's `by`), the words each Crosstalk team named adding
-// up across the night, the standings window's tables (overlays.js), and the picture of the standings
-// (picture.js): where everything goes, worked out in Node.
+// up across the night, the standings window (overlays.js: its tables, the best pair, and the host's way to
+// join names), and the picture of the standings (picture.js): where everything goes, worked out in Node.
 import { resetNetwork } from '../testing/fake-peer.js'; // also a stand-in for the browser's storage
 import { test, describe, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { addToNight, cleanNight, cleanStandings, mergeNights, standingsOf, standingsTables, NAMED_NOTE } from '../night.js';
+import { addToNight, cleanNight, cleanStandings, mergeNights, standingsOf, standingsTables, pairLine, NAMED_NOTE } from '../night.js';
 import { noteResult, onNoted } from '../records.js';
-import { standingsPicture, drawPicture, PICTURE_WIDTH, PICTURE_COLORS, FIRST_ROWS, GAME_ROWS } from '../picture.js';
+import { standingsPicture, drawPicture, PICTURE_WIDTH, PICTURE_COLORS, PICTURE_FONTS, FIRST_ROWS, GAME_ROWS } from '../picture.js';
 import { showStandings, closeStandings, standingsOpen } from '../overlays.js';
 import { installDom } from '../testing/fake-dom.js';
 import { keysFor } from '../storage.js';
@@ -145,6 +145,104 @@ describe('the standings window', () => {
     showStandings({ line: '1 game: Outrank 1', tables: standingsTables(standingsOf(addToNight(null, result(1), 1000))).map((t) => ({ ...t, rows: t.rows })), note: '' }, { open: false });
     assert.equal(doc.querySelectorAll('.nightdlg table').length, 1);
     assert.equal(doc.querySelector('.nightdlg [data-night=picture]').hidden, true, 'no picture without a way to make it');
+    assert.equal(doc.querySelector('.nightdlg [data-night=copy]').hidden, true, 'nor a copy of it');
+    let copied = 0;
+    showStandings({ line: '1 game: Outrank 1', tables: [], note: '', onPicture: () => {}, onCopy: () => copied++ }, { open: false });
+    assert.equal(doc.querySelector('.nightdlg [data-night=copy]').hidden, false);
+    doc.querySelector('.nightdlg [data-night=copy]').click();
+    assert.equal(copied, 1);
+  });
+
+  /** The host's way to join names, working on a list of joins it keeps here as the host's page would. */
+  function hostJoins(names, list = []) {
+    const model = {
+      list, names,
+      onJoin(a, b) {
+        if (a === 'Ana' && b === 'Bo') return 'Ana and Bo played in the same game, so they must be two different people.';
+        model.list = [...model.list, { name: a, as: b }];
+        model.names = model.names.filter((n) => n !== a);
+        show();
+        return '';
+      },
+      onUndo(name) {
+        model.list = model.list.filter((j) => j.name !== name);
+        model.names = [...model.names, name].sort();
+        show();
+        return '';
+      },
+    };
+    const show = (open = false) => showStandings({ line: '3 games', tables: [], note: '', joins: model }, { open });
+    show(true);
+    return model;
+  }
+
+  test('the best pair has a line of its own, under the night’s games, when there is one', () => {
+    showStandings({ line: '3 games', pair: 'Best pair tonight: Ana and Bo, with 2 wins together', tables: [], note: '' });
+    const doc = /** @type {any} */ (globalThis.document);
+    assert.equal(doc.querySelector('.nightdlg .nightpair').textContent, 'Best pair tonight: Ana and Bo, with 2 wins together');
+    showStandings({ line: '3 games', tables: [], note: '' }, { open: false });
+    assert.equal(doc.querySelector('.nightdlg .nightpair').hidden, true);
+  });
+
+  /** Whether each list of names has a label that names it. */
+  const labelled = (doc) => doc.querySelectorAll('.nightsame select').every((sel) => doc.querySelectorAll('.nightsame label').some((l) => l.htmlFor === sel.id));
+
+  test('only the host has the way to join names; everyone else sees the standings alone', () => {
+    const doc = /** @type {any} */ (globalThis.document);
+    showStandings({ line: '3 games', tables: [], note: '' });
+    assert.equal(doc.querySelector('.nightsame').hidden, true);
+    hostJoins(['Ana', 'Bo', 'Sammy']);
+    assert.equal(doc.querySelector('.nightsame').hidden, false);
+    assert.deepEqual(doc.querySelectorAll('#night-name option').map((o) => o.textContent), ['Ana', 'Bo', 'Sammy']);
+    assert.deepEqual([doc.querySelector('#night-name').value, doc.querySelector('#night-as').value], ['Ana', 'Bo'], 'two different names to start with');
+    assert.ok(labelled(doc), 'each list has its label');
+  });
+
+  test('Join says why not, or what it did; Undo moves focus on to the next join, and the lists keep what was picked', () => {
+    const doc = /** @type {any} */ (globalThis.document);
+    hostJoins(['Ana', 'Bo', 'Sam', 'Sammy', 'Samuel']);
+    const $ = (s) => doc.querySelector(s);
+    const join = (a, b) => {
+      $('#night-name').value = a;
+      $('#night-as').value = b;
+      $('[data-night=join]').focus();
+      $('[data-night=join]').click();
+    };
+    join('Ana', 'Bo');
+    assert.match($('.nightsame [role=status]').textContent, /played in the same game/);
+    join('Sammy', 'Sam');
+    assert.equal($('.nightsame [role=status]').textContent, 'Sammy counts as Sam now, for everyone in the room.');
+    assert.equal($('#night-as').value, 'Sam', 'still picked');
+    assert.equal($('#night-name').value, 'Ana', 'Sammy has gone from the list: the first name that isn’t Sam');
+    assert.equal(doc.activeElement, $('[data-night=join]'), 'focus stays on Join');
+    join('Samuel', 'Sam');
+    assert.deepEqual(doc.querySelectorAll('.nightsame .joins li').map((li) => li.textContent), ['Sammy counts as Sam. Undo', 'Samuel counts as Sam. Undo']);
+    // the standings come in again for something else: an Undo with focus keeps it
+    doc.querySelectorAll('[data-unjoin]')[1].focus();
+    showStandings({ line: '4 games', tables: [], note: '', joins: { list: [{ name: 'Sammy', as: 'Sam' }, { name: 'Samuel', as: 'Sam' }], names: ['Ana', 'Bo', 'Sam'], onJoin: () => '', onUndo: () => '' } }, { open: false });
+    assert.equal(doc.activeElement.getAttribute('data-unjoin'), 'Samuel');
+  });
+
+  test('Undo goes on to the next join’s Undo; the last two names joined leave focus on their Undo', () => {
+    const doc = /** @type {any} */ (globalThis.document);
+    hostJoins(['Ana', 'Sam'], [{ name: 'Sammy', as: 'Sam' }, { name: 'Samuel', as: 'Sam' }]);
+    doc.querySelectorAll('[data-unjoin]')[0].click();
+    assert.equal(doc.querySelector('.nightsame [role=status]').textContent, 'Sammy counts as someone of their own again.');
+    assert.equal(doc.activeElement.getAttribute('data-unjoin'), 'Samuel', 'on to the next');
+    // two names left: joined, nothing's left to join, so the way to do it folds away, and focus goes to the new Undo
+    const model = hostJoins(['Ana', 'Sam']);
+    doc.querySelector('#night-name').value = 'Ana';
+    doc.querySelector('#night-as').value = 'Sam';
+    doc.querySelector('[data-night=join]').focus();
+    model.onJoin = function (a, b) {
+      this.list = [{ name: a, as: b }];
+      this.names = ['Sam'];
+      showStandings({ line: '3 games', tables: [], note: '', joins: this }, { open: false });
+      return '';
+    };
+    doc.querySelector('[data-night=join]').click();
+    assert.equal(doc.querySelector('.nightsame details').hidden, true);
+    assert.equal(doc.activeElement.getAttribute('data-unjoin'), 'Ana');
   });
 });
 
@@ -211,6 +309,34 @@ describe('the picture of tonight’s standings', () => {
     // with very wide letters, there's a smallest size: then it's cut short
     const wide = name('W'.repeat(20), (s, font) => measure(s, font) * 3);
     assert.match(wide.text, /…$/);
+  });
+
+  test('the best pair has a line under the night’s games, in yellow, that fits; none without one', () => {
+    const line = 'Best pairs tonight, with 3 wins together each: Anastasia and Bartholomew; Cyrus and Dimitra; and 4 more pairs';
+    const layout = standingsPicture(plan(4, { pair: line }), measure);
+    const pairIn = (l) => texts(l).filter((t) => t.font === PICTURE_FONTS.pair);
+    const pair = pairIn(layout);
+    assert.ok(pair.length >= 2, 'a long one wraps');
+    assert.ok(pair.every((t) => t.fill === PICTURE_COLORS.sun), 'in yellow');
+    assert.equal(pair.map((t) => t.text).join(' '), line);
+    for (const t of pair) assert.ok(measure(t.text, t.font) <= t.max + 0.01);
+    const games = texts(layout).find((t) => t.text === '5 games');
+    assert.ok(pair[0].y > games.y, 'under the night’s games');
+    assert.ok(layout.height > standingsPicture(plan(4), measure).height, 'it makes room for itself');
+    assert.equal(pairIn(standingsPicture(plan(4), measure)).length, 0);
+  });
+
+  test('tied pairs with the longest names are all in the picture, with how many more, however many lines that takes', () => {
+    const long = (c) => c.toUpperCase() + c.repeat(19); // 20 characters, the most a name has
+    const line = pairLine({ names: [[long('w'), long('m')], [long('a'), long('b')], [long('c'), long('d')]], wins: 2, more: 4 });
+    // the test's own widths, and letters half as wide again (a W in a bold font is wider than most)
+    for (const m of [measure, (s, font) => measure(s, font) * 1.5]) {
+      const pair = texts(standingsPicture(plan(4, { pair: line }), m)).filter((t) => t.font === PICTURE_FONTS.pair);
+      assert.ok(pair.length > 3);
+      assert.equal(pair.map((t) => t.text).join(' '), line, 'nothing cut off, the count included');
+      assert.ok(pair.every((t) => !t.text.endsWith('…')));
+      for (const t of pair) assert.ok(m(t.text, t.font) <= t.max + 0.01);
+    }
   });
 
   test('drawn on a canvas, each shape and line of text is painted once', () => {

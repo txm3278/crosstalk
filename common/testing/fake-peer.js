@@ -77,6 +77,13 @@ export const goQuiet = (peer) => {
   for (const c of peer.conns) c.quiet = true;
 };
 
+/**
+ * The peers at the other end of each of `peer`'s open connections, in the order they connected: a room's
+ * players, for the room's peer (findPeer). Each test browser's copy of net.js keeps its own peer to itself,
+ * so this is how a test gets hold of a player's, to make it go quiet, say.
+ */
+export const linkedPeers = (peer) => peer.conns.filter((c) => c.open).map((c) => c.other.peer);
+
 /** `peer` loses the signal server without hearing so yet, as a page the phone put to sleep does. */
 export const loseSignal = (peer) => {
   peer.disconnected = true;
@@ -111,6 +118,7 @@ class Conn extends Emitter {
     super();
     this.open = false;
     this.other = null;
+    this.peer = null; // the peer this end belongs to
     this.quiet = false; // see goQuiet
   }
   send(data) {
@@ -168,6 +176,7 @@ export class Peer extends Emitter {
     const mine = new Conn(), theirs = new Conn();
     mine.other = theirs;
     theirs.other = mine;
+    mine.peer = this;
     this.conns.push(mine);
     if (hangs > 0) {
       hangs--;
@@ -177,6 +186,7 @@ export class Peer extends Emitter {
       const target = registry.get(id);
       if (this.destroyed) return;
       if (!target || target.destroyed) return this.emit('error', { type: 'peer-unavailable' }); // gone, if not yet freed
+      theirs.peer = target;
       target.conns.push(theirs);
       target.emit('connection', theirs);
       mine.open = theirs.open = true;
