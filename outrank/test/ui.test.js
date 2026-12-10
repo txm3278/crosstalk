@@ -1087,7 +1087,7 @@ describe('Outrank screens: winner stays on, the daily deal, plans, time banks, U
   test('winner stays on: going from single games to matches starts the run again, so three games won aren’t told as three matches', () => {
     const S = lobby();
     assert.equal(act(S, 'h', { type: 'settings', stayOn: true }), null);
-    assert.match(draw(S, 'w'), /The header shows the winner’s run of wins, and whoever ends a run of three or more gets confetti\. A win by the bot, the winner leaving the table, a change to the number of players, or a switch between single games and matches starts the run again\./, 'the help card says so');
+    assert.match(draw(S, 'w'), /The header shows the winner’s run of wins, and whoever ends a run of three or more gets confetti\. A win in a game with a practice bot doesn’t add to a run, but a loss there still ends one\. The winner leaving the table, a change to the number of players, or a switch between single games and matches starts the run again\./, 'the help card says so');
     const won = (by, loser) => {
       assert.equal(act(S, 'h', { type: 'start' }), null);
       assert.equal(act(S, loser, { type: 'resign' }), null);
@@ -1256,6 +1256,24 @@ describe('Outrank screens: winner stays on, the daily deal, plans, time banks, U
     T.settings.stayOn = true;
     assert.match(draw(T, 'e', Date.now(), doctor({ newRecord: 3 })), /<span class="newrecord[^"]*"[^>]*>A new record: 3 games in a row!<\/span>/);
     for (const junk of [1, 'x', '<b>', [5], { n: 5 }]) assert.ok(!draw(T, 'e', Date.now(), doctor({ newRecord: junk })).includes('newrecord'), JSON.stringify(junk));
+  });
+
+  test('winner stays on: once someone new joins a run’s side, nobody is told of a run to end, nor of one ended by that side’s next win', () => {
+    const S = foursome(); // Host and Cy on Red, Bo and Di on Black, Ed watching
+    assert.equal(act(S, 'h', { type: 'settings', stayOn: true }), null);
+    assert.match(draw(S, 'e'), /The winner leaving the table, a change of partners, a change to the number of players/, 'the help card says so');
+    // a run the host holds alone, with a bot partner: Bo and Di can end it
+    assert.equal(act(S, 'c', { type: 'seat', seat: null }), null);
+    assert.equal(act(S, 'h', { type: 'bot', seat: 'R2' }), null);
+    S.streak = { id: 'h', n: 3 };
+    assert.equal(stakeText(viewOf(S, 'b')), 'Win the next game with Di to end Host’s run of 3 games in a row.');
+    // Cy takes the bot's seat: a new side, with no run yet
+    assert.equal(act(S, 'c', { type: 'seat', seat: 'R2' }), null);
+    for (const id of ['b', 'd']) assert.equal(stakeText(viewOf(S, id)), '', id);
+    assert.ok(!draw(S, 'b').includes('class="stake"'));
+    assert.equal(act(S, 'h', { type: 'start' }), null);
+    assert.equal(act(S, 'b', { type: 'resign' }), null);
+    for (const id of ['c', 'b']) assert.ok(!draw(S, id).includes('runover'), `${id}: their first win together ends nobody’s run`);
   });
 
   test('the daily deal: a button for the host, no Hint, and a result to compare that names no cards', () => {

@@ -2139,6 +2139,64 @@ describe('winner stays on', () => {
     assert.deepEqual(viewFor(T, 'b').longest, { n: 2, id: 'h', name: 'Host' });
   });
 
+  test('a saved longest run that isn’t one loads as none, so it can’t stand in the way of the night’s record', () => {
+    const S = queued();
+    const load = (games) => normalizeState({ ...JSON.parse(JSON.stringify(S)), longest: { games, matches: null } }).longest.games;
+    for (const junk of [{}, { n: 'x', id: 5 }, { n: 1, id: 'h', name: 'Host' }, { n: 3, name: 'Host' }, { n: 3, id: '', name: 'Host' }, { n: 2.5, id: 'h', name: 'Host' },
+      { n: Infinity, id: 'h', name: 'Host' }, { n: 3, id: 'h' }, { n: 3, id: 'h', name: 'Host', mate: 7, mateName: 'Cy' }, { n: 3, id: 'h', name: 'Host', mate: 'c' }, [3]]) {
+      assert.equal(load(junk), null, JSON.stringify(junk));
+    }
+    // one that is keeps its shape, live or not, and nothing else
+    assert.deepEqual(load({ n: 3, id: 'h', name: 'Host', live: 'yes', extra: '<b>' }), { n: 3, id: 'h', name: 'Host', live: false });
+    assert.deepEqual(load({ n: 4, id: 'h', name: 'Host', mate: 'c', mateName: 'Cy', live: true }), { n: 4, id: 'h', name: 'Host', mate: 'c', mateName: 'Cy', live: true });
+    // a room that had junk there plays on to a record
+    const T = normalizeState({ ...JSON.parse(JSON.stringify(S)), longest: { games: {}, matches: null } });
+    for (const loser of ['b', 'w']) {
+      ok(T, 'h', { type: 'start' });
+      ok(T, loser, { type: 'resign' });
+    }
+    assert.deepEqual([T.longest.games, viewFor(T, 'x').longest], [{ n: 2, id: 'h', name: 'Host', live: true }, { n: 2, id: 'h', name: 'Host' }]);
+  });
+
+  test('practice games count for no run: wins against the bot add nothing to one, start none and set no record, though losing one ends a run', () => {
+    // someone alone with the bot, winning game after game
+    const S = newGame('ABCDE', 'h');
+    addPlayer(S, 'h', 'Ana');
+    ok(S, 'h', { type: 'settings', stayOn: true });
+    ok(S, 'h', { type: 'bot', seat: 'B' });
+    for (let i = 0; i < 4; i++) {
+      ok(S, 'h', { type: 'start' });
+      ok(S, BOT_ID, { type: 'resign' });
+    }
+    assert.deepEqual([S.winner, S.streak, S.longest, S.newRecord], ['R', { id: null, n: 0 }, { games: null, matches: null }, null]);
+    assert.deepEqual([viewFor(S, 'h').streak, viewFor(S, 'h').longest], [null, null]);
+    // a run won against people stays as it was through games against the bot, and goes on after them
+    const T = lobby();
+    ok(T, 'h', { type: 'settings', stayOn: true });
+    const won = (loser) => {
+      ok(T, 'h', { type: 'start' });
+      ok(T, loser, { type: 'resign' });
+    };
+    won('b');
+    won('b');
+    assert.deepEqual([T.streak, T.longest.games], [{ id: 'h', n: 2 }, { n: 2, id: 'h', name: 'Host', live: true }]);
+    ok(T, 'b', { type: 'seat', seat: null });
+    ok(T, 'h', { type: 'bot', seat: 'B' });
+    for (let i = 0; i < 3; i++) won(BOT_ID);
+    assert.deepEqual([T.streak, T.longest.games, T.newRecord], [{ id: 'h', n: 2 }, { n: 2, id: 'h', name: 'Host', live: true }, null]);
+    ok(T, 'h', { type: 'kick', id: BOT_ID });
+    ok(T, 'b', { type: 'seat', seat: 'B' });
+    won('b');
+    assert.deepEqual([T.streak, T.longest.games.n, T.newRecord], [{ id: 'h', n: 3 }, 3, null]);
+    // a game that started against the bot is practice to the end, even once someone has taken the bot's seat
+    ok(T, 'b', { type: 'seat', seat: null });
+    ok(T, 'h', { type: 'bot', seat: 'B' });
+    ok(T, 'h', { type: 'start' });
+    ok(T, 'b', { type: 'seat', seat: 'B' });
+    ok(T, 'b', { type: 'resign' });
+    assert.deepEqual([T.practice, T.winner, T.streak.n, T.longest.games.n], [true, 'R', 3, 3]);
+  });
+
   test('a practice bot gives its seat to the next in line after any game, and the person who played it stays', () => {
     const S = newGame('ABCDE', 'h');
     addPlayer(S, 'h', 'Ana');
@@ -2895,6 +2953,43 @@ describe('partners', () => {
     // the night's longest run is the pair's, both named, and stays theirs
     assert.deepEqual(S.longest.games, { n: 3, id: 'h', name: 'Host', mate: 'c', mateName: 'Cy', live: false });
     for (const id of ['h', 'b', 'e']) assert.deepEqual(viewFor(S, id).longest, { n: 3, id: 'h', name: 'Host', mate: 'c', mateName: 'Cy' }, id);
+  });
+
+  test('winner stays on: wins with a bot partner are practice and start no run, and a run is its side’s, so someone new joining that side starts it again', () => {
+    const S = foursome(); // Host and Cy on Red, Bo and Di on Black, Ed watching
+    ok(S, 'h', { type: 'settings', stayOn: true });
+    const redWins = () => {
+      ok(S, 'h', { type: 'start' });
+      ok(S, 'b', { type: 'resign' });
+    };
+    // the host and a bot partner win three: no run, and no longest run
+    ok(S, 'c', { type: 'seat', seat: null });
+    ok(S, 'h', { type: 'bot', seat: 'R2' });
+    for (let i = 0; i < 3; i++) redWins();
+    assert.deepEqual([S.winner, S.streak, S.longest.games, S.newRecord], ['R', { id: null, n: 0 }, null, null]);
+    // Cy takes the bot's seat and they win: their first win together, which ends nobody's run
+    ok(S, 'c', { type: 'seat', seat: 'R2' });
+    redWins();
+    assert.deepEqual([S.streak, S.ended], [{ id: 'h', n: 1, mate: 'c' }, null]);
+    // a run the host won alone (their partner was removed part way through a game, say) is kept with a bot
+    // partner, but starts again as a person joins their side: it was never the new pair's to go on with, nor
+    // Bo and Di's to end by beating them
+    ok(S, 'c', { type: 'seat', seat: null });
+    ok(S, 'h', { type: 'bot', seat: 'R2' });
+    S.streak = { id: 'h', n: 3 };
+    ok(S, 'h', { type: 'settings', tiebreak: true });
+    assert.deepEqual(viewFor(S, 'b').streak, { id: 'h', n: 3 });
+    ok(S, 'c', { type: 'seat', seat: 'R2' });
+    assert.deepEqual([S.streak, viewFor(S, 'b').streak, viewFor(S, 'd').streak], [{ id: null, n: 0 }, null, null]);
+    redWins();
+    assert.deepEqual([S.streak, S.ended], [{ id: 'h', n: 1, mate: 'c' }, null]);
+    // a loss with a bot partner still ends a run: Bo and a bot end the host and Cy's, and hold nothing themselves
+    S.streak = { id: 'h', n: 3, mate: 'c' };
+    ok(S, 'd', { type: 'seat', seat: null });
+    ok(S, 'h', { type: 'bot', seat: 'B2' });
+    ok(S, 'h', { type: 'start' });
+    ok(S, 'h', { type: 'resign' });
+    assert.deepEqual([S.winner, S.streak, S.ended], ['B', { id: null, n: 0 }, { n: 3, id: 'h', name: 'Host', mate: 'c', mateName: 'Cy' }]);
   });
 
   test('a bot can take any seat, playing from its own hand alone, and four bots play a game to the end', () => {
