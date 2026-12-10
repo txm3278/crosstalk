@@ -309,7 +309,7 @@ details.howto:not([open])>summary{margin:0}
 
 /* be right back, and captains, in the player lists */
 .ppl em.away{background:color-mix(in srgb,var(--sun) 45%,transparent);color:var(--ink)}
-.ppl em.cap{background:var(--t,var(--ink));color:var(--tink,var(--bg));font-weight:700}
+.ppl em.captain{background:var(--t,var(--ink));color:var(--tink,var(--bg));font-weight:700}
 .awaybar{background:color-mix(in srgb,var(--sun) 35%,var(--panel))}
 
 /* captains picking the teams, in the waiting room */

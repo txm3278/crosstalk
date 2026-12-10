@@ -221,7 +221,7 @@ function playerItem(/** @type {View} */ V, id, cls = '') {
   return `<li${cls ? ` class="${cls}"` : ''}>
     <i class="dot${p.online ? ' on' : ''}" title="${p.online ? 'Online' : 'Offline'}"></i>
     <span class="who"><span class="pn">${mark}${esc(p.name)}</span>
-      ${id === V.me ? '<em>you</em>' : ''}${id === V.host ? '<em>host</em>' : ''}${captain ? '<em class="cap">captain</em>' : ''}
+      ${id === V.me ? '<em>you</em>' : ''}${id === V.host ? '<em>host</em>' : ''}${captain ? '<em class="captain">captain</em>' : ''}
       ${encrypting ? '<em class="enc">encryptor</em>' : ''}${sees ? '<em class="seer" title="The host lets them see both teams’ words this game">sees all</em>' : ''}${p.online ? '' : '<em>offline</em>'}${p.away ? '<em class="away" title="Be right back: not picked to write clues until they’re back">away</em>' : ''}</span>
     ${actions ? `<span class="acts">${actions}</span>` : ''}
   </li>`;

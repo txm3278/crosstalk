@@ -1016,7 +1016,7 @@ describe('Crosstalk screens: progress, away, captains, naming, the replay and th
     const pat = draw(S, 'p2');
     assert.match(pat, /<b>Your pick, for Coral: tap a name\.<\/b>/);
     assert.match(pat, /data-act="choose" data-id="p3">Sam<\/button>/);
-    assert.match(pat, /<em class="cap">captain<\/em>/);
+    assert.match(pat, /<em class="captain">captain<\/em>/);
     assert.deepEqual(focusClashes(pat), []);
     const alex = draw(S, 'p4');
     assert.match(alex, /<b>Pat picks next, for Coral\.<\/b>/);
