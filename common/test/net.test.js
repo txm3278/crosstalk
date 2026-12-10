@@ -3,7 +3,7 @@
 import { test, describe, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  resetNetwork, dropNext, rawClient, failSignIn, setReleaseDelay, hangConnects, Peer, findPeer, goQuiet, loseSignal, switchTab,
+  resetNetwork, dropNext, rawClient, failSignIn, setReleaseDelay, hangConnects, Peer, findPeer, goQuiet, loseSignal, switchTab, JSON_LIMIT,
 } from '../testing/fake-peer.js';
 import { BUILD } from '../version.js';
 import { keysFor, noteMovedOn } from '../storage.js';
@@ -323,6 +323,37 @@ describe('host hand-off', () => {
     W.net.send({ type: 'seat', seat: 'R' });
     tick(10);
     assert.equal(W.view.mySeat, 'R', W.toasts.at(-1));
+  });
+
+  test('a game too big for one message still moves, and a host who leaves goes', async () => {
+    const { H, P } = await room();
+    const patId = P.view.me;
+    // enough chat that the whole game, and each view, is far bigger than one message can be
+    for (let i = 0; i < 100; i++) {
+      H.net.send({ type: 'chat', text: `message ${i}: ${'é’🦊'.repeat(40)}` });
+      tick(2);
+    }
+    tick(50);
+    assert.equal(P.view.chat.length, H.view.chat.length, 'the big view reached the player');
+    assert.ok(new TextEncoder().encode(JSON.stringify(P.view)).byteLength > JSON_LIMIT, 'too big for one message');
+    const chat = H.view.chat.length;
+    H.net.leaveRoom();
+    tick(15000);
+    assert.equal(P.view.host, patId, P.toasts.join(' / '));
+    assert.equal(P.view.chat.length, chat, 'the whole game moved, chat and all');
+    assert.equal(H.view, null, 'the old host left');
+  });
+
+  test('a leaving host who can’t hand the game on is told, and can go anyway', async () => {
+    const { H } = await room();
+    dropNext('handoff-ok');
+    H.net.leaveRoom();
+    tick(10000);
+    assert.ok(H.view, 'still here');
+    assert.match(H.toasts.at(-1), /Leave again to go anyway/);
+    H.net.leaveRoom();
+    tick(10);
+    assert.equal(H.view, null, 'gone at the second try');
   });
 
   test('a hand-off that times out leaves exactly one host', async () => {

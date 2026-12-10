@@ -93,7 +93,11 @@ export type PlayerMsg =
   | { t: 'handoff-ok'; n: string }
   | { t: 'mark'; mark: string }
   | { t: 'react'; e: string }
-  | { t: 'vote'; g: string };
+  | { t: 'vote'; g: string }
+  | PartMsg;
+
+/** Part i of n of a message too big to send whole: d is a slice of its JSON. */
+export type PartMsg = { t: 'part'; k: number; i: number; n: number; d: string };
 
 export type HostMsg =
   | { t: 'state'; v: object; b?: number }
@@ -112,7 +116,8 @@ export type HostMsg =
   | { t: 'go'; game: string; room: string; name: string }
   | { t: 'react'; e: string; from: string; name: string; mark: string }
   | { t: 'votes'; v: Record<string, number>; mine?: string } // mine: this player's own vote, a game's folder or ''
-  | { t: 'night'; n: Standings | null };
+  | { t: 'night'; n: Standings | null }
+  | PartMsg;
 
 /** The heads-up before the host takes everyone to another game (net.js's 'go-soon'), and who this tab is. */
 export interface GoSoon {

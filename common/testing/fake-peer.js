@@ -36,6 +36,9 @@ export function switchTab(name) {
   frontTab = name;
 }
 
+/** The size, in bytes, from which PeerJS refuses a message on a JSON connection (its chunkedMTU). */
+export const JSON_LIMIT = 16300;
+
 const registry = new Map(); // peer id → Peer
 let anon = 0;
 let drop = null; // drop the next message of this type
@@ -112,6 +115,12 @@ class Conn extends Emitter {
   }
   send(data) {
     if (!this.open) throw new Error('closed');
+    // PeerJS (1.5) won't send a message this big on a JSON connection: it fires an error event instead, and
+    // the message is lost
+    if (new TextEncoder().encode(JSON.stringify(data)).byteLength >= JSON_LIMIT) {
+      this.emit('error', { type: 'message-too-big' });
+      return;
+    }
     if (this.quiet || this.other.quiet) return;
     const m = JSON.parse(JSON.stringify(data));
     if (drop && m && m.t === drop) {

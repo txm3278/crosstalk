@@ -12,6 +12,7 @@ interface PeerDataConnection {
   cid?: string;
   seen?: number;
   openedAt?: number; // player: when this connection to the host opened
+  parts?: { k: unknown; n: number; got: string[]; count: number } | null; // a message coming in parts (see joinPart)
 }
 interface PeerOptions { debug?: 0 | 1 | 2 | 3; host?: string; port?: number; path?: string; secure?: boolean; key?: string; config?: RTCConfiguration }
 declare class Peer {

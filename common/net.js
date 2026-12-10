@@ -31,6 +31,7 @@
 //                   | { t: 'handoff-go', n } | { t: 'handoff-cancel', n } | { t: 'moving', name }
 //                   | { t: 'go-soon', game, room, name, wait } | { t: 'go-off' } | { t: 'go', game, room, name }
 //                   | { t: 'react', e, from, name, mark } | { t: 'votes', v, mine } | { t: 'night', n }
+//   either way:     { t: 'part', k, i, n, d }: a message too big to send whole, in parts (see deliver below)
 //
 // A hello's mark is the symbol the player picked (profile.js). The host keeps
 // it on their player record only if it's one the site offers, so a game can
@@ -212,6 +213,7 @@ const GAME_PATH = /^[a-z]{1,30}\/$/; // a game's folder, as setup.js names games
 const VOTES_MAX = 99; // what a page believes of one game's count, whatever the host says
 const HOST_GONE_AFTER = 20000; // a host missing this long has probably closed their page
 const LEAVE_WAIT = 15000; // a host leaving with nobody connected waits this long for someone to hand the game to
+const LEAVE_AGAIN = 120000; // after a hand-off that failed as the host left, how long a second Leave skips that player
 const BACK_SOON = 60000; // a player who dropped this recently is likely to reconnect
 const RECENT = 15000; // a player heard from this recently is a good pick to hand the game to
 const TOKEN = /^[A-Za-z0-9]{8,40}$/; // a player's secret token
@@ -256,6 +258,7 @@ let movingAt = 0; // player: when we heard the host is handing the game to someo
 let movingTo = ''; // … and the new host's name
 let hostMissing = 0; // player: when the host's room code stopped answering (0: it answers)
 let leaveWait = null; // host: { timer } while waiting for someone to hand the game to before leaving
+let leaveFailed = null; // host: { id, at } after leaving was stopped by a hand-off to `id` that never got through
 let hostTipShown = false; // host: this tab has explained that it runs the game
 let attempt = 0; // player: counts tries to reach the host, so an older try's timeout does nothing
 let tryingAt = 0; // player: when the latest try to reach the host started, until it opens or times out (0: none)
@@ -285,10 +288,59 @@ const setMark = (p, mark) => {
   if (m) p.mark = m;
   else delete p.mark;
 };
+// PeerJS won't send a message of MSG_LIMIT bytes or more on these (JSON) connections: it fires an error
+// event, and the message is lost. A room's whole game, sent on a hand-off, or a long view can be bigger, so
+// a big message goes in parts ({ t: 'part', k, i, n, d }: part i of n of message k, d a slice of its JSON)
+// and the other end joins them (joinPart). Each part holds at most PART_CHARS characters, which come to at
+// most 3 bytes each once encoded and quoted again: well under the limit.
+const MSG_LIMIT = 16300;
+const PART_CHARS = 4000;
+const PARTS_MAX = 256; // a megabyte: far more than any game needs, and a cap on what a page will keep
+let partsSent = 0;
+
+/**
+ * Sends a message, in parts if it's too big for one. Throws if the connection is broken.
+ * @param {PeerDataConnection} c @param {PlayerMsg | HostMsg} m
+ */
+function deliver(c, m) {
+  const text = JSON.stringify(m);
+  const big = text.length * 3 >= MSG_LIMIT - 200 && new TextEncoder().encode(text).byteLength >= MSG_LIMIT - 200;
+  if (!big) return c.send(m);
+  const n = Math.ceil(text.length / PART_CHARS);
+  const k = ++partsSent;
+  for (let i = 0; i < n; i++) c.send({ t: 'part', k, i, n, d: text.slice(i * PART_CHARS, (i + 1) * PART_CHARS) });
+}
+
+/**
+ * Keeps one part of a message that came in parts. Returns the whole message once its last part is in,
+ * otherwise null. Parts arrive in order on a connection, so a part of another message means the one before
+ * was cut short: it's dropped.
+ * @param {PeerDataConnection} c @param {import('./types').PartMsg} m
+ * @returns {any} the message, checked like any other by whoever handles it, or null
+ */
+function joinPart(c, m) {
+  const { k, i, n, d } = m;
+  if (!Number.isInteger(n) || n < 2 || n > PARTS_MAX || !Number.isInteger(i) || i < 0 || i >= n) return null;
+  if (typeof d !== 'string' || d.length > PART_CHARS) return null;
+  if (!c.parts || c.parts.k !== k || c.parts.n !== n) c.parts = { k, n, got: new Array(n), count: 0 };
+  const P = c.parts;
+  if (P.got[i] === undefined) {
+    P.got[i] = d;
+    P.count++;
+  }
+  if (P.count < n) return null;
+  c.parts = null;
+  try {
+    return JSON.parse(P.got.join(''));
+  } catch {
+    return null;
+  }
+}
+
 /** @type {(c: PeerDataConnection, m: PlayerMsg | HostMsg) => void} */
 const tell = (c, m) => {
   try {
-    c.send(m);
+    deliver(c, m);
   } catch {
     // a broken connection is cleaned up by its close event or the heartbeat
   }
@@ -365,6 +417,7 @@ function teardown() {
   handoff = null;
   incoming = null;
   leaveWait = null;
+  leaveFailed = null;
   moveSoon = null;
   reopenHost = null;
   tryingAt = 0;
@@ -587,6 +640,8 @@ function apply(id, a) {
 /** @param {PeerDataConnection} c @param {PlayerMsg} m */
 function onHostMessage(c, m) {
   if (!S || !m || typeof m !== 'object') return;
+  if (m.t === 'part') m = joinPart(c, m);
+  if (!m || typeof m !== 'object' || m.t === 'part') return;
   if (m.t === 'hello') return hello(c, m);
 
   const id = c.cid;
@@ -933,7 +988,7 @@ export function handOff(id, leaving = false) {
     markLeft(s, myId());
   }
   try {
-    c.send({ t: 'handoff', s, n, at: Date.now(), b: BUILD });
+    deliver(c, { t: 'handoff', s, n, at: Date.now(), b: BUILD });
   } catch {
     abortHandoff();
   }
@@ -942,14 +997,18 @@ export function handOff(id, leaving = false) {
 function abortHandoff() {
   if (!handoff || !S || handoff.going) return;
   clearTimeout(handoff.timer);
-  const { id, name, n } = handoff;
+  const { id, name, n, leaving } = handoff;
   handoff = null;
   const c = conns.get(id);
   if (c) tell(c, { t: 'handoff-cancel', n });
   S.host = myId();
   status('');
   commit();
-  ui.onError(`Couldn’t reach ${name}. You’re still the host.`);
+  if (leaving) {
+    // the host wanted to go: the next Leave tries someone else, or goes without handing the game on
+    leaveFailed = { id, at: Date.now() };
+    ui.onError(`Couldn’t hand the game to ${name}, so you’re still the host. Leave again to go anyway.`);
+  } else ui.onError(`Couldn’t reach ${name}. You’re still the host.`);
 }
 
 /** The new host has the game: let go of the room code so they can claim it. */
@@ -993,12 +1052,16 @@ export function leaveRoom() {
   if (me && me.host && S && !handoff && !leaveWait) {
     const now = Date.now();
     const self = myId();
+    // after a hand-off that never got through (in the last LEAVE_AGAIN ms), not that player again
+    const failed = leaveFailed && now - leaveFailed.at < LEAVE_AGAIN ? leaveFailed.id : null;
+    const tried = !!failed;
+    leaveFailed = null;
     const ready = Object.keys(S.players)
-      .filter((id) => id !== self && S.players[id].online && conns.get(id)?.open)
+      .filter((id) => id !== self && id !== failed && S.players[id].online && conns.get(id)?.open)
       .sort((a, b) => (conns.get(b).seen || 0) - (conns.get(a).seen || 0)); // the most recently heard from first
     const next = ready.find((id) => now - (conns.get(id).seen || 0) < RECENT) || ready[0];
     if (next) return handOff(next, true);
-    if (backSoon(now).length) {
+    if (!tried && backSoon(now).length) {
       const g = gen;
       leaveWait = { timer: setTimeout(() => g === gen && leave(), LEAVE_WAIT) };
       status('Waiting for another player to reconnect, so the game can carry on without you. Leave again to go now.');
@@ -1190,6 +1253,8 @@ function connectToHost() {
     if (g !== gen || c !== hostConn) return;
     lastHeard = Date.now();
     if (!m || typeof m !== 'object') return;
+    if (m.t === 'part') m = joinPart(c, m);
+    if (!m || typeof m !== 'object' || m.t === 'part') return;
     if (m.t === 'state' && m.v) {
       if (m.b !== BUILD) {
         // an older host, from before hosts checked: its views may not suit this page
@@ -1385,7 +1450,7 @@ export function send(a, { quiet = false } = {}) {
     else afterAction(a);
   } else if (hostConn && hostConn.open) {
     try {
-      hostConn.send({ t: 'act', a });
+      deliver(hostConn, { t: 'act', a });
     } catch {
       ui.onError('Couldn’t send that. Reconnecting…');
     }
