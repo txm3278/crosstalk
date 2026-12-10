@@ -274,10 +274,44 @@ button.cell.plan:hover,button.cell.plan:focus-visible{background:color-mix(in sr
 /* winner stays on: who holds the table, the line, and a way to get in it */
 .stayon{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:12px;padding:10px 14px;border-radius:14px;background:color-mix(in srgb,var(--ink) 6%,transparent)}
 .stayon p{margin:0;flex:1 1 240px}
+/* the run of wins of whoever holds the table, in their box in the header; and after a game, a run brought to an
+   end, with confetti for whoever ended it (it falls from the line, a moment after the banner's own) */
+.score .run{font-size:13px;font-weight:800;line-height:1.5;padding:0 8px;border-radius:99px;background:color-mix(in srgb,var(--sun) 45%,transparent);color:var(--ink);white-space:nowrap}
+.runover{position:relative;display:block;width:fit-content;max-width:100%;margin-top:10px;padding:4px 12px;border-radius:12px;background:var(--sun);color:#1b1526;font-weight:800}
+@media (prefers-reduced-motion:no-preference){
+  .score .run.new{animation:pop .5s cubic-bezier(.2,1.6,.4,1) both;animation-delay:var(--age,0s)}
+  .runover.new{animation:yourturn .6s cubic-bezier(.2,1.6,.4,1) both;animation-delay:calc(var(--age,0s) + .5s)}
+  .runover .confetti{display:block}
+  .runover.new .confetti i{animation:confetti 1.5s cubic-bezier(.2,.6,.4,1) both;animation-delay:calc(var(--age,0s) + .8s + var(--d))}
+}
 /* the daily deal: the host's button, and the line on its result */
 .daily{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:14px}
 .daily .mute{flex:1 1 240px;font-size:14px}
 .dailytag{margin:8px 0 0;font-weight:600}
+/* the first page: your daily deal run, and a friend's result to compare, in a box of its own under the form */
+.landing{grid-template-areas:"title demo" "form demo" "daily demo" "rules rules"}
+@media (max-width:900px){.landing{grid-template-areas:"title" "form" "daily" "demo" "rules"}}
+.dailyhome{grid-area:daily;display:flex;flex-direction:column;gap:10px;background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:16px 20px}
+.dailyhome h2{margin:0;font-size:19px}
+.dailyhome p{margin:0}
+.dailyrun{display:grid;gap:4px}
+.runs{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px;font-weight:600}
+.runfig b{font:400 30px/1 var(--disp);font-variant-numeric:tabular-nums;margin-right:4px}
+.dailyhome summary,.cmpbox summary{cursor:pointer;font-weight:600}
+.dailyhome details>*+*,.cmpbox>*+*{margin-top:10px}
+.dailyhome .actions,.cmpbox .actions{margin-top:10px}
+#dailypaste,#cmppaste{display:block;font:inherit;font-size:16px;width:100%;min-height:76px;padding:10px 14px;border-radius:12px;border:2px solid var(--line);background:var(--panel);color:var(--ink);resize:vertical}
+/* a friend's daily deal beside yours: each final board drawn small, who holds each space and no cards */
+.compare h3{margin:0 0 8px;font-size:17px}
+.compare p{margin:10px 0 0}
+.cmpboards{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px}
+.cmpside{margin:0;display:grid;gap:6px;align-content:start}
+.cmpside figcaption{font-size:14px;overflow-wrap:anywhere}
+.cmpside small{display:block;color:var(--mute)}
+.miniboard{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:3px;padding:5px;border-radius:10px;background:var(--felt);max-width:170px}
+.miniboard i{aspect-ratio:1;border-radius:4px;background:rgba(255,255,255,.07)}
+.miniboard i.own-R{background:var(--R)}
+.miniboard i.own-B{background:#cfc8dc}
 /* after a game: the turning points to jump to, and who was ahead after each move */
 .turns{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-top:8px}
 .turns .gm{display:inline-block;min-width:1.6em;padding:0 4px;margin-right:4px;border-radius:99px;background:var(--g);color:var(--gink,#fff);font-size:13px;text-align:center}

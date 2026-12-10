@@ -44,6 +44,8 @@ export const TIMER_CHOICES = [0, 30, 60, 90]; // seconds per turn; 0 = no turn t
 export const BANK_CHOICES = [0, 180, 300, 600];
 export const BANK_GRACE = 10000;
 export const DAILY_LEVEL = 'hard'; // everyone plays the daily deal against the same bot
+// Winner stays on: a run of wins this long or longer is worth a celebration for whoever ends it
+export const RUN_TO_END = 3;
 export const BOT_ID = 'bot'; // the practice bot's player id
 export const BOT2_ID = 'bot2'; // a second practice bot, so the host can watch the bot play itself
 // every practice bot's id, one for each place at the table, and its name
@@ -304,6 +306,9 @@ export function newGame(room, hostId) {
     // winner stays on: who holds the table (the latest winner) and how many in a row they've won; with partners,
     // `mate` is the winner's partner
     streak: noStreak(),
+    // winner stays on: the run of wins the game just finished brought to an end, if it was RUN_TO_END or more:
+    // { n, id, name, mate?, mateName? } (names too, so the result can say whose it was if they've left)
+    ended: null,
   };
 }
 
@@ -338,6 +343,7 @@ export function normalizeState(S) {
   if (typeof S.daily !== 'string') S.daily = null;
   if (!Array.isArray(S.line)) S.line = [];
   if (!S.streak || typeof S.streak !== 'object') S.streak = noStreak();
+  if (!S.ended || typeof S.ended !== 'object') S.ended = null; // saves from before a run's end was noted
   // saves from before partners were two-player games, whose places are their colors, with no order of turns
   if (S.order === undefined) S.order = null;
   if (!S.settings.partners) {
@@ -718,7 +724,7 @@ function deal(S, daily = null) {
   S.phase = 'opening';
   S.opening = { round: 0, picks: { R: null, B: null } };
   Object.assign(S, { turn: null, order: null, last: null, log: [], history: [], moves: 0, lastPlayed: { R: null, B: null }, winner: null, final: null, reason: '', underdog: false, recorded: false, rematch: noRematch(S),
-    how: null, drawOffer: null, offeredAt: noOffers(), plans: {}, planGone: {}, undo: [], daily });
+    how: null, drawOffer: null, offeredAt: noOffers(), plans: {}, planGone: {}, undo: [], daily, ended: null });
   // each player's time bank, full; it starts running when their clock does (see runBanks)
   S.bank = bySpot(S, (S.settings.bank || 0) * 1000);
   S.bankFrom = bySpot(S, null);
@@ -956,8 +962,11 @@ function finish(S, early = null) {
  * - With partners, it goes by pairs: the losing pair's two seats go to the next two in line (with only one
  *   waiting, they take the first partner's seat, and the second partner stays on). The winning pair holds
  *   the table, and a run of wins is theirs together.
+ * - A win by anyone else ends the run of wins of whoever held the table: one of RUN_TO_END or more is noted
+ *   in S.ended, so the result can make something of it.
  */
 function stayOnAfterGame(S) {
+  S.ended = null;
   if (!S.settings.stayOn || S.daily || !S.final) return;
   if (S.match && !S.match.champ) return;
   const f = S.final;
@@ -969,7 +978,13 @@ function stayOnAfterGame(S) {
   const holds = (ids) => ids.length > 0 && ids.length === holding.length && ids.every((id) => holding.includes(id));
   if (S.winner !== 'draw') {
     const [w, mate] = people(S.winner);
-    const n = w && holds(people(S.winner)) ? S.streak.n + 1 : 1;
+    const kept = !!w && holds(people(S.winner));
+    if (!kept && holding.length && S.streak.n >= RUN_TO_END) {
+      const name = (id) => S.players[id]?.name || '';
+      const { id, mate: was } = S.streak;
+      S.ended = { n: S.streak.n, id, name: name(id), ...(was ? { mate: was, mateName: name(was) } : {}) };
+    }
+    const n = kept ? S.streak.n + 1 : 1;
     // a win by bots alone holds nothing, and ends whoever's run of wins it was
     S.streak = !w ? noStreak() : mate ? { id: w, n, mate } : { id: w, n };
   }
@@ -1522,7 +1537,7 @@ const ACTIONS = {
     // the colors the next game gives them, so the waiting room shows them (after a won match too: the next
     // match carries on the swapping)
     Object.assign(S, { phase: 'lobby', board: Array(SIZE * SIZE).fill(null), opening: null, turn: null, order: null, last: null, log: [], history: [], moves: 0, winner: null, final: null, reason: '', underdog: false, rematch: noRematch(S),
-      how: null, drawOffer: null, undo: [], plans: {}, planGone: {}, daily: null });
+      how: null, drawOffer: null, undo: [], plans: {}, planGone: {}, daily: null, ended: null });
     for (const s of SEATS) {
       S.decks[s] = [];
       S.discards[s] = 0;
@@ -1677,6 +1692,10 @@ export function viewFor(S, id, now = Date.now()) {
     line: S.settings.stayOn ? lineOf(S) : [], // winner stays on: who's waiting to play, first in line first
     streak: S.settings.stayOn && S.streak.id && has(S.players, S.streak.id)
       ? { id: S.streak.id, n: S.streak.n, ...(S.streak.mate && has(S.players, S.streak.mate) ? { mate: S.streak.mate } : {}) }
+      : null,
+    // after a game, the run of wins it ended (see stayOnAfterGame): whose, with their names in case they've gone
+    ended: over && S.ended
+      ? { n: S.ended.n, id: S.ended.id, name: S.ended.name, ...(S.ended.mate ? { mate: S.ended.mate, mateName: S.ended.mateName } : {}) }
       : null,
   };
 }
