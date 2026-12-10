@@ -1036,6 +1036,63 @@ describe('Outrank screens: winner stays on, the daily deal, plans, time banks, U
     assert.match(html, /<b>Winner stays on\.<\/b> Host has won the last game\. Cy takes Black’s seat for the next game\. In line: <span class="pn">You<\/span> first\./);
   });
 
+  test('winner stays on: the holder’s run shows in the header from two wins, and whoever ends a run of three gets confetti', () => {
+    const S = lobby();
+    addPlayer(S, 'x', 'Di');
+    assert.equal(act(S, 'h', { type: 'settings', stayOn: true }), null);
+    for (const id of ['w', 'x']) assert.equal(act(S, id, { type: 'line', join: true }), null);
+    const runIn = (html) => /<div class="score s([RB])[^"]*">(?:(?!<div class="score)[^])*?<span class="run[^"]*"[^>]*title="([^"]+)">♛ (\d+)<span class="wide"> in a row<\/span><\/span>/.exec(html)?.slice(1) ?? null;
+    assert.equal(act(S, 'h', { type: 'start' }), null);
+    assert.equal(act(S, 'b', { type: 'resign' }), null); // the host has won 1: Cy comes on
+    assert.equal(runIn(draw(S, 'h')), null, 'one win is no run yet');
+    assert.equal(act(S, 'h', { type: 'start' }), null);
+    assert.equal(act(S, 'w', { type: 'resign' }), null); // 2: Di comes on
+    assert.deepEqual(runIn(draw(S, 'b')), ['R', 'Host has won 2 games in a row', '2']);
+    assert.deepEqual(runIn(draw(S, 'h')), ['R', 'You have won 2 games in a row', '2']);
+    assert.equal(act(S, 'h', { type: 'start' }), null);
+    let html = draw(S, 'x');
+    assert.deepEqual(runIn(html), ['R', 'Host has won 2 games in a row', '2'], 'during the game too');
+    assert.ok(!/class="run new"/.test(html), 'nothing pops on a first view');
+    assert.equal(act(S, 'x', { type: 'resign' }), null); // 3: Bo comes back on
+    html = draw(S, 'x');
+    assert.match(html, /<span class="run new" style="--age:-\d+ms" role="img" aria-label="Won 3 games in a row"/, 'a longer run pops in');
+    assert.ok(!html.includes('class="runover'), 'nothing ended');
+    // Bo ends it: confetti for him as it happens, and the others are told
+    assert.equal(act(S, 'h', { type: 'start' }), null);
+    draw(S, 'b');
+    assert.equal(act(S, 'h', { type: 'resign' }), null);
+    html = draw(S, 'b');
+    assert.match(html, /<span class="runover new" style="--age:-\d+ms"><span class="confetti" aria-hidden="true">(?:<i [^>]*><\/i>)+<\/span>You ended Host’s run of 3 games in a row!<\/span>/);
+    assert.equal(runIn(html), null, 'Bo has won one');
+    assert.match(draw(S, 'h'), /<span class="runover new"[^>]*>Bo ended your run of 3 games in a row\.<\/span>/, 'no confetti for the loser');
+    assert.match(draw(S, 'w'), /<span class="runover new"[^>]*>Bo ended Host’s run of 3 games in a row\.<\/span>/);
+    // a first view of the result (a reload, say) tells of it, without the confetti
+    for (const key of Object.keys(state.local)) delete state.local[key];
+    assert.match(draw(S, 'b'), /<span class="runover">You ended Host’s run of 3 games in a row!<\/span>/);
+    // and the next game has none of it
+    assert.equal(act(S, 'h', { type: 'start' }), null);
+    assert.ok(!draw(S, 'b').includes('runover'));
+  });
+
+  test('a pair’s run of wins: both names, and confetti for both who ended it', () => {
+    const S = partnersFinished(); // Host and Cy (Red) beat Bo and Di
+    S.settings.stayOn = true;
+    S.ended = { n: 4, id: 'b', name: 'Bo', mate: 'd', mateName: 'Di' };
+    state.local.fresh = { ended: { key: '', before: null, at: -Infinity } }; // as if this tab had seen the game being played
+    assert.match(draw(S, 'h'), /<span class="runover new"[^>]*><span class="confetti"[^]*?<\/span>You and Cy ended Bo and Di’s run of 4 games in a row!<\/span>/);
+    assert.match(draw(S, 'c'), /<span class="confetti"[^]*?<\/span>You and Host ended Bo and Di’s run of 4 games in a row!<\/span>/);
+    assert.match(draw(S, 'd'), /<span class="runover new"[^>]*>Host and Cy ended your pair’s run of 4 games in a row\.<\/span>/);
+    assert.match(draw(S, 'e'), /<span class="runover new"[^>]*>Host and Cy ended Bo and Di’s run of 4 games in a row\.<\/span>/);
+    // someone who's left the room since is still named
+    delete S.players.d;
+    assert.match(draw(S, 'e'), /ended Bo and Di’s run/);
+    // a doctored view can't put markup on the page, nor a run that isn't one
+    const doctor = (ended) => (v) => ({ ...v, ended });
+    assert.match(draw(S, 'e', Date.now(), doctor({ n: 3, id: 'b', name: '<b>x</b>' })), /ended Bo’s run/, 'Bo is still in the room');
+    assert.match(draw(S, 'e', Date.now(), doctor({ n: 3, id: 'zz', name: '<b>x</b>' })), /ended &lt;b&gt;x&lt;\/b&gt;’s run/);
+    for (const junk of [{ n: 0, id: 'b' }, { n: 'x', id: 'b' }, { n: 3 }, 'b', [1]]) assert.ok(!draw(S, 'e', Date.now(), doctor(junk)).includes('runover'), JSON.stringify(junk));
+  });
+
   test('the daily deal: a button for the host, no Hint, and a result to compare that names no cards', () => {
     const L = newGame('ABCDE', 'h');
     addPlayer(L, 'h', 'Ana');
@@ -1065,9 +1122,10 @@ describe('Outrank screens: winner stays on, the daily deal, plans, time banks, U
     const lines = text.split('\n');
     assert.match(lines[0], /^Outrank daily deal, \S/);
     assert.match(lines[1], /^(Beat|Lost to|Drew with) the Hard bot, \d+ spaces to \d+\. Accuracy \d+%\.$/);
-    assert.equal(lines.length, 7);
-    assert.ok(lines.slice(2).every((l) => /^[🟥⬛⬜]{5}$/u.test(l)), 'the final board');
-    assert.ok(!/[♥♦♠♣]|\b(?:[2-9]|10|[JQKA])\b(?! spaces)/.test(lines.slice(1).join(' ').replace(/\d+ spaces to \d+|\d+%/g, '')), 'no cards');
+    assert.equal(lines.length, 8);
+    assert.ok(lines.slice(2, 7).every((l) => /^[🟥⬛⬜]{5}$/u.test(l)), 'the final board');
+    assert.equal(lines[7], `Paste this into Outrank to compare it with yours (deal ${S.daily}).`, 'the date as numbers, for a friend’s Outrank to read');
+    assert.ok(!/[♥♦♠♣]|\b(?:[2-9]|10|[JQKA])\b(?! spaces)/.test(lines.slice(1).join(' ').replace(/\d+ spaces to \d+|\d+%|\d{4}-\d{2}-\d{2}/g, '')), 'no cards');
     const r = resultFor(viewOf(S, 'h'));
     assert.match(r.summary, /^Daily deal \d{4}-\d{2}-\d{2}: Red \d+, Black \d+.* \(practice\)$/);
     assert.equal(r.practice, true);

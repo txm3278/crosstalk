@@ -1923,6 +1923,53 @@ describe('winner stays on', () => {
     assert.deepEqual([S.streak, viewFor(S, 'b').streak], [{ id: null, n: 0 }, null]);
   });
 
+  test('a run of three or more that someone ends is noted with the result; a shorter run, a draw or a run kept isn’t', () => {
+    const S = queued();
+    ok(S, 'h', { type: 'start' });
+    ok(S, 'b', { type: 'resign' }); // the host 1, Cy comes on
+    ok(S, 'h', { type: 'start' });
+    ok(S, 'w', { type: 'resign' }); // 2, Di comes on
+    assert.deepEqual([S.streak.n, S.ended, viewFor(S, 'b').ended], [2, null, null], 'a run kept is nothing to note');
+    ok(S, 'h', { type: 'start' });
+    ok(S, 'x', { type: 'resign' }); // 3, Bo comes back on
+    ok(S, 'h', { type: 'start' });
+    finishGame(S); // a draw: the host keeps the table, and the run; Bo steps down for Cy
+    assert.deepEqual([S.winner, S.streak, S.ended, seatsOf(S)], ['draw', { id: 'h', n: 3 }, null, { R: 'h', B: 'w' }]);
+    ok(S, 'h', { type: 'start' });
+    assert.equal(viewFor(S, 'b').ended, null, 'only after a game');
+    ok(S, 'h', { type: 'resign' }); // Cy ends it
+    assert.deepEqual(S.streak, { id: 'w', n: 1 });
+    for (const id of ['h', 'w', 'b']) assert.deepEqual(viewFor(S, id).ended, { n: 3, id: 'h', name: 'Host' }, id);
+    // gone by the next deal; and a run of one ended is nothing to note
+    ok(S, 'h', { type: 'start' });
+    assert.deepEqual([seatsOf(S), S.ended], [{ R: 'x', B: 'w' }, null]);
+    ok(S, 'w', { type: 'resign' });
+    assert.deepEqual([S.streak, S.ended], [{ id: 'x', n: 1 }, null]);
+  });
+
+  test('a run of three ended by the bot is noted too', () => {
+    const S = lobby();
+    ok(S, 'h', { type: 'settings', stayOn: true });
+    for (let i = 0; i < 3; i++) {
+      ok(S, 'h', { type: 'start' });
+      ok(S, 'b', { type: 'resign' });
+    }
+    assert.deepEqual(S.streak, { id: 'h', n: 3 }, 'nobody waiting: the same two play on');
+    ok(S, 'b', { type: 'seat', seat: null });
+    ok(S, 'h', { type: 'bot', seat: 'B' });
+    ok(S, 'h', { type: 'start' });
+    ok(S, 'h', { type: 'resign' });
+    assert.deepEqual([S.streak.id, S.ended], [null, { n: 3, id: 'h', name: 'Host' }]);
+  });
+
+  test('a run that ended, in a game saved before runs were noted, loads as nothing', () => {
+    const S = queued();
+    delete S.ended;
+    assert.equal(normalizeState(JSON.parse(JSON.stringify(S))).ended, null);
+    S.ended = 'junk';
+    assert.equal(normalizeState(S).ended, null);
+  });
+
   test('a practice bot gives its seat to the next in line after any game, and the person who played it stays', () => {
     const S = newGame('ABCDE', 'h');
     addPlayer(S, 'h', 'Ana');
@@ -2658,6 +2705,24 @@ describe('partners', () => {
     playOut(S, 'B');
     assert.deepEqual(places(S), { R: 'e', B: 'b', R2: 'c', B2: 'd' });
     assert.deepEqual([S.streak.id, S.streak.mate, S.streak.n], ['b', 'd', 1]);
+  });
+
+  test('winner stays on: a pair’s run of three, ended by the next pair, is noted with both names', () => {
+    const S = foursome();
+    addPlayer(S, 'f', 'Flo');
+    ok(S, 'h', { type: 'settings', stayOn: true });
+    ok(S, 'e', { type: 'line' });
+    ok(S, 'f', { type: 'line' });
+    for (let i = 0; i < 3; i++) {
+      ok(S, 'h', { type: 'start' });
+      playOut(S, 'R');
+    }
+    assert.deepEqual([S.streak, S.ended], [{ id: 'h', n: 3, mate: 'c' }, null]);
+    assert.deepEqual([places(S).B, places(S).B2], ['e', 'f']);
+    ok(S, 'h', { type: 'start' });
+    playOut(S, 'B');
+    assert.deepEqual(S.streak, { id: 'e', n: 1, mate: 'f' });
+    assert.deepEqual(viewFor(S, 'b').ended, { n: 3, id: 'h', name: 'Host', mate: 'c', mateName: 'Cy' });
   });
 
   test('a bot can take any seat, playing from its own hand alone, and four bots play a game to the end', () => {

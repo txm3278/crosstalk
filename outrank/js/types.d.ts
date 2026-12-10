@@ -67,6 +67,9 @@ export interface View {
   line: string[]; // winner stays on: ids of people waiting to play, first in line first
   // winner stays on: who holds the table, and their wins in a row; with partners, mate is the winner's partner
   streak: { id: string; n: number; mate?: string } | null;
+  // winner stays on, after a game: the run of wins (RUN_TO_END or more) that the game brought to an end, whose it
+  // was (with partners, a pair's: mate), and their names, in case they've left the room since
+  ended: { n: number; id: string; name: string; mate?: string; mateName?: string } | null;
 }
 // A best-of-3 or best-of-5 match: its length, the wins needed, games played and drawn, who won it (a side's id),
 // and each of its two sides' wins. With partners, a side is two players: `mate` is the second.
