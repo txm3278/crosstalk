@@ -33,7 +33,7 @@ export const VIEW_SHAPE = {
     'timer', 'customCount', 'poolSize', 'games', 'draws', 'won', 'played', 'clued', 'decoded', 'intercepted', 'A', 'B', 'soloIn', 'nudges', 'pausedLeft',
     'stakes', 'unused', 'right', 'tried', 'gameNo', 'takeoverIn', 'awayIn', 'written'],
   oneOf: { myTeam: TEAMS, team: TEAMS, myAsk: TEAMS, winner: TEAMS, turn: TEAMS, phase: ['lobby', 'clue', 'guess', 'reveal', 'tiebreak', 'over'], after: ['next', 'tiebreak', 'over'], clockFrom: CLOCK_FROM,
-    why: ['pick', 'chat', 'clue'] },
+    why: ['pick', 'lock', 'tb', 'name', 'chat', 'clue'] },
   text: ['room', 'host', 'me', 'id', 'name', 'spectators', 'seers', 'members', 'enc', 'words', 'clues', 'notes', 'guess', 'packs', 'custom', 'reason', 'from', 'text',
     'readyBy', 'nudgeBy', 'by', 'dec', 'icp', 'tbLast', 'mark', 'clue', 'myVote', 'capA', 'capB', 'pool'],
   flags: ['online', 'sent', 'locked', 'decOk', 'icpOk', 'late', 'tbIn', 'm', 'typo', 'ready', 'pause', 'okA', 'okB', 'held', 'away', 'skip', 'missed', 'elsewhere'],
@@ -192,7 +192,7 @@ function ticket(code, words, small = false) {
 /**
  * Be right back, for anyone in the room: by your name in a list of players, or in the waiting room, beside
  * "Watch instead" for someone watching or waiting to be picked. Its id brings focus back to it as it turns
- * into "I’m back", and the reminder's own "I’m back" (awayBar) hands focus here as that goes (focusAfter).
+ * into "I'm back", and the reminder's own "I'm back" (awayBar) hands focus here as that goes (focusAfter).
  */
 function awayButton(/** @type {View} */ V, cls) {
   const away = !!V.players[V.me]?.away;
@@ -1287,22 +1287,40 @@ function awayBar(/** @type {View} */ V) {
     : T.takeoverIn != null ? ` ${esc(nameOf(V, T.enc))} ${V.players[T.enc]?.online ? 'is away' : 'is offline'}, so once you’re back you can take over this round’s clues.`
     : '';
   const what = k ? 'you won’t be picked to write clues until you’re back' : 'everyone sees an “away” badge by your name until you’re back';
-  // what else says you're back (rules.js), so that a "back in five minutes" in chat doesn't come as a surprise (backNote)
-  const playing = V.phase !== 'lobby' && V.phase !== 'over';
-  const too = !playing || seesAll(V) ? 'Chatting' : k ? 'Picking a number, chatting or writing a clue' : 'Chatting or guessing a code';
-  return `<div class="watchbar awaybar"><span>You’re away: ${what}.${note} ${too} brings you back too.</span>
+  return `<div class="watchbar awaybar"><span>You’re away: ${what}.${note} ${awayToo(V)} brings you back too.</span>
     <button class="btn sm" id="imback" data-act="away" data-to="0">I’m back</button></div>`;
 }
 
 /**
+ * For the away reminder (awayBar): what else says you're back (BACK_ON in rules.js), so that a "back in five
+ * minutes" in chat doesn't come as a surprise (backNote). Only what you could do at this step: in the tiebreak
+ * and after a game, a team's guesses at the other team's words while it still has them to give, and chatting.
+ */
+function awayToo(/** @type {View} */ V) {
+  const T = V.myTeam ? V.teams[V.myTeam] : null;
+  if (V.phase === 'lobby' || seesAll(V)) return 'Chatting';
+  if (V.phase === 'tiebreak') return T && !T.tbIn ? 'Locking in your team’s guesses or chatting' : 'Chatting';
+  if (V.phase === 'over') return T && !V.tbResult && !T.named ? 'Having your team’s go at naming their words, or chatting' : 'Chatting';
+  return T ? 'Picking a number, locking in, chatting or writing a clue' : 'Chatting or guessing a code';
+}
+
+/**
  * What to tell a player whom the host has just marked as back (rules.js): they had said they'd be right back, then
- * picked a number, sent a message or wrote a clue. As plain text, or null if that didn't just happen. Tapping
- * "I’m back" isn't counted there, so it says nothing: they know. Nor does a first view, after a reload, say.
+ * picked a number, locked in, named the other team's words, sent a message or wrote a clue. As plain text, or null
+ * if that didn't just happen. Tapping "I'm back" isn't counted there, so it says nothing: they know. Nor does a
+ * first view, after a reload, say.
  */
 export function backNote(/** @type {View | null} */ before, /** @type {View | null} */ after) {
   const b = after?.myBack;
   if (!before || !b || before.room !== after.room || before.me !== after.me || b.n <= (before.myBack?.n || 0)) return null;
-  const did = { pick: 'you picked a number', chat: 'you sent a message', clue: 'you wrote a clue' }[b.why] || 'you joined in';
+  const did = {
+    pick: 'you picked a number',
+    lock: 'you locked in',
+    tb: 'you locked in your team’s guesses',
+    name: 'you took your team’s go at naming their words',
+    chat: 'you sent a message',
+    clue: 'you wrote a clue',
+  }[b.why] || 'you joined in';
   return `You’re back: ${did}. Still away? Tap “Be right back” again.`;
 }
 
@@ -1416,7 +1434,7 @@ const howToBody = (/** @type {View} */ V) => `<ol>
   <li>If the rounds run out, or both teams finish in the same round, the score is intercepts minus fumbles. Still tied? Each team names the other team’s four words. If everyone on a team has gone, the host can settle it without them.</li></ol>
   <p class="mute">While an encryptor writes, everyone waiting sees how many of the three clues they’ve written, never the clues themselves.</p>
   <p class="mute">On a keyboard, when guessing: click a clue and type its number, 1 to 4. The next clue is then ready for its number, so 3, 1, 4 puts in a whole code, and Enter locks in.</p>
-  <p class="mute">Stepping away? Tap “Be right back” by your name: anyone can, playing or watching. You won’t be picked to write clues until you’re back: tap “I’m back”, or just pick a number, send a message or write a clue. If you’re writing this round’s clues, the job goes to a teammate who’s here. If nobody is, they stay yours until a teammate comes back and takes them over.</p>
+  <p class="mute">Stepping away? Tap “Be right back” by your name: anyone can, playing or watching. You won’t be picked to write clues until you’re back: tap “I’m back”, or just pick a number, lock in, name the other team’s words, send a message or write a clue. If you’re writing this round’s clues, the job goes to a teammate who’s here. If nobody is, they stay yours until a teammate comes back and takes them over.</p>
   <p class="mute">In the waiting room, the host can shuffle the teams, or name two captains who take turns picking the players.</p>
   <p class="mute">People watching can guess both codes each round, just for fun. After the game come the awards: the trickiest clue (one its own team got and the other team put on the wrong number; if several did, the one whose word already had the most clues), the most intercepted encryptor, and everyone’s vote for the best clue. Each team also gets one go at naming the other team’s words, for bragging rights: it doesn’t change who won. A team with nobody here misses its go, so the other team’s words still come out. Then you can replay the game round by round, and share a picture of the result, which shows the round each intercept and fumble came in.</p>`;
 
@@ -1482,7 +1500,7 @@ export const chatScrollTop = (was, log) => (was && !was.atBottom && was.ch === l
  *   the naming form below it.
  * - A captain's pick, or naming the captains: the picking box, not "Stop picking"; once the picking is
  *   over, the host's choice of captains.
- * - "I’m back" at the top, gone with the reminder: your own Be right back button, not Lock in or Send clues.
+ * - "I'm back" at the top, gone with the reminder: your own Be right back button, not Lock in or Send clues.
  * Otherwise, the panel's next button along (Lock in → Unlock, say).
  */
 export function focusAfter(key, lockBar) {

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { page } from '../../common/testing/dom-stub.js';
 import { newGame, addPlayer, act, expire, openingCols, viewFor } from '../js/rules.js';
 import { state, render, cleanView, dailyText, compareView, compareFound, dailyRunText } from '../js/ui.js';
-import { realDay, shiftDay, cleanResult, dailyResults, noteDaily, dailyRuns, dailyResultOf, readDaily, boardText, DAILY_KEEP } from '../js/daily.js';
+import { realDay, shiftDay, cleanResult, dailyResults, noteDaily, dailyRuns, dailyResultOf, readDaily, boardText, DAILY_KEEP, MAX_PASTE } from '../js/daily.js';
 import { DAILY_KEY } from '../js/keys.js';
 import { esc } from '../../common/dom.js';
 
@@ -74,11 +74,28 @@ describe('the daily deal in this browser', () => {
     assert.equal(noteDaily('2026-12-11', result(), DAY, s), false, 'but no further');
     assert.equal(noteDaily('2026-12-08', { outcome: 'won' }, DAY, s), false, 'not a whole result');
     assert.equal(noteDaily('2026-02-30', result(), DAY, s), false, 'not a real date');
-    // a year and more of days: the oldest go
+    // a year and more of days, each noted on its own day: the oldest go
     const t = store();
-    for (let k = 0; k < DAILY_KEEP + 5; k++) noteDaily(shiftDay('2026-12-09', -k), result(), DAY, t);
+    const noonOn = (key) => new Date(+key.slice(0, 4), +key.slice(5, 7) - 1, +key.slice(8), 12).getTime();
+    for (let k = DAILY_KEEP + 4; k >= 0; k--) noteDaily(shiftDay('2026-12-09', -k), result(), noonOn(shiftDay('2026-12-09', -k)), t);
     const kept = Object.keys(dailyResults(DAY, t)).sort();
     assert.deepEqual([kept.length, kept[0], kept[kept.length - 1]], [DAILY_KEEP, shiftDay('2026-12-09', -(DAILY_KEEP - 1)), '2026-12-09']);
+  });
+
+  test('only a deal dated yesterday to tomorrow on this device is kept, so a doctored host can’t plant a run', () => {
+    const s = store();
+    assert.equal(noteDaily('2026-12-08', result(), DAY, s), true, 'the host can be a day behind, or the deal started before midnight');
+    assert.equal(noteDaily('2026-12-07', result(), DAY, s), false, 'but no further back');
+    // a host's page changed to send a week of wins, a year ago, and far ahead: none of it is kept
+    for (let k = 2; k < 9; k++) assert.equal(noteDaily(shiftDay('2026-12-09', -k), result(), DAY, s), false);
+    for (const far of ['2025-12-09', '2099-01-01']) assert.equal(noteDaily(far, result(), DAY, s), false, far);
+    assert.deepEqual(Object.keys(dailyResults(DAY, s)), ['2026-12-08']);
+    assert.deepEqual(dailyRuns(dailyResults(DAY, s), DAY), { days: 1, wins: 1, today: false });
+    // the window moves with this device's own clock: just after midnight, the day before is still yesterday
+    const late = new Date(2026, 11, 10, 0, 5).getTime();
+    assert.equal(noteDaily('2026-12-09', result(), late, s), true);
+    assert.equal(noteDaily('2026-12-11', result(), late, s), true);
+    assert.equal(noteDaily('2026-12-12', result(), late, s), false);
   });
 
   test('junk in storage is left out, and doesn’t stop a new result being kept', () => {
@@ -136,9 +153,18 @@ describe('the daily deal in this browser', () => {
     // chat's own words around it
     const mangled = `[10:42] Ana:\r\n${text.split('\n').map((l) => `  ${l.replace(/⬛/g, '⬛️').replace(/⬜/g, '⬜️')} `).join('\r\n')}\r\nnice one`;
     assert.deepEqual(readDaily(mangled).result, found.result);
-    // copied by someone who watched, it names who played
+    // quoted in a reply, as mail and some chat apps do, once or a quote of a quote; and with non-breaking spaces
+    const lines = text.split('\n');
+    for (const quoted of [lines.map((l) => `> ${l}`), lines.map((l) => `>${l}`), lines.map((l) => `> > ${l}`), ['On Wed, Ana wrote:', ...lines.map((l) => `> ${l}`)]]) {
+      assert.deepEqual(readDaily(quoted.join('\n')), { result: found.result, error: null }, quoted[0]);
+    }
+    assert.ok(text.includes(' '));
+    assert.deepEqual(readDaily(text.replace(/ /g, '\u00a0')), { result: found.result, error: null }, 'non-breaking spaces');
+    assert.deepEqual(readDaily(lines.map((l) => `>\u00a0${l.replace(/ /g, '\u00a0')}`).join('\n')), { result: found.result, error: null }, 'both');
+    // copied by someone who watched, it names who played; quoted, the name is still only theirs
     const watched = readDaily(dailyText(viewOf(S, 'w')));
     assert.equal(watched.result.name, 'Ana');
+    assert.equal(readDaily(dailyText(viewOf(S, 'w')).split('\n').map((l) => `> ${l}`).join('\n')).result.name, 'Ana');
   });
 
   test('anything else is turned away with a plain message', () => {
@@ -197,7 +223,8 @@ describe('the daily deal in this browser', () => {
     for (const key of Object.keys(state.local)) delete state.local[key];
     let html = draw('h');
     assert.match(html, /<details class="recap cmpbox" id="cmpbox"><summary id="cmpsum">Compare with a friend’s result<\/summary>/);
-    assert.match(html, /<textarea id="cmppaste" rows="4" data-keep aria-label="A friend’s copied result"[^>]*><\/textarea>/);
+    assert.match(html, /<textarea id="cmppaste" rows="4" maxlength="2000" data-keep aria-label="A friend’s copied result"[^>]*><\/textarea>/);
+    assert.equal(MAX_PASTE, 2000, 'the same as outrank/index.html’s box on the first page');
     assert.ok(!draw('w').includes('id="cmpbox"'), 'Cy watched');
     // a friend's result, pasted and compared: it opens with the two side by side, and what was typed stays
     const friend = dailyText(viewOf(S, 'w')).replace(/^.*beat|^.*drew with|^.*lost to/m, 'Bo <i>x</i> lost to');
@@ -211,5 +238,13 @@ describe('the daily deal in this browser', () => {
     // a Compare from another game is left behind
     state.local.cmp.game = 'other';
     assert.ok(!draw('h').includes('class="compare"'));
+    // and so is the pasted text: the next game (today's deal again, say) starts with the box empty
+    state.local.cmppaste = friend;
+    assert.equal(act(S, 'h', { type: 'daily' }, { now: DAY + HOURS }), null);
+    draw('h');
+    assert.equal(state.local.cmppaste, '');
+    state.local.cmppaste = 'typed during the game';
+    draw('h');
+    assert.equal(state.local.cmppaste, 'typed during the game', 'the same game keeps what was typed');
   });
 });

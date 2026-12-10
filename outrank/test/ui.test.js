@@ -6,6 +6,7 @@ import { page } from '../../common/testing/dom-stub.js';
 import { newGame, addPlayer, act, viewFor, cellAt, rankName, rankOf, suitOf, expire, legalCells, openingCols, boardAfterMoves, cardLabel, SUIT_SYMBOLS, HOME, BOT_ID, BOT2_ID, NUDGE_AFTER, SIZE } from '../js/rules.js';
 import {
   state, render, cleanView, moveText, pageTitle, hintFor, keyTargets, keysLive, pickLive, resultFor, dailyText, recapText, leadsOf, turningPoints, bankShown, boardSquares, leadAt, dailyLine,
+  spokenText,
 } from '../js/ui.js';
 
 /** Draws the screen as player `id` sees it, through the same cleaning as a view from the network. */
@@ -1047,10 +1048,13 @@ describe('Outrank screens: winner stays on, the daily deal, plans, time banks, U
     assert.equal(runIn(draw(S, 'h')), null, 'one win is no run yet');
     assert.equal(act(S, 'h', { type: 'start' }), null);
     assert.equal(act(S, 'w', { type: 'resign' }), null); // 2: Di comes on
-    assert.deepEqual(runIn(draw(S, 'b')), ['R', 'Host has won 2 games in a row', '2']);
+    let html = draw(S, 'b');
+    assert.deepEqual(runIn(html), ['R', 'Host has won 2 games in a row', '2']);
+    assert.match(html, /<span class="run new" style="--age:-\d+ms" role="img" aria-label="Won 2 games in a row"/, 'reaching two pops in: the first run, as later ones do');
     assert.deepEqual(runIn(draw(S, 'h')), ['R', 'You have won 2 games in a row', '2']);
     assert.equal(act(S, 'h', { type: 'start' }), null);
-    let html = draw(S, 'x');
+    for (const key of Object.keys(state.local)) delete state.local[key]; // a first view: a reload, say
+    html = draw(S, 'x');
     assert.deepEqual(runIn(html), ['R', 'Host has won 2 games in a row', '2'], 'during the game too');
     assert.ok(!/class="run new"/.test(html), 'nothing pops on a first view');
     assert.equal(act(S, 'x', { type: 'resign' }), null); // 3: Bo comes back on
@@ -1064,6 +1068,11 @@ describe('Outrank screens: winner stays on, the daily deal, plans, time banks, U
     html = draw(S, 'b');
     assert.match(html, /<span class="runover new" style="--age:-\d+ms"><span class="confetti" aria-hidden="true">(?:<i [^>]*><\/i>)+<\/span>You ended Host’s run of 3 games in a row!<\/span>/);
     assert.equal(runIn(html), null, 'Bo has won one');
+    // screen readers hear it with the result's heading (the stand-in page has no heading, so render() says the run
+    // alone, into the one element the stand-in makes for anything)
+    assert.equal(globalThis.document.createElement('div').textContent, 'You ended Host’s run of 3 games in a row!');
+    assert.equal(spokenText(state.view, 'You win!'), 'You win! You ended Host’s run of 3 games in a row!');
+    assert.equal(spokenText(viewOf(S, 'h'), 'Bo wins!'), 'Bo wins! Bo ended your run of 3 games in a row.');
     assert.match(draw(S, 'h'), /<span class="runover new"[^>]*>Bo ended your run of 3 games in a row\.<\/span>/, 'no confetti for the loser');
     assert.match(draw(S, 'w'), /<span class="runover new"[^>]*>Bo ended Host’s run of 3 games in a row\.<\/span>/);
     // a first view of the result (a reload, say) tells of it, without the confetti
@@ -1072,6 +1081,32 @@ describe('Outrank screens: winner stays on, the daily deal, plans, time banks, U
     // and the next game has none of it
     assert.equal(act(S, 'h', { type: 'start' }), null);
     assert.ok(!draw(S, 'b').includes('runover'));
+    assert.equal(spokenText(state.view, 'Opening cards'), 'Opening cards');
+  });
+
+  test('winner stays on: going from single games to matches starts the run again, so three games won aren’t told as three matches', () => {
+    const S = lobby();
+    assert.equal(act(S, 'h', { type: 'settings', stayOn: true }), null);
+    assert.match(draw(S, 'w'), /The header shows the winner’s run of wins, and whoever ends a run of three or more gets confetti\. A win by the bot, the winner leaving the table, a change to the number of players, or a switch between single games and matches starts the run again\./, 'the help card says so');
+    const won = (by, loser) => {
+      assert.equal(act(S, 'h', { type: 'start' }), null);
+      assert.equal(act(S, loser, { type: 'resign' }), null);
+      assert.equal(S.winner === 'draw' ? null : S.final[S.winner], by);
+    };
+    for (let i = 0; i < 3; i++) won('h', 'b');
+    assert.match(draw(S, 'w'), /title="Host has won 3 games in a row">♛ 3/);
+    assert.equal(act(S, 'h', { type: 'settings', bestOf: 3 }), null);
+    let html = draw(S, 'w');
+    assert.ok(!/class="run|in a row|the last (?:game|match)/.test(html), 'no run in the header or the waiting room');
+    // three matches won in a row are three matches, in the header and when one is ended
+    for (let i = 0; i < 6; i++) won('h', 'b');
+    assert.match(draw(S, 'w'), /title="Host has won 3 matches in a row">♛ 3/);
+    for (let i = 0; i < 2; i++) won('b', 'h');
+    html = draw(S, 'w');
+    assert.match(html, /<span class="runover[^"]*"[^>]*>Bo ended Host’s run of 3 matches in a row\.<\/span>/);
+    // back to single games, the line about the run of matches goes with it
+    assert.equal(act(S, 'h', { type: 'settings', bestOf: 1 }), null);
+    assert.ok(!draw(S, 'w').includes('runover'));
   });
 
   test('a pair’s run of wins: both names, and confetti for both who ended it', () => {
