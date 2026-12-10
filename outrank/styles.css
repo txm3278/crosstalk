@@ -277,10 +277,14 @@ button.cell.plan:hover,button.cell.plan:focus-visible{background:color-mix(in sr
 /* the run of wins of whoever holds the table, in their box in the header; and after a game, a run brought to an
    end, with confetti for whoever ended it (it falls from the line, a moment after the banner's own) */
 .score .run{font-size:13px;font-weight:800;line-height:1.5;padding:0 8px;border-radius:99px;background:color-mix(in srgb,var(--sun) 45%,transparent);color:var(--ink);white-space:nowrap}
-.runover{position:relative;display:block;width:fit-content;max-width:100%;margin-top:10px;padding:4px 12px;border-radius:12px;background:var(--sun);color:#1b1526;font-weight:800}
+.runover,.newrecord{position:relative;display:block;width:fit-content;max-width:100%;margin-top:10px;padding:4px 12px;border-radius:12px;background:var(--sun);color:#1b1526;font-weight:800}
+/* a run going past the night's longest, on the result; and for whoever is about to face a run, a heads-up in the
+   header's colors, in the waiting room (a row of its own in the winner-stays-on box) and as the game starts */
+.stake{display:block;width:fit-content;max-width:100%;margin:10px 0 0;padding:4px 12px;border-radius:12px;background:color-mix(in srgb,var(--sun) 45%,transparent);color:var(--ink);font-weight:700}
+.stayon .stake{flex:1 1 100%;margin:0}
 @media (prefers-reduced-motion:no-preference){
   .score .run.new{animation:pop .5s cubic-bezier(.2,1.6,.4,1) both;animation-delay:var(--age,0s)}
-  .runover.new{animation:yourturn .6s cubic-bezier(.2,1.6,.4,1) both;animation-delay:calc(var(--age,0s) + .5s)}
+  .runover.new,.newrecord.new{animation:yourturn .6s cubic-bezier(.2,1.6,.4,1) both;animation-delay:calc(var(--age,0s) + .5s)}
   .runover .confetti{display:block}
   .runover.new .confetti i{animation:confetti 1.5s cubic-bezier(.2,.6,.4,1) both;animation-delay:calc(var(--age,0s) + .8s + var(--d))}
 }
