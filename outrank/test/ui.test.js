@@ -1295,6 +1295,7 @@ describe('Outrank screens: partners', () => {
     const order = [...html.matchAll(/<li class="s([RB])[^"]*" title="([^"]+)"><span class="sw"><\/span><span class="pn">([^<]+)<\/span><small class="held" title="(\d) cards? in hand">[^]*?<\/small>(?:<em>([^<]+)<\/em>)?<\/li>/g)].map((m) => m.slice(1).filter(Boolean));
     assert.deepEqual(order, [['R', 'Red 2', 'Cy', '3', 'to play'], ['B', 'Black 2', 'Di', '3', 'next'], ['R', 'Red 1', 'Host', '3'], ['B', 'Black 1', 'Bo', '3']]);
     assert.match(html, /<small class="held" title="3 cards in hand"><span class="or-sr">holding <\/span>3<span class="or-sr"> cards,<\/span><\/small>/);
+    assert.match(html, /<span class="pn">Bo<\/span><small class="held" title="3 cards in hand"><span class="or-sr">holding <\/span>3<span class="or-sr"> cards<\/span><\/small><\/li>/, 'no comma when nothing follows');
     assert.ok(!html.includes('class="otime'), 'no time bank, no times');
     assert.match(html, /<h2>Red to play<\/h2><p class="mute">Cy \(Red 2\) is choosing a card\.<\/p>/);
     assert.match(draw(S, 'c'), /<h2[^>]*>Your turn<\/h2>/);

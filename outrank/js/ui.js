@@ -1000,8 +1000,10 @@ function turnOrder(/** @type {View} */ V) {
     const now = s === V.turnAt, next = !now && s === V.upNext;
     const tag = now ? 'to play' : next ? 'next' : out ? 'out of cards' : '';
     const k = V.holds?.[s];
-    const held = Number.isFinite(k) ? `<small class="held" title="${k} card${k === 1 ? '' : 's'} in hand"><span class="or-sr">holding </span>${esc(k)}<span class="or-sr"> card${k === 1 ? '' : 's'},</span></small>` : '';
     const b = V.banks?.[s] ? bankShown(V.banks, s, elapsed) : null;
+    // the comma is for screen readers, and only when a time or a tag follows
+    const comma = b || tag ? ',' : '';
+    const held = Number.isFinite(k) ? `<small class="held" title="${k} card${k === 1 ? '' : 's'} in hand"><span class="or-sr">holding </span>${esc(k)}<span class="or-sr"> card${k === 1 ? '' : 's'}${comma}</span></small>` : '';
     // once a bank is empty, the time is what's left for the move: the words for that are for screen readers, the red is for the eye
     const time = b ? `<span class="otime${b.grace ? ' grace' : ''}${b.urgent ? ' urgent' : ''}" data-bank="${s}" title="Time bank"><b>${b.text}</b><i class="or-sr">${b.grace ? ' to move' : ''}</i></span>` : '';
     return `<li class="s${colorOf(s)}${now ? ' now' : ''}${next ? ' next' : ''}${out ? ' out' : ''}" title="${placeLabel(V, s)}"><span class="sw"></span><span class="pn">${esc(whoPlays(V, s))}</span>${held}${time}${tag ? `<em>${tag}</em>` : ''}</li>`;
