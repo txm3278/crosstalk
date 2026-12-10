@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { page } from '../../common/testing/dom-stub.js';
 import { newGame, addPlayer, act, viewFor, members, shiftClock, expire, TEAMS, OPP, TAKEOVER_AFTER, TIMEOUT_CLUE } from '../js/rules.js';
 import { state, render, cleanView, recapText, pageTitle, trickiestClue, mostIntercepted, resultRecord, resultAgain, notedBefore, pickAction, guessKey,
-  chatScrollTop, focusAfter, forgetOldClues, cluesWritten, spokenResults, spokenNews, replayTo } from '../js/ui.js';
+  chatScrollTop, focusAfter, forgetOldClues, cluesWritten, spokenResults, spokenNews, replayTo, backNote } from '../js/ui.js';
 import { focusClashes } from '../../common/testing/random.js';
 
 /** Draws the screen as player `id` sees it, through the same cleaning as a view from the network. */
@@ -982,7 +982,7 @@ describe('Crosstalk screens: progress, away, captains, naming, the replay and th
     assert.equal(act(S, 'p3', { type: 'away', away: true }), null);
     assert.match(draw(S, 'p2'), /Sam<\/span>[^]*?<em class="away"[^>]*>away<\/em>/);
     sam = draw(S, 'p3');
-    assert.match(sam, /<div class="watchbar awaybar"><span>You’re away: you won’t be picked to write clues until you’re back\.<\/span>\s*<button class="btn sm" id="imback" data-act="away" data-to="0">I’m back<\/button>/);
+    assert.match(sam, /<div class="watchbar awaybar"><span>You’re away: you won’t be picked to write clues until you’re back\. Picking a number, chatting or writing a clue brings you back too\.<\/span>\s*<button class="btn sm" id="imback" data-act="away" data-to="0">I’m back<\/button>/);
     assert.match(sam, /data-act="away" data-to="0" title="Say you’re back">I’m back<\/button>/);
     assert.deepEqual(focusClashes(sam), []);
     // the encryptor goes too, with nobody left on the team to hand the clues to
@@ -1259,7 +1259,7 @@ describe('Crosstalk screens: picking that ends on its own, focus, naming, being 
     assert.match(lu, /<button class="btn ghost sm" id="brb" data-act="away" data-to="1" title="Mark yourself as away: everyone sees you’ll be right back">Be right back<\/button>/);
     assert.equal(act(S, 'w', { type: 'away', away: true }), null);
     lu = draw(S, 'w');
-    assert.match(lu, /You’re away: everyone sees an “away” badge by your name until you’re back\./);
+    assert.match(lu, /You’re away: everyone sees an “away” badge by your name until you’re back\. Chatting brings you back too\./);
     assert.match(lu, /Lu \(you\) <small>away<\/small>/);
     // Sam says he'll be right back, then the captains start picking: he can still say he's back
     assert.equal(act(S, 'p3', { type: 'away', away: true }), null);
@@ -1275,6 +1275,40 @@ describe('Crosstalk screens: picking that ends on its own, focus, naming, being 
     const G = started();
     addPlayer(G, 'w', 'Lu');
     assert.match(draw(G, 'w'), /<button class="x" id="brb" data-act="away" data-to="1"/);
+  });
+
+  test('back by acting: the reminder says what else brings you back, and the page says why it did', () => {
+    const S = started();
+    addPlayer(S, 'w', 'Lu'); // watching
+    for (const id of ['p3', 'w']) assert.equal(act(S, id, { type: 'away', away: true }), null);
+    assert.match(draw(S, 'w'), /until you’re back\. Chatting or guessing a code brings you back too\.<\/span>/);
+    assert.match(draw(S, 'p3'), /until you’re back\. Picking a number, chatting or writing a clue brings you back too\.<\/span>/);
+    // Lu sends a message: the host takes it that she's back, and her page tells her why, once
+    const before = look(S, 'w');
+    assert.equal(act(S, 'w', { type: 'chat', ch: 'all', text: 'back in 5' }), null);
+    const after = look(S, 'w');
+    assert.equal(backNote(before, after), 'You’re back: you sent a message. Still away? Tap “Be right back” again.');
+    assert.equal(backNote(after, look(S, 'w')), null, 'only as it happens');
+    assert.equal(backNote(null, after), null, 'not on a first look, after a reload');
+    assert.ok(!draw(S, 'w').includes('id="imback"'), 'the reminder has gone');
+    // tapping "I’m back" says nothing: she knows
+    assert.equal(act(S, 'w', { type: 'away', away: true }), null);
+    const away = look(S, 'w');
+    assert.equal(act(S, 'w', { type: 'away', away: false }), null);
+    assert.equal(backNote(away, look(S, 'w')), null);
+    // the encryptor goes too (with Sam away, the clues stay theirs), and starts writing
+    const enc = S.teams.A.enc;
+    assert.equal(act(S, enc, { type: 'away', away: true }), null);
+    let was = look(S, enc);
+    assert.equal(act(S, enc, { type: 'progress', n: 1 }), null);
+    assert.match(backNote(was, look(S, enc)), /^You’re back: you wrote a clue\. /);
+    // and Sam picks a number once the clues are in
+    for (const k of TEAMS) assert.equal(act(S, S.teams[k].enc, { type: 'clues', clues: ['zqa', 'zqb', 'zqc'] }), null);
+    was = look(S, 'p3');
+    assert.equal(act(S, 'p3', { type: 'pick', k: 'decode', i: 0, v: 1 }), null);
+    assert.match(backNote(was, look(S, 'p3')), /^You’re back: you picked a number\. /);
+    // the rules say so too
+    assert.match(draw(S, 'p3'), /You won’t be picked to write clues until you’re back: tap “I’m back”, or just pick a number, send a message or write a clue\./);
   });
 
   test('an encryptor deciding alone is told their teammates are away or offline', () => {

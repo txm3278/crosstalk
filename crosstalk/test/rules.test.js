@@ -1840,23 +1840,24 @@ describe('the replay', () => {
 describe('be right back', () => {
   test('someone away is shown as away, and skipped when encryptors are picked until they’re back', () => {
     const S = lobby();
-    addPlayer(S, 'p5', 'Jo'); // a third on Coral
+    addPlayer(S, 'p5', 'Jo'); // a third on Coral, who steps away (and so doesn't guess: picking a number says they're back)
     assert.equal(S.players.p5.team, 'A');
-    ok(S, 'p3', { type: 'away', away: true });
-    assert.equal(viewFor(S, 'p2').players.p3.away, true);
+    ok(S, 'p5', { type: 'away', away: true });
+    assert.equal(viewFor(S, 'p2').players.p5.away, true);
     assert.equal(viewFor(S, 'p2').players.h.away, false);
-    refused(S, 'p3', { type: 'away', away: 'yes' });
+    refused(S, 'p5', { type: 'away', away: 'yes' });
     ok(S, 'h', { type: 'start' });
     for (let r = 0; r < 3; r++) {
-      assert.notEqual(S.teams.A.enc, 'p3', `round ${S.round}`);
+      assert.notEqual(S.teams.A.enc, 'p5', `round ${S.round}`);
       playRound(S);
       moveOn(S);
     }
-    ok(S, 'p3', { type: 'away', away: false });
-    assert.equal(viewFor(S, 'p2').players.p3.away, false);
+    ok(S, 'p5', { type: 'away', away: false });
+    assert.equal(viewFor(S, 'p2').players.p5.away, false);
+    assert.equal(viewFor(S, 'p5').myBack, null, 'tapping “I’m back” isn’t news to them');
     playRound(S);
     moveOn(S);
-    assert.equal(S.teams.A.enc, 'p3', 'back, and the one who has waited longest');
+    assert.equal(S.teams.A.enc, 'p5', 'back, and the one who has waited longest');
   });
 
   test('an encryptor who goes away hands the job to a teammate who’s here, with a fresh code', () => {
@@ -1940,6 +1941,101 @@ describe('be right back', () => {
     for (const id of ['p2', 'p4']) ok(S, id, { type: 'away', away: true });
     assert.equal(viewFor(S, 'h').teams.B.awayIn, null);
     assert.match(act(S, 'h', { type: 'tbsettle' }), /still online/);
+  });
+});
+
+describe('back when you act', () => {
+  const away = (S, id) => S.players[id].away === true;
+
+  test('chatting says you’re back; only you are told why, and the next turn as encryptor can be yours again', () => {
+    const S = started();
+    addPlayer(S, 'p5', 'Jo');
+    ok(S, 'p5', { type: 'team', team: 'A' });
+    ok(S, 'h', { type: 'letin', id: 'p5', ok: true });
+    ok(S, 'p5', { type: 'away', away: true });
+    ok(S, 'p5', { type: 'chat', ch: 'team', text: 'back in 5' });
+    assert.ok(!away(S, 'p5'));
+    assert.equal(viewFor(S, 'h').players.p5.away, false, 'everyone sees the badge go');
+    assert.deepEqual(viewFor(S, 'p5').myBack, { n: 1, why: 'chat' });
+    assert.equal(viewFor(S, 'h').myBack, null, 'nobody else is told');
+    for (let r = 0; r < 2; r++) {
+      playRound(S);
+      moveOn(S);
+    }
+    assert.equal(S.teams.A.enc, 'p5', 'not skipped: they joined Coral last, so their turn comes after Sam’s');
+  });
+
+  test('picking a number says you’re back: on a team, or guessing a code while watching', () => {
+    const S = guessing(started());
+    const mate = guesser(S, 'A');
+    addPlayer(S, 'w', 'Jo'); // watching
+    for (const id of [mate, 'w']) ok(S, id, { type: 'away', away: true });
+    ok(S, mate, { type: 'pick', k: 'decode', i: 0, v: 2 });
+    assert.ok(!away(S, mate));
+    assert.deepEqual(viewFor(S, mate).myBack, { n: 1, why: 'pick' });
+    ok(S, 'w', { type: 'predict', team: 'B', i: 1, v: 3 });
+    assert.ok(!away(S, 'w'));
+    assert.deepEqual(viewFor(S, 'w').myBack, { n: 1, why: 'pick' });
+    // each time counts, so the page can tell them each time
+    ok(S, mate, { type: 'away', away: true });
+    ok(S, mate, { type: 'pick', k: 'decode', i: 0, v: 0 });
+    assert.deepEqual(viewFor(S, mate).myBack, { n: 2, why: 'pick' });
+  });
+
+  test('a teammate back by picking a number decides for the team again: the encryptor no longer locks in alone', () => {
+    const S = guessing(started());
+    const enc = S.teams.A.enc, mate = guesser(S, 'A');
+    ok(S, mate, { type: 'away', away: true });
+    assert.equal(viewFor(S, enc).teams.A.soloIn, 0);
+    S.teams.A.code.forEach((v, i) => ok(S, enc, { type: 'pick', k: 'decode', i, v }));
+    ok(S, mate, { type: 'pick', k: 'decode', i: 0, v: S.teams.A.code[0] });
+    assert.equal(viewFor(S, enc).teams.A.soloIn, null);
+    refused(S, enc, { type: 'lock' });
+    ok(S, mate, { type: 'lock' });
+  });
+
+  test('writing clues says an encryptor is back: the count their page sends as they type, or the clues', () => {
+    const S = started();
+    const enc = S.teams.A.enc, mate = guesser(S, 'A');
+    ok(S, mate, { type: 'away', away: true });
+    ok(S, enc, { type: 'away', away: true }); // nobody to hand the clues to: they stay with the encryptor
+    assert.equal(S.teams.A.enc, enc);
+    ok(S, enc, { type: 'progress', n: 1 });
+    assert.ok(!away(S, enc));
+    assert.equal(S.teams.A.enc, enc, 'still writing this round’s clues');
+    assert.equal(S.teams.A.written, 1);
+    assert.deepEqual(viewFor(S, enc).myBack, { n: 1, why: 'clue' });
+    ok(S, enc, { type: 'away', away: true });
+    ok(S, enc, { type: 'clues', clues: ['zqa', 'zqb', 'zqc'] });
+    assert.ok(!away(S, enc));
+    assert.deepEqual(viewFor(S, enc).myBack, { n: 2, why: 'clue' });
+  });
+
+  test('not what the page sends on its own, nor a refused action, nor anything else', () => {
+    const S = started();
+    const enc = S.teams.A.enc, mate = guesser(S, 'A');
+    ok(S, mate, { type: 'away', away: true });
+    ok(S, enc, { type: 'away', away: true });
+    ok(S, enc, { type: 'progress', n: 2, auto: true }); // the count put right after a reload
+    assert.ok(away(S, enc));
+    assert.equal(S.teams.A.written, 2);
+    ok(S, enc, { type: 'clues', clues: ['zqa', TIMEOUT_CLUE, TIMEOUT_CLUE], auto: true }); // the clock ran out
+    assert.ok(away(S, enc));
+    assert.deepEqual(S.teams.A.clues, ['zqa', TIMEOUT_CLUE, TIMEOUT_CLUE], 'what was typed is still sent');
+    assert.equal(viewFor(S, enc).myBack, null);
+    refused(S, mate, { type: 'pick', k: 'decode', i: 0, v: 1 }); // not time to guess yet
+    for (const a of [{ type: 'notes', i: 0, text: 'fish' }, { type: 'nudge', team: 'B' }, { type: 'away', away: true }]) ok(S, mate, a);
+    assert.ok(away(S, mate));
+    assert.equal(viewFor(S, mate).myBack, null);
+  });
+
+  test('a save from before this keeps working: nobody has been brought back yet', () => {
+    const S = started();
+    ok(S, 'p3', { type: 'away', away: true });
+    const saved = normalizeState(JSON.parse(JSON.stringify(S)));
+    assert.equal(viewFor(saved, 'p3').myBack, null);
+    ok(saved, 'p3', { type: 'chat', ch: 'all', text: 'hi' });
+    assert.deepEqual(viewFor(saved, 'p3').myBack, { n: 1, why: 'chat' });
   });
 });
 
