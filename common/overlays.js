@@ -427,10 +427,22 @@ export function showStandings(m, { open = true, returnTo = '[data-dock=standings
   }
   const d = night.dlg;
   if (open && !d.open) {
+    night.said.textContent = ''; // what happened to a picture last time is old news
     if (typeof d.showModal === 'function') d.showModal(); // keeps focus inside, and the page behind out of reach
     else d.setAttribute('open', '');
     night.close.focus();
   }
+}
+
+/**
+ * Says something about the standings (what became of the picture) on a line inside their window, if it's
+ * open, and returns whether it was. A toast would sit behind the window's backdrop, out of reach of screen
+ * readers, and a tap on it would close the window; so the page uses one only when the window is shut.
+ */
+export function sayInStandings(text) {
+  if (!standingsOpen()) return false;
+  night.said.textContent = text;
+  return true;
 }
 
 /** Closes tonight's standings, if they're open. */
@@ -466,7 +478,11 @@ function buildStandings() {
   close.setAttribute('data-night', 'close');
   const actions = make('div', 'actions');
   actions.append(picture, close);
-  box.append(h, line, tables, note, actions);
+  // what became of the picture (sayInStandings), read out as it changes
+  const said = make('p', 'mute dk-said');
+  said.setAttribute('role', 'status');
+  said.setAttribute('aria-live', 'polite');
+  box.append(h, line, tables, note, actions, said);
   dlg.append(box);
   picture.addEventListener('click', () => night?.onPicture?.());
   close.addEventListener('click', () => closeStandings());
@@ -475,5 +491,5 @@ function buildStandings() {
   dlg.addEventListener('close', () => refocusOn(night?.returnTo));
   keepKeys(dlg);
   document.body.append(dlg);
-  return { dlg, line, tables, note, picture, close, onPicture: null, returnTo: '' };
+  return { dlg, line, tables, note, picture, close, said, onPicture: null, returnTo: '' };
 }

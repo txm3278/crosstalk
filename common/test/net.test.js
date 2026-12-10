@@ -9,7 +9,7 @@ import { BUILD } from '../version.js';
 import { keysFor, noteMovedOn } from '../storage.js';
 import { roomToReopen, tokenFor } from '../games.js';
 import * as outrank from '../../outrank/js/rules.js';
-import { GO_LATE, REACT_MAX } from '../net.js';
+import { GO_LATE, REACT_MAX, deliver } from '../net.js';
 
 const PREFIX = 'test-v1-';
 const ROOM = 'ROOMA';
@@ -356,6 +356,93 @@ describe('host hand-off', () => {
     assert.equal(H.view, null, 'gone at the second try');
   });
 
+  /** A room with the host, Pat and Wes. */
+  async function withWes() {
+    const { H, P } = await room();
+    const W = await browser();
+    W.net.join({ cid: token(3), name: 'Wes', room: null, host: false }, ROOM);
+    tick(20);
+    return { H, P, W };
+  }
+  /** Who the host is handing the game to, from the status line. */
+  const handingTo = (b) => /Handing the game to (\w+)/.exec(b.status)?.[1];
+
+  test('after a hand-off that failed, Leave again tries someone not tried yet, and goes even if that fails too', async () => {
+    const { H } = await withWes();
+    dropNext('handoff-ok');
+    H.net.leaveRoom();
+    const first = handingTo(H);
+    tick(10000);
+    assert.ok(H.view, 'still here');
+    assert.match(H.toasts.at(-1), new RegExp(`Couldn’t hand the game to ${first}.*Leave again to go anyway`));
+    dropNext('handoff-ok');
+    H.net.leaveRoom();
+    const second = handingTo(H);
+    assert.ok(second && second !== first, `tried ${second} after ${first}`);
+    tick(10000);
+    assert.equal(H.view, null, 'gone after the second, as the toast said');
+    assert.match(H.toasts.at(-1), new RegExp(`Couldn’t hand the game to ${second} either`));
+  });
+
+  test('after a hand-off that failed, Leave again hands the game to someone else if it can', async () => {
+    const { H, P, W } = await withWes();
+    dropNext('handoff-ok');
+    H.net.leaveRoom();
+    const first = handingTo(H);
+    tick(10000);
+    H.net.leaveRoom();
+    const other = [P, W].find((b) => b.view.players[b.view.me].name !== first);
+    tick(15000);
+    assert.equal(H.view, null, 'the host left');
+    assert.equal(other.view.host, other.view.me, 'the other player has the game');
+  });
+
+  test('Leave while the game is being handed over waits for it, rather than closing the room', async () => {
+    const { H, P } = await room();
+    const patId = P.view.me;
+    H.net.leaveRoom();
+    assert.match(H.status, /Handing the game to Pat/);
+    H.net.leaveRoom();
+    assert.ok(H.view, 'still here');
+    assert.match(H.toasts.at(-1), /Still handing the game to Pat/);
+    tick(15000);
+    assert.equal(H.view, null, 'gone once Pat had it');
+    assert.equal(P.view.host, patId);
+    assert.equal(P.status, '');
+  });
+
+  test('Leave while a hand-off that then fails is under way leaves the host in charge, and the room open', async () => {
+    const { H, P } = await room();
+    const hostId = H.view.me;
+    dropNext('handoff-ok');
+    H.net.leaveRoom();
+    H.net.leaveRoom();
+    tick(10000);
+    assert.ok(H.view, 'still here');
+    assert.equal(H.view.host, hostId);
+    tick(30000);
+    assert.equal(P.view.host, hostId, 'Pat never took over');
+    assert.equal(P.status, '', 'and is still in the room');
+  });
+
+  test('a symbol or a page out of sight that changes during a hand-off that fails still reaches everyone', async () => {
+    const { H, P, W } = await withWes();
+    const wes = W.view.me;
+    dropNext('handoff-ok');
+    H.net.handOff(P.view.me);
+    tick(5);
+    W.net.lookAway(true);
+    W.net.setMyMark('🦊');
+    tick(10);
+    assert.equal(P.view.players[wes].elsewhere, undefined, 'not while the game is changing hands');
+    tick(10000);
+    assert.match(H.toasts.at(-1), /still the host/);
+    for (const b of [H, P, W]) {
+      assert.equal(b.view.players[wes].elsewhere, true, 'out of sight');
+      assert.equal(b.view.players[wes].mark, '🦊');
+    }
+  });
+
   test('a hand-off that times out leaves exactly one host', async () => {
     const { H, P } = await room();
     const hostId = H.view.me;
@@ -400,6 +487,43 @@ describe('sending', () => {
     P.net.send({ type: 'chat', text: 'hi from ' + P.view.me });
     tick(20);
     assert.equal(H.view.chat.length, 3, 'the same action later is sent again');
+  });
+
+  /** `m` as `n` parts, as deliver sends a big message, whatever its size. */
+  const inParts = (m, n, k = 1) => {
+    const text = JSON.stringify(m);
+    const size = Math.ceil(text.length / n);
+    return Array.from({ length: n }, (_, i) => ({ t: 'part', k, i, n, d: text.slice(i * size, (i + 1) * size) }));
+  };
+
+  test('the host keeps no parts from a page that hasn’t said hello, and only a few of a player’s message', async () => {
+    const { H } = await room();
+    const raw = rawClient(roomPeer);
+    tick(5);
+    const end = findPeer(roomPeer).conns.find((c) => c.other === raw.conn); // the host's end of it
+    raw.conn.send(inParts({ t: 'hello', cid: token(7), name: 'Raw', b: BUILD }, 2)[0]);
+    tick(5);
+    assert.equal(end.parts ?? null, null, 'nothing kept before the hello');
+    hello(raw, token(7));
+    tick(5);
+    // an action in a few parts is what a player might send: it's joined and applied
+    for (const p of inParts({ t: 'act', a: { type: 'chat', text: 'in parts' } }, 3)) raw.conn.send(p);
+    tick(5);
+    assert.equal(H.view.chat.at(-1)?.text, 'in parts');
+    // in more parts than an action ever needs, it's dropped, part by part
+    for (const p of inParts({ t: 'act', a: { type: 'chat', text: 'too many parts' } }, 9, 2)) raw.conn.send(p);
+    tick(5);
+    assert.equal(H.view.chat.at(-1)?.text, 'in parts');
+    assert.equal(end.parts ?? null, null);
+  });
+
+  test('a message too big even for every part a page keeps isn’t sent at all, and the sender hears so', () => {
+    const sent = [];
+    const c = /** @type {any} */ ({ send: (m) => sent.push(m) });
+    assert.throws(() => deliver(c, { t: 'err', msg: 'x'.repeat(256 * 4000 + 1) }));
+    assert.equal(sent.length, 0, 'not even its first parts');
+    deliver(c, { t: 'err', msg: 'x'.repeat(20000) });
+    assert.ok(sent.length > 1 && sent.every((m) => m.t === 'part'), 'a big one that fits goes in parts');
   });
 });
 

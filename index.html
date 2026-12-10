@@ -102,7 +102,8 @@
      more, folded away (showJoins in common/home.js) */
   .same{margin-top:12px;font-size:15px}
   .vs .joins li{padding:2px 0;border-top:0}
-  .same summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}
+  /* a list item, as a summary is to start with, so it keeps the arrow that says it opens; the padding makes it 44px to tap */
+  .same summary{cursor:pointer;font-weight:600;display:list-item;padding:10px 0;line-height:24px}
   .same details p{margin:0 0 10px}
   .samerow{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px}
   .samerow select{flex:1 1 9em;max-width:100%}

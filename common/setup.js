@@ -24,8 +24,9 @@ import { REACTIONS, isReaction } from './chat.js';
 import { announceMessage } from './dom.js';
 import {
   showHeadsUp, hideHeadsUp, floatReaction, openMarkPicker, closeMarkPicker, showDock, hideDock, showStandings, closeStandings, standingsOpen,
+  sayInStandings,
 } from './overlays.js';
-import { onNoted, playingAs } from './records.js';
+import { onNoted, playingAs, localDay } from './records.js';
 import { gamesLine, nameKey, standingsTables } from './night.js';
 import { makePicture, sharePicture } from './picture.js';
 import { notifySupported, notifyOn, notifyBlocked, switchNotify, notifyFrom, registerWorker, clearNotifications } from './notify.js';
@@ -631,21 +632,25 @@ export function startPage(o) {
     };
     const key = JSON.stringify(plan);
     if (picture.key === key) return;
-    const file = makePicture(plan, `game-night-standings-${new Date().toISOString().slice(0, 10)}.png`);
+    const file = makePicture(plan, `game-night-standings-${localDay()}.png`);
     file.catch(() => null); // a failure shows when someone asks for it
     picture = { key, file };
   }
 
-  /** Shares the picture of the standings, or saves it where the device can't share it. */
+  /**
+   * Shares the picture of the standings, or saves it where the device can't share it. What became of it is
+   * said in the standings' window, or in a toast if the window was closed meanwhile (sayInStandings).
+   */
   async function shareStandings() {
     if (!standings) return;
     preparePicture();
+    const say = (text) => sayInStandings(text) || toast(text);
     try {
       const how = await sharePicture(await picture.file, 'Tonight’s standings');
-      if (how === 'saved') toast('Saved a picture of tonight’s standings. Post it in your group chat.');
+      if (how === 'saved') say('Saved a picture of tonight’s standings. Post it in your group chat.');
     } catch {
       picture.key = ''; // to try again next time
-      toast('Your browser couldn’t make the picture.');
+      say('Your browser couldn’t make the picture.');
     }
   }
 
