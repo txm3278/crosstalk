@@ -3,8 +3,10 @@
 // countdown and sound cues.
 import * as net from '../../common/net.js';
 import * as rules from './rules.js';
-import { state, render, clockText, clueWarning, cleanView, recapText, chatTab, pageTitle, resultRecord, resultAgain, notedBefore, pickAction, guessKey, forgetOldClues } from './ui.js';
+import { state, render, clockText, clueWarning, cleanView, recapText, chatTab, pageTitle, resultRecord, resultAgain, notedBefore, pickAction, guessKey, forgetOldClues,
+  cluesWritten, replayTo, cardContent } from './ui.js';
 import { clean, clueProblem, TIMEOUT_CLUE, TEAMS } from './rules.js';
+import { makeCardFile, shareFile } from './card.js';
 import { toast, copyText } from '../../common/page.js';
 import { startPage } from '../../common/setup.js';
 import { announceMessage } from '../../common/dom.js';
@@ -20,6 +22,8 @@ const $ = (s) => document.querySelector(s);
 
 let noted = null; // the finished game this tab saw end and noted, as noted last
 let looked = ''; // the finished game this tab looked for among this browser's past games, so that's done once
+let sent = { for: null, n: -1 }; // the encryptor's last count of clues written, sent to the host, and the code it was for (sendProgress)
+let card = { key: '', file: /** @type {Promise<File> | null} */ (null) }; // the picture of the result, and what it shows (prepareCard)
 
 const { confirmThen } = startPage({
   // a new room starts with the settings this browser's host used last time
@@ -43,8 +47,11 @@ const { confirmThen } = startPage({
     soundsFor(before, v);
     readOutChat(before, v);
     nudged(before, v);
+    yourPick(before, v);
     rememberSettings(v);
     keepResult(before, v);
+    keepProgress(v);
+    prepareCard(v);
     setTitle(pageTitle(v));
     // the team unlocked its tiebreak guesses: everyone's form starts again from them, not from what each had typed
     const k = v?.myTeam;
@@ -72,6 +79,67 @@ function keepResult(before, v) {
   if (!r) return;
   noted = r;
   noteResult(r);
+}
+
+// ---------------------------------------------------------------- encryptor progress
+
+/**
+ * The encryptor's page tells the host how many of the three clues are written (cluesWritten in ui.js), so
+ * the people waiting see how it's going: only the count, as it changes, never the clues. `sent` notes the
+ * last count sent and the code it was for, so a new code starts again from nothing.
+ */
+function sendProgress(V) {
+  const k = V?.myTeam;
+  if (!k || V.phase !== 'clue' || V.teams[k].enc !== V.me || V.teams[k].sent) return;
+  forgetOldClues(V, state.local); // only clues typed for this code
+  const n = cluesWritten(state.local, V.teams[k].words);
+  if (sent.for === state.local.cluesFor && sent.n === n) return;
+  sent = { for: state.local.cluesFor, n };
+  net.send({ type: 'progress', n }, { quiet: true });
+}
+
+/**
+ * When a view says something else than this page last sent (after a reload, which loses what was
+ * typed, say), the page puts it right. A view that's only behind what was just sent is left alone.
+ */
+function keepProgress(v) {
+  const k = v?.myTeam;
+  if (!k || v.phase !== 'clue' || v.teams[k].enc !== v.me || v.teams[k].sent) return;
+  forgetOldClues(v, state.local);
+  if (sent.for === state.local.cluesFor) return;
+  if (cluesWritten(state.local, v.teams[k].words) !== v.teams[k].written) sendProgress(v);
+}
+
+// ---------------------------------------------------------------- the picture of the result
+
+/**
+ * The picture of a finished game (card.js), made as soon as the result is up and made again when what it
+ * shows changes (a vote, a team naming the other's words). A phone's share sheet only opens straight
+ * after a tap, so the picture must be ready by then.
+ */
+const cardName = (V) => `crosstalk-${V.room}-game-${V.gameNo}.png`;
+function prepareCard(v) {
+  if (v?.phase !== 'over') return;
+  const content = cardContent(v);
+  const key = JSON.stringify(content);
+  if (card.key === key) return;
+  const file = makeCardFile(content, cardName(v));
+  file.catch(() => null); // a failure shows when someone asks for it
+  card = { key, file };
+}
+
+/** Shares the picture of the result, or saves it where the device can't share it. */
+async function shareCard() {
+  const V = state.view;
+  if (V?.phase !== 'over') return;
+  prepareCard(V);
+  try {
+    const how = await shareFile(await card.file, 'Crosstalk');
+    if (how === 'saved') toast('Saved a picture of the result. Post it in your group chat.');
+  } catch {
+    card.key = ''; // to try again next time
+    toast('Your browser couldn’t make the picture. Copy the game recap instead.');
+  }
 }
 
 /** After the host changes a setting, this browser keeps the settings for their next room. */
@@ -125,6 +193,15 @@ function nudged(before, after) {
   play('turn');
   toast(`${after.players[T.nudgeBy]?.name || 'Someone'} sent a nudge: everyone is waiting for your clues.`);
   getAttention('● Everyone is waiting for your clues', { buzz: true });
+}
+
+/** Tells a captain when it's their turn to pick a player, with a sound, and the tab's title if they're elsewhere. */
+function yourPick(before, after) {
+  const P = after?.picking;
+  const onTurn = (V) => !!V?.picking && (V.picking.turn === 'A' ? V.picking.capA : V.picking.capB) === V.me;
+  if (!P || !before || before.room !== after.room || !onTurn(after) || onTurn(before)) return;
+  play('turn');
+  getAttention('● Your pick');
 }
 
 /** Reads new chat messages from other people out to screen readers. */
@@ -242,7 +319,17 @@ document.addEventListener('click', (e) => {
     // the best-clue vote: tapping your own vote again takes it back
     const clue = b.dataset.clue;
     net.send({ type: 'vote', clue: state.view.myVote === clue ? null : clue });
-  }
+  } else if (a === 'away') net.send({ type: 'away', away: b.dataset.to === '1' });
+  else if (a === 'captains') {
+    // the host names the two captains chosen in the waiting room, or stops their picking
+    if (b.dataset.op === 'stop') net.send({ type: 'captains', stop: true });
+    else net.send({ type: 'captains', a: state.local.capA, b: state.local.capB });
+  } else if (a === 'choose') net.send({ type: 'choose', id: b.dataset.id });
+  else if (a === 'nameskip') confirmThen('nameskip', () => net.send({ type: 'name', skip: true }));
+  else if (a === 'replay' && state.view) {
+    replayTo(state.view, state.local, { op: b.dataset.op, i: +b.dataset.i || 0 });
+    render();
+  } else if (a === 'card') shareCard();
 });
 
 // Folding sections stay open or shut across redraws: the game as text (for this game), and the rules during a game.
@@ -250,6 +337,7 @@ document.addEventListener('click', (e) => {
 document.addEventListener('toggle', (e) => {
   const el = /** @type {HTMLDetailsElement} */ (e.target);
   if (el.id === 'recap') state.local.recapOpen = el.open ? state.view?.gameNo : null;
+  else if (el.id === 'replay') state.local.replayOpen = el.open ? state.view?.gameNo : null;
   else if (el.id === 'gamehelp') state.local.helpOpen = el.open;
 }, true);
 
@@ -287,6 +375,9 @@ document.addEventListener('submit', (e) => {
     input.value = '';
   } else if (f.id === 'tbform') {
     net.send({ type: 'tb', words: [0, 1, 2, 3].map((i) => $('#tb' + i).value) });
+  } else if (f.id === 'nameform') {
+    // after the game, the team's one go at naming the other team's words
+    net.send({ type: 'name', words: [0, 1, 2, 3].map((i) => $('#nm' + i).value) });
   }
 });
 
@@ -333,12 +424,18 @@ document.addEventListener('input', (e) => {
       box.classList.toggle('soft', !!warn && !warn.blocked);
     }
     el.toggleAttribute('aria-invalid', !!warn?.blocked);
+    sendProgress(V); // setup.js has kept what's typed in state.local already
   }
 });
 
 document.addEventListener('change', (e) => {
   const el = /** @type {HTMLInputElement} */ (e.target);
   if (el.dataset.note) return sendNote(el, true);
+  if (el.id === 'capA' || el.id === 'capB') {
+    // the host's choice of captains stays in this tab until "Captains pick teams" sends it
+    state.local[el.id] = el.value;
+    return render();
+  }
   if (['rounds', 'timer', 'clockFrom', 'pause', 'stakes', 'customWords'].includes(el.id) || el.dataset.pack) state.local.settingsChanged = true;
   if (el.id === 'rounds') net.send({ type: 'rounds', n: +el.value });
   else if (el.id === 'stakes') net.send({ type: 'settings', stakes: +el.value });

@@ -189,7 +189,8 @@ function newTeam() {
     locked: null, // { decode, intercept, late?, by } once the team locks in (late: the timer locked it; by: who did)
     intercepts: 0,
     fumbles: 0,
-    history: [], // one entry per finished round: { r, code, clues, enc, decode, intercept, decOk, icpOk, late }
+    history: [], // one entry per finished round: { r, code, clues, enc, decode, intercept, decOk, icpOk, late, pickBy }
+    // (pickBy: who set each number, { dec: this team's own picks, icp: the other team's picks at this code }, shown after the game)
     chat: [], // team-only messages
     tb: null, // tiebreak guesses: { guess: [four words], by: who locked them in }
     tbLast: null, // guesses the team unlocked to change, to start the form from
@@ -198,6 +199,8 @@ function newTeam() {
     nudges: 0, // how many times this round's encryptor has been nudged (players hear each new one)
     nudgeBy: null, // who nudged last
     nudgeAt: 0, // when (host clock), for the cooldown
+    written: 0, // how many of this round's clues the encryptor has written so far: their page sends the count, never the clues
+    named: null, // after a game: the team's one go at naming the other team's words, { guess, by, m, typo, n, skip? } (see nameScore)
   };
 }
 
@@ -242,6 +245,9 @@ export function newGame(room, hostId) {
     preds: {}, // this round, people watching: player id → { A: code, B: code }, their guesses at both codes
     predRound: null, // at a round's results: player id → { A, B }, true or false for each code they guessed (null if not)
     predTally: {}, // this game: player id → { name, right, tried }, codes guessed by people watching
+    // in the waiting room, while two captains pick the teams: { capA, capB, turn, pool } (the captains' ids, whose turn
+    // it is, and the players still to be picked, who are off both teams until then), or null
+    picking: null,
   };
 }
 
@@ -268,6 +274,8 @@ export function normalizeState(S) {
   if (!S.clueTally || typeof S.clueTally !== 'object') S.clueTally = {};
   if (!S.gone || typeof S.gone !== 'object') S.gone = {};
   for (const list of [S.chat, S.teams.A.chat, S.teams.B.chat]) for (const m of list) if (!m.n) m.n = ++S.seq; // saves from before chat was numbered
+  // saves from before captains picked teams (a picking with no pool left is over: its players are all on teams)
+  if (!S.picking || typeof S.picking !== 'object' || S.phase !== 'lobby' || !Array.isArray(S.picking.pool)) S.picking = null;
   return S;
 }
 
@@ -291,29 +299,34 @@ export const removable = (S, id) => S.phase === 'lobby' || (S.players[id].team =
  */
 function takeoverWait(S, T, now) {
   const enc = has(S.players, T.enc) ? S.players[T.enc] : null;
-  if (enc?.online) return null;
+  if (enc?.online) return enc.away ? 0 : null; // someone who said they'd be right back went on purpose: no need to wait
   return enc ? Math.max(0, TAKEOVER_AFTER - (now - (enc.offlineAt ?? 0))) : 0;
 }
+
+/** Whether a player is here to play: connected, and not marked away (see the away action). */
+const isHere = (q) => !!q && q.online && !q.away;
 
 /**
  * For an encryptor deciding for their team alone: null while a teammate is
  * connected, otherwise the ms until every teammate has been gone
  * TAKEOVER_AFTER (0 = now), so a host reload or a blip doesn't count.
+ * With `away`, a teammate who said they'd be right back counts as gone, at once: the round
+ * goes on without them. The tiebreak waits for them, though (tbsettle): it has no clock, and it decides the game.
  */
-export function soloWait(S, team, id, now) {
+export function soloWait(S, team, id, now, away = false) {
   let wait = 0;
   for (const m of members(S, team)) {
     if (m === id) continue;
     const q = S.players[m];
-    if (q.online) return null;
-    wait = Math.max(wait, TAKEOVER_AFTER - (now - (q.offlineAt ?? 0)));
+    if (q.online && !(away && q.away)) return null;
+    if (!q.online) wait = Math.max(wait, TAKEOVER_AFTER - (now - (q.offlineAt ?? 0)));
   }
   return wait;
 }
 
 /** Why an encryptor can't decode or lock in alone yet, or null if they can. */
 function soloProblem(S, team, id, now, whenOnline) {
-  const wait = soloWait(S, team, id, now);
+  const wait = soloWait(S, team, id, now, true);
   if (wait === null) return whenOnline;
   if (wait > 0) return `Your teammates only just dropped out. If they’re not back in ${Math.ceil(wait / 1000)} seconds, you can decide for your team.`;
   return null;
@@ -326,24 +339,33 @@ export function members(S, team) {
     .sort((a, b) => S.players[a].seq - S.players[b].seq);
 }
 
-/** In the lobby, adds a player to the smaller team (Coral when equal). Mid-game they start out watching. */
+/** The smaller team (Coral when equal), for someone joining in the waiting room. */
+const smallerTeam = (S) => (members(S, 'A').length <= members(S, 'B').length ? 'A' : 'B');
+
+/**
+ * In the lobby, adds a player to the smaller team, or while captains are picking, to the players
+ * still to be picked. Mid-game they start out watching.
+ */
 export function addPlayer(S, id, name) {
   let team = null;
-  if (S.phase === 'lobby') team = members(S, 'A').length <= members(S, 'B').length ? 'A' : 'B';
+  if (S.phase === 'lobby' && !S.picking) team = smallerTeam(S);
   S.players[id] = { name: clean(name, 20) || 'Player', team, online: true, seq: ++S.seq };
+  if (S.phase === 'lobby' && S.picking) S.picking.pool.push(id);
   claimStatsRow(S.stats.players, S.players, id); // someone back as a new player keeps their row
   claimStatsRow(S.predTally, S.players, id); // and someone watching keeps their guesses at the codes
 }
 
 /**
  * Whoever on the team has gone longest without being encryptor (in this game
- * or an earlier one), online players first; ties go to who joined the team
- * first. `not` leaves one player out (someone passing).
+ * or an earlier one): players who are here first (online, and not away), then
+ * anyone online, then anyone; ties go to who joined the team first. `not` leaves
+ * one player out (someone passing).
  */
 function nextEncryptor(S, team, not = null) {
   const m = members(S, team).filter((id) => id !== not);
+  const here = m.filter((id) => isHere(S.players[id]));
   const online = m.filter((id) => S.players[id].online);
-  const pool = online.length ? online : m;
+  const pool = here.length ? here : online.length ? online : m;
   const at = (id) => S.players[id].encAt || 0;
   return pool.reduce((best, id) => (best === null || at(id) < at(best) ? id : best), null);
 }
@@ -355,6 +377,7 @@ function setEncryptor(S, T, id) {
   T.nudges = 0;
   T.nudgeBy = null;
   T.nudgeAt = 0;
+  T.written = 0; // a new encryptor (or a fresh code) starts with nothing written
 }
 
 // ---------------------------------------------------------------- flow
@@ -403,6 +426,34 @@ function startProblem(S, pool, teamOf = (id) => S.players[id].team) {
   }
   if (pool.length < MIN_WORDS) return `There are fewer than ${MIN_WORDS} words to deal. Add a word pack.`;
   return null;
+}
+
+/**
+ * Ends the captains' picking: anyone still to be picked joins the smaller team, in the order they
+ * were in the pool, as a newcomer to the waiting room would.
+ */
+function stopPicking(S) {
+  const P = S.picking;
+  if (!P) return;
+  S.picking = null;
+  for (const id of P.pool) {
+    if (!has(S.players, id) || S.players[id].team !== null) continue;
+    S.players[id].team = smallerTeam(S);
+    S.players[id].seq = ++S.seq;
+  }
+}
+
+/**
+ * The network code drops offline players from a full waiting room without an action (removable), so
+ * before each action the picking lets go of anyone who has gone: without a captain it stops, and with
+ * nobody left to pick it's over.
+ */
+function tidyPicking(S) {
+  const P = S.picking;
+  if (!P) return;
+  if (S.phase !== 'lobby' || !has(S.players, P.capA) || !has(S.players, P.capB)) return stopPicking(S);
+  P.pool = P.pool.filter((id) => has(S.players, id) && S.players[id].team === null);
+  if (!P.pool.length) S.picking = null;
 }
 
 /** Deals everyone on a team onto the two teams at random, the online players evenly. */
@@ -479,6 +530,12 @@ function stepClock(S, now) {
   S.paused = full && S.held ? full : null;
 }
 
+/**
+ * After a round's results, with the pause on: whether each team has said it's ready. A team with nobody
+ * here (online, and not away) can't say so, so it doesn't hold the game up; but one team must have.
+ */
+const bothReady = (S) => TEAMS.some((t) => S.teams[t].ready) && TEAMS.every((t) => S.teams[t].ready || !members(S, t).some((m) => isHere(S.players[m])));
+
 /** Leaves the round's results: to the next round, the tiebreak, or the end. */
 function moveOn(S, now) {
   for (const t of TEAMS) S.teams[t].ready = null;
@@ -541,7 +598,8 @@ function reveal(S) {
       icpOk: sameCode(intercept, T.code),
       late: !!T.locked.late,
     };
-    T.history.push({ r: S.round, ...result[k] });
+    // who set each number, for the replay after the game: this team's own picks, and the other team's at this code
+    T.history.push({ r: S.round, ...result[k], pickBy: { dec: T.pickBy.dec.slice(), icp: O.pickBy.icp.slice() } });
     const tally = tallyFor(S, T.enc);
     if (tally) {
       tally.clued++;
@@ -740,17 +798,27 @@ export function clueProblem(clue, words) {
   return warn ? { word: warn, blocked: false } : null;
 }
 
+/**
+ * How a team did at naming the other team's four words (`guess` for `words`, in order), in the tiebreak
+ * or after a game: { m, typo, n }, which guesses count, which of those were near misses, and how many count.
+ */
+export function nameScore(guess, words) {
+  const exact = words.map((w, i) => wordsMatch(guess[i], w));
+  const typo = words.map((w, i) => !exact[i] && typoOf(guess[i], w)); // counted, and marked as a near miss
+  const m = exact.map((x, i) => x || typo[i]);
+  return { m, typo, n: m.filter(Boolean).length };
+}
+
+/**
+ * Whether team k's words are out after the game: once the other team has had its go at naming
+ * them (or did in the tiebreak). Until then only k, and anyone the host let see everything, sees them.
+ */
+const wordsOut = (S, k) => S.phase === 'over' && (!!S.tbResult || !!S.teams[OPP[k]].named);
+
 /** Decides the tiebreak once both teams are in. `away`: a team the host settled it without (see tbsettle), which named none. */
 function resolveTiebreak(S, away = null) {
   const r = {};
-  for (const k of TEAMS) {
-    const guess = S.teams[k].tb.guess;
-    const words = S.teams[OPP[k]].words;
-    const exact = words.map((w, i) => wordsMatch(guess[i], w));
-    const typo = words.map((w, i) => !exact[i] && typoOf(guess[i], w)); // counted, and marked as a near miss
-    const m = exact.map((x, i) => x || typo[i]);
-    r[k] = { m, typo, n: m.filter(Boolean).length };
-  }
+  for (const k of TEAMS) r[k] = nameScore(S.teams[k].tb.guess, S.teams[OPP[k]].words);
   S.tbResult = r;
   S.phase = 'over';
   if (r.A.n !== r.B.n) {
@@ -838,10 +906,27 @@ const ACTIONS = {
   // Pick a team, or { team: null } to watch. Mid-game, joining a team shows
   // you its words, so someone watching asks and the host lets them in (see letin).
   // After a game everyone's words are out: someone watching picks a team for the next game (joinPicked).
+  // While captains pick the teams, asking for either team puts you among the players to be picked, and
+  // watching takes you out of them; a captain stays a captain until the host stops the picking.
   team(S, a, { id, p, phase, isHost }) {
     const target = a.team ?? null;
     if (target !== null && !TEAMS.includes(target)) return 'Unknown team.';
     if (target !== null && has(S.seers, id) && phase !== 'over') return 'You can see both teams’ words, so you can’t join a team until this game ends.';
+    const P = phase === 'lobby' ? S.picking : null;
+    if (P) {
+      if (id === P.capA || id === P.capB) return 'You’re a captain. The host can stop the picking if you’d rather not be.';
+      if (target === null) {
+        P.pool = P.pool.filter((x) => x !== id);
+        if (p.team !== null) {
+          p.team = null;
+          p.seq = ++S.seq;
+        }
+        return;
+      }
+      if (p.team !== null) return 'The captains are picking the teams.';
+      if (!P.pool.includes(id)) P.pool.push(id);
+      return;
+    }
     if (phase !== 'lobby') {
       if (p.team !== null) return 'Teams are set once the game starts.';
       delete S.asks[id];
@@ -881,9 +966,49 @@ const ACTIONS = {
     delete S.preds[target]; // they see both codes now
   },
 
+  // Shuffling while captains pick stops the picking: everyone still to be picked is shuffled in too.
   shuffle(S, a, { isHost, phase }) {
     if (!isHost || phase !== 'lobby') return 'Only the host can shuffle teams.';
+    stopPicking(S);
     shuffleTeams(S);
+  },
+
+  // In the waiting room, the host names two captains, { a, b }: a captains Coral and b Cobalt. Everyone else on a
+  // team waits to be picked, and the captains take turns picking them (see choose), Coral first.
+  // { stop: true } ends it, and anyone not picked yet joins the smaller team.
+  captains(S, a, { isHost, phase }) {
+    if (!isHost || phase !== 'lobby') return 'Only the host can choose captains, in the waiting room.';
+    if (a.stop === true) return stopPicking(S);
+    const capA = String(a.a), capB = String(a.b);
+    if (!has(S.players, capA) || !has(S.players, capB) || capA === capB) return 'Pick two different players as captains.';
+    for (const c of [capA, capB]) if (!S.players[c].online) return `${S.players[c].name} is offline.`;
+    stopPicking(S); // naming new captains starts the picking again
+    const pool = Object.keys(S.players)
+      .filter((id) => S.players[id].team !== null && id !== capA && id !== capB)
+      .sort((x, y) => S.players[x].seq - S.players[y].seq);
+    for (const id of pool) S.players[id].team = null;
+    for (const [c, t] of [[capA, 'A'], [capB, 'B']]) {
+      S.players[c].team = t;
+      S.players[c].seq = ++S.seq;
+    }
+    S.picking = pool.length ? { capA, capB, turn: 'A', pool } : null;
+  },
+
+  // A captain picks a player for their team, on their turn: { id }. The host picks for a captain who is
+  // offline (or gone), so the picking doesn't stall. The last pick ends it.
+  choose(S, a, { id, isHost, phase }) {
+    const P = phase === 'lobby' ? S.picking : null;
+    if (!P) return 'Nobody is picking teams right now.';
+    const cap = P['cap' + P.turn];
+    const capHere = has(S.players, cap) && S.players[cap].online;
+    if (id !== cap && !(isHost && !capHere)) return `It’s ${capHere ? S.players[cap].name : TN[P.turn]}’s turn to pick.`;
+    const target = String(a.id);
+    if (!P.pool.includes(target) || !has(S.players, target)) return 'Pick someone who’s still waiting to be picked.';
+    P.pool = P.pool.filter((x) => x !== target && has(S.players, x));
+    S.players[target].team = P.turn;
+    S.players[target].seq = ++S.seq;
+    P.turn = OPP[P.turn];
+    if (!P.pool.length) S.picking = null;
   },
 
   kick(S, a, { isHost, phase, now }) {
@@ -893,6 +1018,13 @@ const ACTIONS = {
     const p = S.players[target];
     if (phase !== 'lobby' && p.team && p.online) return `${p.name} is on a team: you can remove them if they go offline.`;
     if (phase !== 'lobby' && p.team) S.gone[target] = p.name; // their clues, and the scoreboard, still name them
+    // a captain removed while picking stops it (everyone not picked yet joins a team); anyone else leaves the pool
+    const P = phase === 'lobby' ? S.picking : null;
+    if (P && (target === P.capA || target === P.capB)) stopPicking(S);
+    else if (P) {
+      P.pool = P.pool.filter((x) => x !== target);
+      if (!P.pool.length) S.picking = null;
+    }
     delete S.players[target];
     delete S.asks[target];
     delete S.seers[target];
@@ -923,6 +1055,7 @@ const ACTIONS = {
   start(S, a, { isHost, phase, words, now }) {
     if (!isHost) return 'Only the host can start the game.';
     if (phase !== 'lobby') return 'The game has already started.';
+    if (S.picking) return 'The captains are still picking teams. Wait for them to finish, or stop the picking.';
     const pool = words || wordPool(S.settings);
     const no = startProblem(S, pool);
     if (no) return no;
@@ -978,8 +1111,17 @@ const ACTIONS = {
   pass(S, a, { id, k, T, phase, now }) {
     if (phase !== 'clue' || !T || T.enc !== id || T.clues) return 'You can’t pass right now.';
     const next = nextEncryptor(S, k, id);
-    if (!next || !S.players[next].online) return 'No teammate is online to pass to.';
+    if (!next || !isHere(S.players[next])) return 'No teammate is here to pass to.';
     newEncryptor(S, T, next, now);
+  },
+
+  // The encryptor's page says how many of the three clues they've written so far ({ n: 0-3 }), so the
+  // people waiting can see how it's going. Only the count: the clues stay on the encryptor's page until sent.
+  // One that arrives late (just after the clues went, or the job went to someone else) changes nothing.
+  progress(S, a, { id, T, phase }) {
+    if (!isInt(a.n, 0, 3)) return 'Unknown count.';
+    if (phase !== 'clue' || !T || T.enc !== id || T.clues) return;
+    T.written = a.n;
   },
 
   // The host picks a team's encryptor for this round, before its clues are in: { id }.
@@ -990,7 +1132,26 @@ const ACTIONS = {
     if (!team) return 'Pick a player on a team.';
     if (phase !== 'clue' || S.teams[team].clues) return 'Choose an encryptor before their team’s clues are in.';
     if (!S.players[target].online) return `${S.players[target].name} is offline.`;
+    if (S.players[target].away) return `${S.players[target].name} is away.`;
     newEncryptor(S, S.teams[team], target, now);
+  },
+
+  // Be right back: { away: true } marks you as away, shown by your name, and { away: false } says you're back.
+  // While away you're skipped when encryptors are picked (nextEncryptor). An encryptor who goes away before
+  // the clues are in hands the job to a teammate who's here, with a fresh code; if nobody is, it stays theirs,
+  // and the first teammate back takes it over. Away teammates don't hold up an encryptor deciding alone
+  // (soloWait), nor the game moving on after a round's results (bothReady).
+  away(S, a, { id, p, k, T, phase, now }) {
+    if (typeof a.away !== 'boolean') return 'Unknown setting.';
+    if (a.away) p.away = true;
+    else delete p.away;
+    if (phase === 'clue' && T && !T.clues) {
+      if (a.away && T.enc === id) {
+        const next = nextEncryptor(S, k, id);
+        if (next && isHere(S.players[next])) newEncryptor(S, T, next, now);
+      } else if (!a.away && T.enc !== id && has(S.players, T.enc) && S.players[T.enc].away) newEncryptor(S, T, id, now);
+    }
+    if (phase === 'reveal' && S.settings.pause && bothReady(S)) moveOn(S, now);
   },
 
   // Reminds an encryptor that everyone is waiting for their clues: { team }.
@@ -1094,8 +1255,7 @@ const ACTIONS = {
     if (!T) return 'The players move the game on.';
     if (!S.settings.pause) return moveOn(S, now);
     T.ready = a.ready === false ? null : id;
-    // a team with nobody online can't say it's ready, so it doesn't hold the game up
-    if (TEAMS.every((t) => S.teams[t].ready || !members(S, t).some((m) => S.players[m].online))) moveOn(S, now);
+    if (bothReady(S)) moveOn(S, now);
   },
 
   tb(S, a, { id, T, phase }) {
@@ -1129,6 +1289,24 @@ const ACTIONS = {
     if (wait > 0) return `${TN[t]} only just dropped out. If they’re not back in ${Math.ceil(wait / 1000)} seconds, you can settle it.`;
     S.teams[t].tb = { guess: ['', '', '', ''], by: null };
     resolveTiebreak(S, t);
+  },
+
+  // After a game, each team has one go at naming the other team's four words, for bragging rights: { words: [four] },
+  // matched as in the tiebreak. { skip: true } passes. Either way the other team's words are then out for this
+  // team (and, once each team has had its go, for everyone; see wordsOut). It never changes who won, and
+  // nothing waits for it: the next game can start whenever the host likes. After a tiebreak there's nothing
+  // more to name.
+  name(S, a, { id, k, T, phase }) {
+    if (phase !== 'over' || !T) return 'You can name the other team’s words once the game is over.';
+    if (S.tbResult) return 'Both teams named the other’s words in the tiebreak.';
+    if (T.named) return 'Your team has had its go.';
+    if (a.skip === true) {
+      T.named = { guess: ['', '', '', ''], by: id, m: [false, false, false, false], typo: [false, false, false, false], n: 0, skip: true };
+      return;
+    }
+    const guess = Array.isArray(a.words) ? a.words.map((x) => clean(x, 30)) : [];
+    if (guess.length !== 4 || guess.every((x) => !x)) return 'Name at least one of their words, or skip.';
+    T.named = { guess, by: id, ...nameScore(guess, S.teams[OPP[k]].words) };
   },
 
   // A team's shared guess at one of the other team's words: { i: 0-3, text }.
@@ -1212,6 +1390,7 @@ export function act(S, id, a, opts = {}) {
   if (!p || !a || typeof a !== 'object') return 'You’re not in this room.';
   const handler = Object.hasOwn(ACTIONS, a.type) ? ACTIONS[a.type] : null;
   if (!handler) return 'Unknown action.';
+  tidyPicking(S);
   const ctx = {
     id,
     p,
@@ -1239,7 +1418,7 @@ export function viewFor(S, id, now = Date.now()) {
   const players = {};
   for (const pid of Object.keys(S.players)) {
     const q = S.players[pid];
-    players[pid] = { name: q.name, team: q.team, online: q.online, mark: q.mark || '' };
+    players[pid] = { name: q.name, team: q.team, online: q.online, mark: q.mark || '', away: !!q.away };
   }
 
   const teams = {};
@@ -1249,7 +1428,8 @@ export function viewFor(S, id, now = Date.now()) {
     teams[k] = {
       members: members(S, k),
       enc: T.enc,
-      words: mine || ph === 'over' || sees ? T.words : null,
+      // after the game, the other team's words once it has had its go at naming them (wordsOut)
+      words: mine || sees || wordsOut(S, k) ? T.words : null,
       code: live && ((mine && T.enc === id) || sees) ? T.code : null, // only the encryptor sees the code
       clues: ph === 'clue' && !mine && !sees ? null : T.clues, // the other team's clues stay hidden until both are in
       sent: !!T.clues,
@@ -1259,14 +1439,15 @@ export function viewFor(S, id, now = Date.now()) {
       myLock: mine || sees ? T.locked : null,
       intercepts: T.intercepts,
       fumbles: T.fumbles,
-      history: T.history,
+      // who set each number stays with each team until the game is over, for the replay
+      history: ph === 'over' ? T.history : T.history.map(withoutPickers),
       chat: mine ? T.chat : [],
       tb: mine || ph === 'over' || sees ? T.tb : null,
       tbIn: !!T.tb,
       tbLast: mine ? T.tbLast : null,
       notes: mine || sees ? T.notes : null,
       // for the encryptor: ms until they may decode and lock in alone (0 = now), or null while a teammate is around
-      soloIn: mine && ph === 'guess' && T.enc === id ? soloWait(S, k, id, now) : null,
+      soloIn: mine && ph === 'guess' && T.enc === id ? soloWait(S, k, id, now, true) : null,
       // for a teammate of an encryptor who dropped out: ms until they can take over (0 = now), or null while the encryptor is there
       takeoverIn: mine && ph === 'clue' && T.enc !== id && !T.clues ? takeoverWait(S, T, now) : null,
       // in the tiebreak: ms until everyone on the team has been gone long enough for the host to settle it without them (0 = now), or null while someone is online
@@ -1275,6 +1456,8 @@ export function viewFor(S, id, now = Date.now()) {
       readyBy: ph === 'reveal' ? T.ready : null,
       nudges: ph === 'clue' ? T.nudges : 0,
       nudgeBy: ph === 'clue' ? T.nudgeBy : null,
+      written: ph === 'clue' && !T.clues ? T.written : 0, // how many clues the encryptor has written: only the count
+      named: ph === 'over' ? T.named : null, // the team's go at naming the other team's words, once it's had it
     };
   }
 
@@ -1304,7 +1487,7 @@ export function viewFor(S, id, now = Date.now()) {
     players,
     // players the host removed from a team during this game, so the clues they wrote still name them
     gone: Object.keys(S.gone).filter((pid) => !has(S.players, pid)).map((pid) => ({ id: pid, name: S.gone[pid] })),
-    spectators: members(S, null),
+    spectators: members(S, null).filter((pid) => !(ph === 'lobby' && S.picking?.pool.includes(pid))), // not those waiting to be picked
     seers: Object.keys(S.seers).filter((pid) => has(S.players, pid)),
     teams,
     chat: S.chat,
@@ -1327,7 +1510,18 @@ export function viewFor(S, id, now = Date.now()) {
     // after a game: votes for the best clue, counted (not who voted for what), and this player's own
     votes: ph === 'over' ? tallyVotes(S) : null,
     myVote: ph === 'over' && has(S.votes, id) ? S.votes[id] : null,
+    // in the waiting room, while captains pick the teams
+    picking: ph === 'lobby' && S.picking
+      ? { capA: S.picking.capA, capB: S.picking.capB, turn: S.picking.turn, pool: S.picking.pool.filter((pid) => has(S.players, pid)) }
+      : null,
   };
+}
+
+/** A round of a team's history without who set each number, which is only shown once the game is over. */
+function withoutPickers(h) {
+  const copy = { ...h };
+  delete copy.pickBy;
+  return copy;
 }
 
 /** The best-clue votes as [{ clue, n }], most first. Only people still in the room count: someone watching who left is gone, and back as someone new who can vote again. */

@@ -300,3 +300,60 @@ details.howto:not([open])>summary{margin:0}
 .vote small{min-width:20px;padding:0 6px;border-radius:99px;background:var(--sun);color:#1b1526;font-size:13px;font-weight:700;text-align:center}
 .vote:disabled{cursor:default;opacity:.55}
 .awards .lead{margin:10px 0 0;font-size:15px}
+
+/* how far an encryptor has got: three marks that fill in as the clues are written (only the count comes from the host) */
+.wrote{display:flex;align-items:center;gap:10px;margin:10px 0 0!important;font-weight:600}
+.meter{display:inline-flex;gap:4px;flex:none}
+.meter i{width:12px;height:12px;border-radius:4px;border:2px solid color-mix(in srgb,var(--ink) 35%,transparent)}
+.meter i.on{background:var(--t,var(--ink));border-color:var(--t,var(--ink))}
+
+/* be right back, and captains, in the player lists */
+.ppl em.away{background:color-mix(in srgb,var(--sun) 45%,transparent);color:var(--ink)}
+.ppl em.cap{background:var(--t,var(--ink));color:var(--tink,var(--bg));font-weight:700}
+.awaybar{background:color-mix(in srgb,var(--sun) 35%,var(--panel))}
+
+/* captains picking the teams, in the waiting room */
+.picking{margin-top:14px}
+.picking .turn{margin:4px 0 10px}
+.pool{display:flex;flex-wrap:wrap;gap:8px}
+.pool .btn{max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.pool small{font-weight:500;margin-left:6px;opacity:.8}
+.pchip{cursor:default;display:inline-flex;align-items:center;max-width:100%;overflow-wrap:anywhere;border-style:solid}
+.capset{margin-top:18px;padding:14px 16px;border-radius:16px;border:1px dashed color-mix(in srgb,var(--ink) 30%,transparent)}
+.capset h3{margin:0 0 4px;font-size:17px}
+.capset .hint{margin:0 0 10px}
+.capset .sel{flex:1 1 200px}
+
+/* after a game: each team's go at naming the other's words, beside the awards */
+.awards .results{margin-top:10px}
+.awards .tx{margin-top:10px}
+.awards .tbres h3{font-size:18px}
+.awards .tbres h3 small{font-size:14px;font-weight:500;color:var(--mute)}
+.awards .tbres p{margin:0;display:flex;align-items:center;gap:8px}
+
+/* after a game: the replay, a round at a time */
+.replay{margin-top:16px;padding:12px 16px;border-radius:16px;border:1px solid var(--line)}
+.replay summary{cursor:pointer;font-weight:700;min-height:28px}
+.rpnav{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:12px 0 4px}
+.rpr{position:relative;min-width:40px;min-height:40px;border-radius:10px;border:2px solid color-mix(in srgb,var(--ink) 22%,transparent);background:var(--panel);color:var(--ink);font:400 20px/1 var(--disp);cursor:pointer}
+.rpr[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:var(--bg)}
+.rpr.hit::after{content:"";position:absolute;top:3px;right:3px;width:7px;height:7px;border-radius:50%;background:var(--sun)}
+.rpround h3{margin:10px 0 0;font-size:19px}
+.rpcard{background:var(--tsoft);border-radius:16px;padding:14px;display:flex;flex-direction:column;gap:6px;min-width:0}
+.rpcard p{margin:0}
+.rphead{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+.rphead h4{margin:0;font-size:18px}
+.rpclues{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+.rpclues li{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 8px;align-items:baseline}
+.rpclues li>b{font:400 20px/1 var(--disp);color:var(--ttext)}
+.rpc{font-weight:700;overflow-wrap:anywhere}.rpc small{font-weight:500;color:var(--mute)}
+.rpgs{grid-column:2;display:flex;flex-wrap:wrap;gap:2px 12px;font-size:14px}
+.rpg small{font-weight:500;color:var(--mute)}
+
+@media (prefers-reduced-motion:no-preference){
+  /* a mark just filled in, a player a captain just picked, and the replay stepping to another round: each
+     keyed with fresh() (common/dom.js), so a redraw carries it on and nothing moves on a first look */
+  .meter i.new{animation:pop .5s cubic-bezier(.2,1.6,.4,1) both;animation-delay:var(--age,0s)}
+  .tcol .ppl li.new{animation:rise .45s ease-out both;animation-delay:var(--age,0s)}
+  .rpround.turn{animation:rise .3s ease-out both;animation-delay:var(--age,0s)}
+}
