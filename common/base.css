@@ -126,7 +126,13 @@ select{width:auto}
 
 /* player lists */
 .ppl{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}
-.ppl li{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:4px 8px;min-height:30px}
+/* a row: the dot, the name with its badges, then what the host can do. The name gets the room it
+   needs and the links drop to the next line when they don't fit beside it, rather than a grid giving
+   the links their full width first and squeezing the name and badges into a column. The name's
+   max-width keeps it on the dot's line. */
+.ppl li{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-height:30px}
+.ppl li>.who{flex:1 1 auto;max-width:calc(100% - 17px)}
+.ppl li>.acts{margin-left:auto}
 .ppl li.mute{display:block}
 .who{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;min-width:0}
 .acts{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:0 12px}
