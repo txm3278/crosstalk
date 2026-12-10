@@ -546,7 +546,7 @@ export function outsiderHighlight(/** @type {View} */ V) {
   const size = (h) => (h.end === 'named' ? Math.round(h.left / 1000) : 0);
   const best = named.reduce((a, h) => (size(h) > size(a) ? h : a));
   const text = best.end === 'named'
-    ? `${best.name} named the ${best.place} as the outsider, with ${clockText(size(best))} to go`
+    ? `${best.name}, the outsider, named the ${best.place} with ${clockText(size(best))} to go`
     : `${best.name} was caught as the outsider, then named the ${best.place}`;
   return { kind: 'outsider', text, size: size(best) };
 }

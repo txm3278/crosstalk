@@ -375,7 +375,7 @@ describe('Whereabouts screens', () => {
     assert.equal(r.outcome, S.winners.includes('p2') ? 'won' : 'lost');
     assert.equal(resultRecord(cleanView(viewFor(S, 'w', T0))).outcome, 'watched');
     const h = outsiderHighlight(V);
-    assert.deepEqual(h, { kind: 'outsider', text: `Pat named the ${S.history[0].place} as the outsider, with 6:55 to go`, size: 415 });
+    assert.deepEqual(h, { kind: 'outsider', text: `Pat, the outsider, named the ${S.history[0].place} with 6:55 to go`, size: 415 });
     const night = nightSummary([{ ...r, at: T0 }], () => 'Whereabouts');
     assert.ok(night.lines.includes(`Slyest outsider: ${h.text}`));
   });
