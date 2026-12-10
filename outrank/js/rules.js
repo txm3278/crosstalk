@@ -7,19 +7,30 @@
 // back to the player's home row through spaces they hold (up, down, left or
 // right; not diagonally). When both run out of cards, most spaces wins.
 //
+// With partners, four people play, two to a color. Each has their own three
+// cards, drawn from their color's half deck, and nobody sees their partner's.
+//
 // The host keeps the full state `S`. act() applies one player's action;
-// viewFor() builds what one player may see (never the other player's hand).
+// viewFor() builds what one player may see (never anyone else's hand).
 
 import { claimStatsRow } from '../../common/scoreboard.js';
 
-export const SEATS = ['R', 'B'];
+export const SEATS = ['R', 'B']; // the two colors
 export const OTHER = { R: 'B', B: 'R' };
 export const SEAT_NAMES = { R: 'Red', B: 'Black' };
+// The places at the table. A two-player game uses 'R' and 'B', so there a place is its color. With partners,
+// 'R' and 'B' are each color's first partner, who places its opening card, and 'R2' and 'B2' the second.
+// Each place has a hand of its own; the color's half deck is shared.
+/** @type {import('./types.d.ts').Spot[]} */
+export const SPOTS = ['R', 'B', 'R2', 'B2'];
+export const SPOT_NAMES = { R: 'Red 1', B: 'Black 1', R2: 'Red 2', B2: 'Black 2' };
+/** The color a place plays: 'R' or 'B'. */
+export const colorOf = (spot) => /** @type {'R' | 'B'} */ (spot[0]);
 export const SIZE = 5; // the board is SIZE × SIZE
 export const HAND = 3; // cards in hand at the start of each turn
 export const HOME = { R: SIZE - 1, B: 0 }; // each player's home row (Red's is row 4, Black's row 0)
 export const OPENING_COL = 2; // the first opening card goes in the middle of the home row
-export const MAX_PLAYERS = 16; // two players; everyone else watches. As many as Crosstalk holds, so a room can move here whole
+export const MAX_PLAYERS = 16; // two players, or four as partners; everyone else watches. As many as Crosstalk holds, so a room can move here whole
 export const TAKEOVER_AFTER = 30000; // ms a player must be gone before someone watching can take their seat mid-game
 export const CHAT_MAX = 60;
 export const LOG_MAX = 12; // moves kept in the move log (the whole game is kept too, for the replay after it)
@@ -35,6 +46,9 @@ export const BANK_GRACE = 10000;
 export const DAILY_LEVEL = 'hard'; // everyone plays the daily deal against the same bot
 export const BOT_ID = 'bot'; // the practice bot's player id
 export const BOT2_ID = 'bot2'; // a second practice bot, so the host can watch the bot play itself
+// every practice bot's id, one for each place at the table, and its name
+export const BOT_IDS = [BOT_ID, BOT2_ID, 'bot3', 'bot4'];
+const BOT_NAMES = ['Practice bot', 'Practice bot 2', 'Practice bot 3', 'Practice bot 4'];
 export const MATCH_CHOICES = [1, 3, 5]; // games in a match: 1 is single games, 3 best of 3, 5 best of 5
 export const BOT_DELAY = 1200; // ms the bot takes over a move, so people can follow it
 export const BOT_LEVELS = ['easy', 'medium', 'hard'];
@@ -193,14 +207,33 @@ const newStats = () => ({ games: 0, draws: 0, players: {} });
 // start with, so a tie is a draw unless the host turns it on.
 // rules: one of RULES. timer: seconds per turn, 0 for none. bestOf: one of MATCH_CHOICES. bank: seconds of
 // time bank each, one of BANK_CHOICES (a game has a turn timer or a time bank, not both). stayOn: winner
-// stays on, where the loser's seat goes to the next person in line.
-const defaultSettings = () => ({ tiebreak: false, rules: 'standard', timer: 0, bestOf: 1, bank: 0, stayOn: false });
-const noRematch = () => ({ R: false, B: false });
+// stays on, where the loser's seat goes to the next person in line. partners: four players, two to a color.
+const defaultSettings = () => ({ tiebreak: false, rules: 'standard', timer: 0, bestOf: 1, bank: 0, stayOn: false, partners: false });
 const noNudge = () => ({ n: 0, by: null, at: null });
-const noOffers = () => ({ R: -9, B: -9 }); // the move count when each seat last offered a draw
+const noOffers = () => ({ R: -9, B: -9 }); // the move count when each color last offered a draw
 const noStreak = () => ({ id: null, n: 0 });
 const noBank = () => ({ R: 0, B: 0 });
 const bankStopped = () => ({ R: null, B: null });
+
+/** The places in play: all four with partners, else the two colors. */
+export const spotsOf = (S) => (S.settings.partners ? SPOTS : SEATS);
+/** One value for each place in play, keyed by place. */
+const bySpot = (S, value) => Object.fromEntries(spotsOf(S).map((s) => [s, value]));
+const noRematch = (S) => bySpot(S, false); // after a game: which places' players want to play again
+/** The places of the game just finished, from its record of who played where (the next game's may differ). */
+const finalSpots = (S) => (S.final && has(S.final, 'R2') ? SPOTS : SEATS);
+/** A player's place: their color, with '2' for a second partner; null for someone watching. */
+export const spotOf = (p) => (p?.seat ? (p.slot ? `${p.seat}2` : p.seat) : null);
+/** Seats a player in a place, or (null) has them watch. */
+function sit(p, spot) {
+  p.seat = spot ? colorOf(spot) : null;
+  if (spot && spot.length > 1) p.slot = 1;
+  else delete p.slot;
+}
+/** A place by name: the color in a two-player game, "Red 2" and so on with partners. */
+const placeName = (S, spot) => (S.settings.partners ? SPOT_NAMES[spot] : SEAT_NAMES[spot]);
+/** Whether a place has a card to play: in hand, or still to draw from its color's deck. */
+const spotHasCards = (S, spot) => (S.hands[spot]?.length || 0) + S.decks[colorOf(spot)].length > 0;
 
 export function newGame(room, hostId) {
   return {
@@ -209,27 +242,33 @@ export function newGame(room, hostId) {
     host: hostId,
     phase: 'lobby', // lobby → opening → play → over
     seq: 0,
-    players: {}, // id → { name, seat: 'R' | 'B' | null (watching), online, seq }
+    // id → { name, seat: 'R' | 'B' | null (watching), slot?: 1 (a second partner), online, seq }
+    players: {},
     board: Array(SIZE * SIZE).fill(null), // each space: null or { card, seat, depth } (depth = cards stacked there)
-    decks: { R: [], B: [] }, // face down, top card last
-    hands: { R: [], B: [] },
-    discards: { R: 0, B: 0 },
+    decks: { R: [], B: [] }, // face down, top card last: one for each color, shared by partners
+    hands: { R: [], B: [] }, // one for each place in play (see SPOTS)
+    discards: { R: 0, B: 0 }, // by color
     opening: null, // { round, picks: { R, B } } while choosing opening cards; a pick is { card, col }
-    turn: null, // whose turn it is during play
-    // the latest move, for highlighting: { n, seat, kind: 'open' | 'play' | 'discard', card, cell?, took? }. n, its number,
-    // tells two face-down discards in a row apart (games saved before it was kept have none)
+    turn: null, // whose turn it is during play: a place (see SPOTS), which in a two-player game is its color
+    order: null, // with partners, the order of turns this game, first first (see resolveOpening); null with two players
+    // the latest move, for highlighting: { n, seat, at?, kind: 'open' | 'play' | 'discard', card, cell?, took? }. n, its
+    // number, tells two face-down discards in a row apart (games saved before it was kept have none). seat: the color;
+    // at: with partners, the place whose move it was
     last: null,
     log: [], // the game's latest moves, oldest first: like `last`, each numbered n
     history: [], // every move of the game, as in the log, for stepping through it afterwards
     gameId: '', // a new one each deal, so a browser keeping results can tell one game from the next
     moves: 0, // moves made this game, for numbering the log
-    lastPlayed: { R: null, B: null }, // each player's latest card put on the board
+    lastPlayed: { R: null, B: null }, // each color's latest card put on the board
     winner: null, // 'R' | 'B' | 'draw'
-    final: null, // who played which color in the game that just ended: { R: id, B: id, names: { R, B } }
+    // who played where in the game that just ended: { R: id, B: id, names: { R, B } }, with R2 and B2 too with partners
+    final: null,
     reason: '',
     how: null, // how a game ended early: 'resign' (a player resigned) or 'agreed' (a draw both agreed to); null if played out
-    drawOffer: null, // a draw offered during a game: { seat (who offered), declined }; a declined one shows until the next move
-    offeredAt: noOffers(), // when each seat last offered a draw (S.moves then), so offers can't come every few seconds
+    // a draw offered during a game: { seat (the color offering it), by (who), declined }; a declined one shows until
+    // the next move. With partners, either partner offers for both, and either of the other two can answer
+    drawOffer: null,
+    offeredAt: noOffers(), // when each color last offered a draw (S.moves then), so offers can't come every few seconds
     waitFrom: null, // when the current turn (or round of opening cards) began, host clock, ms: nudges wait from then
     nudge: noNudge(), // nudges this turn: { n, by (who sent the latest), at (host clock) }
     underdog: false, // the winner's last card on the board was a 2 or a 3
@@ -237,18 +276,20 @@ export function newGame(room, hostId) {
     stats: newStats(),
     recorded: false,
     practice: false, // this game started against the practice bot, so it doesn't count on the scoreboard
-    // a best-of-3 or best-of-5 match under way, or just won: { of, ids, names, wins, draws, games, champ, last }
-    // (ids: the two players, who swap colors each game; wins by player id; champ: who won it; last: who played
-    // which color in its latest game)
+    // a best-of-3 or best-of-5 match under way, or just won: { of, ids, mates?, names, wins, draws, games, champ, last }
+    // (ids: the two sides, who swap colors each game, each by one player's id; mates: with partners, each side's other
+    // player, by the first's id; wins by side; champ: the side that won it; last: which side played which color in
+    // its latest game)
     match: null,
     settings: defaultSettings(),
-    rematch: noRematch(), // after a game: which seats' players want to play again
+    rematch: { R: false, B: false }, // after a game: which places' players want to play again
     turnEnds: null, // when the turn clock runs out (host clock, ms), or null
     botAt: null, // when the practice bot makes its next move, or null
     deadline: null, // the earlier of those two: the network code calls expire() then
     clockKey: '', // which turn the clock and the bot's wait were set for
-    // the time bank: ms each seat had left when its bank last started running (or all it has, while it's
-    // stopped), and when that was (host clock), null while it's stopped. It runs only while it's their move
+    // the time bank: ms each place had left when its bank last started running (or all it has, while it's
+    // stopped), and when that was (host clock), null while it's stopped. It runs only while it's their move.
+    // With partners each of the four has their own
     bank: noBank(),
     bankFrom: bankStopped(),
     plans: {}, // id → { card, cell }: a move planned during the other player's turn, made as theirs starts
@@ -258,7 +299,9 @@ export function newGame(room, hostId) {
     undo: [],
     daily: null, // the daily deal's date ('2026-12-09') while one is being played or just was, or null
     line: [], // winner stays on: ids of people watching who are waiting to play, first in line first
-    streak: noStreak(), // winner stays on: who holds the table (the latest winner) and how many in a row they've won
+    // winner stays on: who holds the table (the latest winner) and how many in a row they've won; with partners,
+    // `mate` is the winner's partner
+    streak: noStreak(),
   };
 }
 
@@ -275,7 +318,7 @@ export function normalizeState(S) {
   if (!S.offeredAt) S.offeredAt = noOffers();
   if (S.waitFrom === undefined) S.waitFrom = null;
   if (!S.nudge || typeof S.nudge !== 'object') S.nudge = noNudge();
-  if (!S.rematch) S.rematch = noRematch();
+  if (!S.rematch) S.rematch = noRematch(S);
   for (const k of ['turnEnds', 'botAt', 'deadline']) if (S[k] === undefined) S[k] = null;
   if (typeof S.clockKey !== 'string') S.clockKey = '';
   if (typeof S.practice !== 'boolean') S.practice = false;
@@ -293,6 +336,12 @@ export function normalizeState(S) {
   if (typeof S.daily !== 'string') S.daily = null;
   if (!Array.isArray(S.line)) S.line = [];
   if (!S.streak || typeof S.streak !== 'object') S.streak = noStreak();
+  // saves from before partners were two-player games, whose places are their colors, with no order of turns
+  if (S.order === undefined) S.order = null;
+  if (!S.settings.partners) {
+    for (const p of Object.values(S.players)) if (p.slot) sit(p, null);
+  }
+  for (const s of spotsOf(S)) if (!Array.isArray(S.hands[s])) S.hands[s] = [];
   for (const m of S.chat) if (!m.n) m.n = ++S.seq; // saves from before chat was numbered
   if (S.opening) {
     // saves from before players chose where their tie-break card goes held just the card (and from before
@@ -311,25 +360,28 @@ export function shiftClock(S, ms) {
   for (const k of ['turnEnds', 'botAt', 'deadline', 'waitFrom']) if (S[k]) S[k] += ms;
   if (S.nudge?.at) S.nudge.at += ms;
   // a time bank keeps what it had: only when it started running moves (the amounts left are lengths of time)
-  for (const s of SEATS) if (S.bankFrom?.[s] != null) S.bankFrom[s] += ms;
+  for (const s of SPOTS) if (S.bankFrom?.[s] != null) S.bankFrom[s] += ms;
 }
 
 /** Whether an offline player can be dropped to make room: anyone between games, or someone who was watching. */
 export const removable = (S, id) => S.phase === 'lobby' || S.phase === 'over' || !S.players[id].seat;
 
-/** Whether a practice bot sits in this seat. */
-const botIn = (S, seat) => {
-  const id = seat && seated(S, seat);
+/** Whether a practice bot sits in this place. */
+const botIn = (S, spot) => {
+  const id = spot && seated(S, spot);
   return !!id && !!S.players[id].bot;
 };
-const anyBot = (S) => SEATS.some((s) => botIn(S, s));
+const anyBot = (S) => spotsOf(S).some((s) => botIn(S, s));
 
-/** The bot with a move to make now (its opening card, or its turn), or null. With two bots, one at a time. */
+/**
+ * The bot with a move to make now (its opening card, or its turn), or null. With two bots, one at a time.
+ * With partners, only each color's first partner places an opening card.
+ */
 function botDue(S) {
-  for (const seat of SEATS) {
-    if (!botIn(S, seat)) continue;
-    if (S.phase === 'opening' && !S.opening.picks[seat] && S.hands[seat].length > 0) return seated(S, seat);
-    if (S.phase === 'play' && S.turn === seat) return seated(S, seat);
+  for (const spot of spotsOf(S)) {
+    if (!botIn(S, spot)) continue;
+    if (S.phase === 'opening' && SEATS.includes(spot) && !S.opening.picks[spot] && S.hands[spot].length > 0) return seated(S, spot);
+    if (S.phase === 'play' && S.turn === spot) return seated(S, spot);
   }
   return null;
 }
@@ -362,7 +414,10 @@ function schedule(S, now) {
 
 // ---------------------------------------------------------------- the time bank
 
-/** The seats whose time bank is running: the player on turn, or, while opening cards are chosen, whoever hasn't put one down. */
+/**
+ * The places whose time bank is running: the player on turn, or, while opening cards are chosen, whoever
+ * hasn't put one down (with partners, each color's first partner).
+ */
 function bankRunning(S) {
   if (!S.settings.bank) return [];
   if (S.phase === 'play') return S.turn ? [S.turn] : [];
@@ -385,7 +440,8 @@ const bankDue = (S, s) => S.bankFrom[s] + S.bank[s] + BANK_GRACE;
  */
 function runBanks(S, now, restart) {
   const running = bankRunning(S);
-  for (const s of SEATS) {
+  for (const s of SPOTS) {
+    if (!has(S.bank, s)) continue; // a place not in this game
     if (S.bankFrom[s] != null && (restart || !running.includes(s))) {
       S.bank[s] = bankLeft(S, s, now);
       S.bankFrom[s] = null;
@@ -396,7 +452,7 @@ function runBanks(S, now, restart) {
 }
 
 /**
- * The seat whose player is keeping the game waiting and can be nudged, or
+ * The place whose player is keeping the game waiting and can be nudged, or
  * null: with no turn timer, the player whose turn it is, or the one player
  * still to choose an opening card. Never a bot, or someone offline (they can
  * be taken over instead).
@@ -432,8 +488,8 @@ export function expire(S, now = Date.now()) {
     const a = botChoice(viewFor(S, bot, now), luck(S, 'bot'), S.players[bot].level);
     // the bot only ever sends a move its view allows; if the rules still refuse it, it discards
     if (!a || act(S, bot, a, { now })) {
-      const seat = S.players[bot].seat;
-      if (S.phase === 'play' && S.turn === seat) discardCard(S, seat, lowest(S.hands[seat], S.settings.rules));
+      const spot = spotOf(S.players[bot]);
+      if (S.phase === 'play' && S.turn === spot) discardCard(S, spot, lowest(S.hands[spot], S.settings.rules));
     }
   } else if (S.turnEnds && now >= S.turnEnds && S.phase === 'play') {
     S.turnEnds = null;
@@ -466,18 +522,17 @@ function luck(S, what) {
   return S.daily ? seededRandom(`outrank ${S.daily} ${what} ${S.moves}`) : Math.random;
 }
 
-/** The player sitting in a seat, or null. */
-export const seated = (S, seat) => Object.keys(S.players).find((id) => S.players[id].seat === seat) || null;
+/** The player sitting in a place (see SPOTS; in a two-player game, a color), or null. */
+export const seated = (S, spot) => Object.keys(S.players).find((id) => spotOf(S.players[id]) === spot) || null;
 
 /** People watching, in the order they arrived. */
 export const watchers = (S) =>
   Object.keys(S.players).filter((id) => !S.players[id].seat).sort((a, b) => S.players[a].seq - S.players[b].seq);
 
-/** In the lobby, newcomers take a free seat (Red first). Otherwise they watch. */
+/** In the lobby, newcomers take a free seat (Red first, then Black, then with partners Red 2 and Black 2). Otherwise they watch. */
 export function addPlayer(S, id, name) {
-  let seat = null;
-  if (S.phase === 'lobby' || S.phase === 'over') seat = SEATS.find((s) => !seated(S, s)) || null;
-  S.players[id] = { name: clean(name, 20) || 'Player', seat, online: true, seq: ++S.seq };
+  S.players[id] = { name: clean(name, 20) || 'Player', seat: null, online: true, seq: ++S.seq };
+  if (S.phase === 'lobby' || S.phase === 'over') sit(S.players[id], spotsOf(S).find((s) => !seated(S, s)) || null);
   claimStatsRow(S.stats.players, S.players, id); // someone back as a new player keeps their row
   claimMatchPlace(S, id); // and their place in a match
   if (S.phase === 'lobby') matchColors(S); // in the colors the match's next game gives them
@@ -495,43 +550,82 @@ const gameOn = (S) => S.phase === 'opening' || S.phase === 'play';
  * might be someone else of the same name, or the same person on another
  * device, who can take over the seat once it's free, and the place with it).
  * The game just finished, and the ratings of its moves, follow them too.
+ * With partners, the same goes for either partner of a side.
  */
 function claimMatchPlace(S, id) {
   const m = S.match;
-  if (!m || m.ids.includes(id)) return;
+  if (!m) return;
+  const everyone = m.ids.flatMap((k) => sideIds(m, k));
+  if (everyone.includes(id)) return;
   const key = nameKey(S.players[id].name);
   const here = (k) => has(S.players, k) && (S.players[k].online || (!!S.players[k].seat && gameOn(S)));
-  const old = m.ids.find((k) => k !== BOT_ID && k !== BOT2_ID && nameKey(m.names[k]) === key && !here(k));
+  const old = everyone.find((k) => !BOT_IDS.includes(k) && nameKey(m.names[k]) === key && !here(k));
   if (!old) return;
   const swap = (x) => (x === old ? id : x);
   m.ids = m.ids.map(swap);
-  m.wins[id] = m.wins[old] || 0;
+  if (m.mates) m.mates = Object.fromEntries(Object.entries(m.mates).map(([k, v]) => [swap(k), swap(v)]));
+  if (has(m.wins, old)) {
+    m.wins[id] = m.wins[old] || 0;
+    delete m.wins[old];
+  }
   m.names[id] = S.players[id].name;
-  delete m.wins[old];
   delete m.names[old];
   if (m.last) m.last = { R: swap(m.last.R), B: swap(m.last.B) };
   if (m.champ === old) m.champ = id;
-  // the result screen's colors, so they see "You lost" and their own discards, and their own better moves
-  if (S.final) Object.assign(S.final, { R: swap(S.final.R), B: swap(S.final.B) });
+  // the result screen's places, so they see "You lost" and their own discards, and their own better moves
+  if (S.final) for (const s of SPOTS) if (has(S.final, s)) S.final[s] = swap(S.final[s]);
   for (const h of S.history) if (h.rate?.by === old) h.rate.by = id;
 }
 
 /**
- * Between games of a match, its two players sit in the colors its next game
+ * The host turns partners on or off, between games. On: the two new seats,
+ * Red 2 and Black 2, go to people watching (first in line for winner stays
+ * on, then in the order they arrived), so the first four people play. Off:
+ * the second partners watch again, and a bot in either seat goes.
+ */
+function setPartners(S, on) {
+  if (on) {
+    S.settings.partners = true;
+    const waiting = [...lineOf(S), ...watchers(S)].filter((id, i, all) => all.indexOf(id) === i && S.players[id].online && !S.players[id].bot);
+    for (const s of ['R2', 'B2']) if (!seated(S, s) && waiting.length) sit(S.players[waiting.shift()], s);
+  } else {
+    for (const id of Object.keys(S.players)) {
+      if (!S.players[id].slot) continue;
+      if (S.players[id].bot) delete S.players[id];
+      else sit(S.players[id], null);
+    }
+    S.settings.partners = false;
+  }
+  S.rematch = noRematch(S);
+}
+
+/** The people playing a color, first partner first: one, or two with partners (null for an empty place). */
+const sideAt = (S, color) => spotsOf(S).filter((s) => colorOf(s) === color).map((s) => seated(S, s));
+
+/** One side of a match, by its key (see S.match): its player, or with partners both. */
+const sideIds = (m, k) => (m.mates?.[k] ? [k, m.mates[k]] : [k]);
+
+/** Which side of a match these people are, by its key, or null if they aren't exactly one of its sides. */
+const sideKey = (m, ids) => m.ids.find((k) => {
+  const side = sideIds(m, k);
+  return side.length === ids.length && ids.every((id) => side.includes(id));
+}) ?? null;
+
+/**
+ * Between games of a match, its two sides sit in the colors its next game
  * gives them, each the other color from its latest game, once both are
  * sitting down (so the waiting room shows the colors Start will use). `won`:
  * a match just won counts too, so the next match carries on the swapping.
+ * Partners keep their places within the side (first or second).
  */
 function matchColors(S, won = false) {
   const m = S.match, last = m?.last;
   if (!last || (m.champ && !won) || last.R === last.B) return;
-  const ids = SEATS.map((s) => seated(S, s));
-  if (!ids.includes(last.R) || !ids.includes(last.B)) return;
-  S.players[last.R].seat = 'B';
-  S.players[last.B].seat = 'R';
+  const keys = SEATS.map((c) => sideKey(m, sideAt(S, c)));
+  if (!keys[0] || !keys[1] || keys[0] === keys[1]) return;
+  for (const id of sideIds(m, last.R)) S.players[id].seat = 'B';
+  for (const id of sideIds(m, last.B)) S.players[id].seat = 'R';
 }
-
-const cardsLeft = (S, seat) => S.hands[seat].length + S.decks[seat].length;
 
 /** Why a game can't start with the seats as they are, or null. */
 /** What a card is worth keeping, by rank, though under 'twoace' a 2 is worth keeping for an ace. */
@@ -552,32 +646,42 @@ function middleCard(hand) {
  * A discard, face down. `late`: the turn clock ran out, so the game discarded for them. `rate`: how the
  * move rates (see rateMove), or null for one the player didn't choose.
  */
-function discardCard(S, seat, card, late = false, rate = null) {
-  const slot = S.hands[seat].indexOf(card);
-  S.hands[seat].splice(slot, 1);
-  S.discards[seat]++;
-  logMove(S, late ? { seat, kind: 'discard', card, late } : { seat, kind: 'discard', card }, rate);
-  S.lastPlayed[seat] = null; // an underdog finish needs the 2 or 3 to be the winner's very last move
-  endTurn(S, seat, slot);
+function discardCard(S, spot, card, late = false, rate = null) {
+  const color = colorOf(spot);
+  const slot = S.hands[spot].indexOf(card);
+  S.hands[spot].splice(slot, 1);
+  S.discards[color]++;
+  const move = { ...moverOf(S, spot), kind: 'discard', card };
+  logMove(S, late ? { ...move, late } : move, rate);
+  S.lastPlayed[color] = null; // an underdog finish needs the 2 or 3 to be the winner's very last move
+  endTurn(S, spot, slot);
 }
 
+/** Who a move is by, as the move records it: the color, and with partners the place too. */
+const moverOf = (S, spot) => (S.settings.partners ? { seat: colorOf(spot), at: spot } : { seat: spot });
+
+/** The place whose move it was: with partners, `at`; with two players, the color. */
+export const moveSpot = (m) => m.at || m.seat;
+
 function seatsProblem(S) {
-  for (const s of SEATS) {
+  for (const s of spotsOf(S)) {
     const id = seated(S, s);
-    if (!id || !S.players[id].online) return `${SEAT_NAMES[s]} needs a player online.`;
+    if (!id || !S.players[id].online) return `${placeName(S, s)} needs a player online.`;
   }
   return null;
 }
 
 /**
- * Draws back up to a full hand. `slot`: where the card just played or
- * discarded sat, so the new card takes its place and the others stay where
- * they were, rather than shifting along under the player's thumb.
+ * Draws back up to a full hand, from the color's deck. `slot`: where the
+ * card just played or discarded sat, so the new card takes its place and the
+ * others stay where they were, rather than shifting along under the player's
+ * thumb.
  */
-function draw(S, seat, slot = null) {
-  const hand = S.hands[seat];
-  while (hand.length < HAND && S.decks[seat].length) {
-    const card = S.decks[seat].pop();
+function draw(S, spot, slot = null) {
+  const hand = S.hands[spot];
+  const deck = S.decks[colorOf(spot)];
+  while (hand.length < HAND && deck.length) {
+    const card = deck.pop();
     if (slot != null && slot >= 0 && slot <= hand.length) {
       hand.splice(slot, 0, card);
       slot = null;
@@ -597,18 +701,21 @@ function deal(S, daily = null) {
   S.board = Array(SIZE * SIZE).fill(null);
   for (const s of SEATS) {
     S.decks[s] = shuffled(deckFor(s), random);
-    S.hands[s] = [];
     S.discards[s] = 0;
+  }
+  // a hand for each place, each drawn from its color's deck (with partners, the first partner's first)
+  S.hands = bySpot(S, null);
+  for (const s of spotsOf(S)) {
+    S.hands[s] = [];
     draw(S, s);
   }
   S.phase = 'opening';
   S.opening = { round: 0, picks: { R: null, B: null } };
-  Object.assign(S, { turn: null, last: null, log: [], history: [], moves: 0, lastPlayed: { R: null, B: null }, winner: null, final: null, reason: '', underdog: false, recorded: false, rematch: noRematch(),
+  Object.assign(S, { turn: null, order: null, last: null, log: [], history: [], moves: 0, lastPlayed: { R: null, B: null }, winner: null, final: null, reason: '', underdog: false, recorded: false, rematch: noRematch(S),
     how: null, drawOffer: null, offeredAt: noOffers(), plans: {}, planGone: {}, undo: [], daily });
   // each player's time bank, full; it starts running when their clock does (see runBanks)
-  const bank = (S.settings.bank || 0) * 1000;
-  S.bank = { R: bank, B: bank };
-  S.bankFrom = bankStopped();
+  S.bank = bySpot(S, (S.settings.bank || 0) * 1000);
+  S.bankFrom = bySpot(S, null);
   S.gameId = Math.random().toString(36).slice(2, 10).padEnd(8, '0');
   // a game that starts against the bot stays a practice game, even if someone takes the bot's seat part way
   S.practice = anyBot(S);
@@ -621,10 +728,11 @@ const matchUnderWay = (S) => !!S.match && !S.match.champ && S.match.games > 0;
 
 /**
  * Before a deal: a match goes on, starts, or is dropped. It goes on while the
- * two people who began it are the two sitting down, and isn't won yet; each
- * game they swap colors, whatever the seats were. Anyone else at the table, a
- * won match, or a change to its length starts a new one (after a won match,
- * with the colors still swapping). With single games there's none.
+ * two sides who began it are the two sitting down (with partners, the same
+ * two pairs), and isn't won yet; each game they swap colors, whatever the
+ * seats were. Anyone else at the table, a change of partners, a won match, or
+ * a change to its length starts a new one (after a won match, with the colors
+ * still swapping). With single games there's none.
  */
 function matchBeforeDeal(S) {
   const of = S.settings.bestOf;
@@ -633,42 +741,45 @@ function matchBeforeDeal(S) {
     return;
   }
   const m = S.match;
-  if (m && !m.champ && m.of === of && SEATS.every((s) => m.ids.includes(seated(S, s)))) {
+  const keys = m ? SEATS.map((c) => sideKey(m, sideAt(S, c))) : [];
+  if (m && !m.champ && m.of === of && keys[0] && keys[1] && keys[0] !== keys[1]) {
     matchColors(S);
     return;
   }
-  // straight on from the game that won a match, its two players start the next one in swapped colors too (from
+  // straight on from the game that won a match, its two sides start the next one in swapped colors too (from
   // the waiting room they already sit that way, unless the host swapped them back)
   if (m?.champ && S.phase === 'over') matchColors(S, true);
-  const ids = SEATS.map((s) => seated(S, s));
+  const red = sideAt(S, 'R'), black = sideAt(S, 'B');
+  const ids = [red[0], black[0]];
   S.match = { of, ids, names: {}, wins: {}, draws: 0, games: 0, champ: null, last: null };
-  for (const id of ids) {
-    S.match.names[id] = S.players[id].name;
-    S.match.wins[id] = 0;
-  }
+  if (red.length > 1) S.match.mates = { [red[0]]: red[1], [black[0]]: black[1] };
+  for (const id of [...red, ...black]) S.match.names[id] = S.players[id].name;
+  for (const id of ids) S.match.wins[id] = 0;
 }
 
 /**
  * After a game, the match counts it. A drawn game doesn't count: the match
- * goes on until someone has won enough games. A game finished by someone else
+ * goes on until a side has won enough games. A game finished by someone else
  * (who took over a seat part way) calls the match off.
  */
 function matchAfterGame(S) {
   const m = S.match;
   if (!m || m.champ) return;
   const f = S.final;
-  if (!f || !m.ids.includes(f.R) || !m.ids.includes(f.B) || f.R === f.B) {
+  const played = (c) => finalSpots(S).filter((s) => colorOf(s) === c).map((s) => f[s]);
+  const kR = f && sideKey(m, played('R')), kB = f && sideKey(m, played('B'));
+  if (!kR || !kB || kR === kB) {
     S.match = null;
     return;
   }
   m.games++;
-  m.last = { R: f.R, B: f.B };
-  for (const id of m.ids) if (has(S.players, id)) m.names[id] = S.players[id].name;
+  m.last = { R: kR, B: kB };
+  for (const id of m.ids.flatMap((k) => sideIds(m, k))) if (has(S.players, id)) m.names[id] = S.players[id].name;
   if (S.winner === 'draw') m.draws++;
   else {
-    const id = f[S.winner];
-    m.wins[id]++;
-    if (m.wins[id] >= winsNeeded(m.of)) m.champ = id;
+    const k = S.winner === 'R' ? kR : kB;
+    m.wins[k]++;
+    if (m.wins[k] >= winsNeeded(m.of)) m.champ = k;
   }
 }
 
@@ -692,9 +803,10 @@ function placeOpening(S, seat, card, col) {
  */
 function logMove(S, move, rate = null) {
   // the bot's moves say so, even after someone takes its seat (the list otherwise names whoever plays the seat now)
-  if (move.seat && botIn(S, move.seat)) move = { ...move, bot: true };
+  const spot = move.seat && moveSpot(move);
+  if (spot && botIn(S, spot)) move = { ...move, bot: true };
   if (move.seat) drawAfterMove(S, move.seat);
-  const mover = move.seat && seated(S, move.seat);
+  const mover = spot && seated(S, spot);
   if (mover) delete S.planGone[mover]; // the note about a plan that couldn't be made goes once they've moved
   const entry = { n: ++S.moves, ...move };
   S.last = { ...entry };
@@ -715,6 +827,7 @@ function drawAfterMove(S, seat) {
  * Both opening cards are in: turn them up, and the lower card starts. A tie
  * goes again, each player choosing a space beside their earlier opening cards.
  * If a player has run out of room or cards for that, a coin toss decides.
+ * (With partners, each color's first partner places its opening cards.)
  */
 function resolveOpening(S) {
   const { round, picks } = S.opening;
@@ -723,7 +836,7 @@ function resolveOpening(S) {
   logMove(S, { seat: null, kind: 'open', cards: { R: picks.R.card, B: picks.B.card }, cells: SEATS.map((s) => cellAt(HOME[s], picks[s].col)) });
   if (S.drawOffer?.declined) S.drawOffer = null; // turned down during the opening: it shows until the cards are turned up
   const r = rankOf(picks.R.card), b = rankOf(picks.B.card);
-  if (r === b && SEATS.every((s) => cardsLeft(S, s) && openingCols(S.board, s, round + 1).length)) {
+  if (r === b && SEATS.every((s) => spotHasCards(S, s) && openingCols(S.board, s, round + 1).length)) {
     S.opening = { round: round + 1, picks: { R: null, B: null } };
     for (const s of SEATS) draw(S, s, picks[s].slot);
     return;
@@ -731,24 +844,48 @@ function resolveOpening(S) {
   S.opening = null;
   S.phase = 'play';
   for (const s of SEATS) draw(S, s, picks[s].slot); // both hands are full before the first move
-  startTurn(S, r === b ? SEATS[rnd(2, luck(S, 'toss'))] : r < b ? 'R' : 'B');
+  const first = r === b ? SEATS[rnd(2, luck(S, 'toss'))] : r < b ? 'R' : 'B';
+  if (!S.settings.partners) {
+    startTurn(S, first);
+    return;
+  }
+  // With partners, the lower card's second partner, who hasn't played yet, moves first; then the other color's second
+  // partner, then the two who placed opening cards, and round again. So the colors take turns, and over the game each
+  // partner makes about as many moves as the other (the first partner's opening card counting as one)
+  S.order = [`${first}2`, `${OTHER[first]}2`, first, OTHER[first]];
+  startTurn(S, S.order[0]);
 }
 
-function startTurn(S, seat) {
-  S.turn = seat;
-  draw(S, seat); // already full, except in a game saved before players drew at the end of their turn
+function startTurn(S, spot) {
+  S.turn = spot;
+  draw(S, spot); // already full, except in a game saved before players drew at the end of their turn
+}
+
+/**
+ * The place whose turn comes after `spot`'s: the next in the order of turns
+ * with a card left, or `spot` itself if nobody else has one; null when no
+ * place has a card. With partners, a player whose cards have run out while
+ * their partner still has some is skipped.
+ */
+function nextSpot(S, spot) {
+  const order = S.order || SEATS;
+  const i = order.indexOf(spot);
+  for (let k = 1; k <= order.length; k++) {
+    const s = order[(i + k) % order.length];
+    if (spotHasCards(S, s)) return s;
+  }
+  return null;
 }
 
 /**
  * After a move: the player draws back up straight away, so they can plan
- * their next move during the other player's turn. Then the other player goes
- * next if they have cards left; the game ends when nobody has.
+ * their next move during the other players' turns. Then the next player with
+ * cards left goes; the game ends when nobody has any.
  */
-function endTurn(S, seat, slot = null) {
-  draw(S, seat, slot);
-  const other = OTHER[seat];
-  if (cardsLeft(S, other)) startTurn(S, other);
-  else if (cardsLeft(S, seat)) startTurn(S, seat);
+function endTurn(S, spot, slot = null) {
+  draw(S, spot, slot);
+  const next = nextSpot(S, spot);
+  if (next) startTurn(S, next);
   else finish(S);
 }
 
@@ -764,10 +901,11 @@ function finish(S, early = null) {
   S.drawOffer = null;
   // nothing is taken back once a game is over, and no plan is left waiting
   Object.assign(S, { undo: [], plans: {}, planGone: {} });
-  const ids = { R: seated(S, 'R'), B: seated(S, 'B') };
-  S.final = { ...ids, names: { R: ids.R ? S.players[ids.R].name : '', B: ids.B ? S.players[ids.B].name : '' } };
+  const ids = bySpot(S, null);
+  for (const s of spotsOf(S)) ids[s] = seated(S, s);
+  S.final = { ...ids, names: Object.fromEntries(spotsOf(S).map((s) => [s, ids[s] ? S.players[ids[s]].name : ''])) };
   const n = score(S.board, S.settings.rules);
-  const { winner, reason } = early || (n.R !== n.B ? bySpaces(n, S.settings.rules) : S.settings.tiebreak ? tiebreak(S, n.R) : { winner: 'draw', reason: `${levelOn(n.R, S.settings.rules)}.` });
+  const { winner, reason } = early || (n.R !== n.B ? bySpaces(n, S.settings.rules) : S.settings.tiebreak ? tiebreak(S, n.R) : { winner: 'draw', reason: `${levelOn(S, n.R)}.` });
   S.winner = winner;
   S.reason = reason;
   S.how = early ? early.how : null;
@@ -788,38 +926,53 @@ function finish(S, early = null) {
  * - A practice bot gives its seat to the next in line after any game, won or lost, so it only plays while
  *   nobody is waiting; the person who played it stays.
  * - Not after a daily deal, which is someone's game against the bot.
+ * - With partners, it goes by pairs: the losing pair's two seats go to the next two in line (with only one
+ *   waiting, they take the first partner's seat, and the second partner stays on). The winning pair holds
+ *   the table, and a run of wins is theirs together.
  */
 function stayOnAfterGame(S) {
   if (!S.settings.stayOn || S.daily || !S.final) return;
   if (S.match && !S.match.champ) return;
   const f = S.final;
+  const spots = finalSpots(S);
   const person = (id) => !!id && has(S.players, id) && !S.players[id].bot;
-  if (S.winner !== 'draw' && person(f[S.winner])) {
-    const w = f[S.winner];
-    S.streak = { id: w, n: S.streak.id === w ? S.streak.n + 1 : 1 };
-  }
-  const bots = SEATS.filter((s) => botIn(S, s));
-  let out = bots;
-  if (!bots.length) {
-    if (S.winner !== 'draw') out = [OTHER[S.winner]];
-    else {
-      const holder = SEATS.find((s) => seated(S, s) === S.streak.id);
-      out = holder ? [OTHER[holder]] : [];
+  // the people who played a color (bots don't hold the table)
+  const people = (c) => spots.filter((s) => colorOf(s) === c).map((s) => f[s]).filter(person);
+  const holding = [S.streak.id, S.streak.mate].filter(Boolean);
+  const holds = (ids) => ids.length > 0 && ids.length === holding.length && ids.every((id) => holding.includes(id));
+  if (S.winner !== 'draw') {
+    const [w, mate] = people(S.winner);
+    if (w) {
+      const n = holds(people(S.winner)) ? S.streak.n + 1 : 1;
+      S.streak = mate ? { id: w, n, mate } : { id: w, n };
     }
   }
+  const bots = spots.filter((s) => botIn(S, s));
+  let out = bots;
+  if (!bots.length) {
+    if (S.winner !== 'draw') out = spots.filter((s) => colorOf(s) === OTHER[S.winner]);
+    else {
+      const holder = SEATS.find((c) => holds(people(c)));
+      out = holder ? spots.filter((s) => colorOf(s) === OTHER[holder]) : [];
+    }
+  }
+  // the line as it stood after the game: someone stepping down goes to its back, behind everyone already waiting
+  const waiting = lineOf(S).filter((id) => S.players[id].online);
+  const off = [];
   for (const s of out) {
-    const next = lineOf(S).find((id) => S.players[id].online);
+    const next = waiting.shift();
     if (!next) break;
     const was = seated(S, s);
     if (was && S.players[was].bot) delete S.players[was];
     else if (was) {
-      S.players[was].seat = null;
-      S.line.push(was); // the loser goes to the back of the line
+      sit(S.players[was], null);
+      off.push(was); // the loser goes to the back of the line
     }
-    S.players[next].seat = s;
+    sit(S.players[next], s);
     S.line = S.line.filter((id) => id !== next);
   }
-  S.rematch = noRematch();
+  S.line.push(...off);
+  S.rematch = noRematch(S);
 }
 
 /** Winner stays on: the line as it stands, first in line first: only people still here and watching. */
@@ -838,7 +991,8 @@ function tidy(S) {
   }
 }
 
-const AGREED = { winner: 'draw', reason: 'Both players agreed to a draw.', how: 'agreed' };
+/** A draw both sides agreed to, as finish() takes it. */
+const agreed = (S) => ({ winner: 'draw', reason: `Both ${S.settings.partners ? 'sides' : 'players'} agreed to a draw.`, how: 'agreed' });
 
 function bySpaces(n, rules) {
   const w = n.R > n.B ? 'R' : 'B';
@@ -849,8 +1003,14 @@ function bySpaces(n, rules) {
 const cards = (k) => `${k} card${k === 1 ? '' : 's'}`;
 const spacesText = (k) => `${k} space${k === 1 ? '' : 's'}`;
 
-/** A game level on the spaces that count, in words: "Both players hold 3 spaces", or under 'cutoff' "Both players have 3 spaces linked to home". */
-const levelOn = (k, rules) => (rules === 'cutoff' ? `Both players have ${spacesText(k)} linked to home` : `Both players hold ${spacesText(k)}`);
+/**
+ * A game level on the spaces that count, in words: "Both players hold 3 spaces", or under 'cutoff' "Both
+ * players have 3 spaces linked to home". With partners, "Both sides".
+ */
+function levelOn(S, k) {
+  const both = S.settings.partners ? 'Both sides' : 'Both players';
+  return S.settings.rules === 'cutoff' ? `${both} have ${spacesText(k)} linked to home` : `${both} hold ${spacesText(k)}`;
+}
 
 /**
  * A game level on spaces: more spaces still linked to home wins, then fewer
@@ -860,7 +1020,7 @@ const levelOn = (k, rules) => (rules === 'cutoff' ? `Both players have ${spacesT
 function tiebreak(S, held) {
   const l = { R: linked(S.board, 'R').size, B: linked(S.board, 'B').size };
   const d = S.discards;
-  const level = levelOn(held, S.settings.rules);
+  const level = levelOn(S, held);
   if (l.R !== l.B) {
     const w = l.R > l.B ? 'R' : 'B', o = OTHER[w];
     return { winner: w, reason: `${level}. Tiebreak: ${SEAT_NAMES[w]} has ${l[w]} still linked to home, ${SEAT_NAMES[o]} ${l[o]}.` };
@@ -880,14 +1040,15 @@ function recordGame(S) {
   S.stats.games++;
   if (S.winner === 'draw') S.stats.draws++;
   const n = score(S.board, S.settings.rules);
-  for (const s of SEATS) {
+  // with partners, each of the four: both partners get the win, and their color's spaces
+  for (const s of spotsOf(S)) {
     const id = seated(S, s);
     if (!id) continue;
     const st = S.stats.players[id] || (S.stats.players[id] = { name: '', played: 0, won: 0, spaces: 0 });
     st.name = S.players[id].name;
     st.played++;
-    st.spaces += n[s];
-    if (S.winner === s) st.won++;
+    st.spaces += n[colorOf(s)];
+    if (S.winner === colorOf(s)) st.won++;
   }
 }
 
@@ -899,10 +1060,10 @@ function recordGame(S) {
  * player's. Someone back as a new player, sitting in for their old self,
  * takes their old place in a match too (see claimMatchPlace).
  */
-function takeOver(S, id, seat) {
-  S.players[id].seat = seat;
+function takeOver(S, id, spot) {
+  sit(S.players[id], spot);
   S.drawOffer = null;
-  const onClock = S.phase === 'play' ? S.turn === seat : !!S.opening && !S.opening.picks[seat];
+  const onClock = S.phase === 'play' ? S.turn === spot : !!S.opening && SEATS.includes(spot) && !S.opening.picks[spot];
   if (onClock) S.clockKey = ''; // schedule() starts the turn over (a time bank keeps what it has, with its grace afresh)
   claimMatchPlace(S, id);
   // moves can't be taken back past someone new sitting down, and a daily deal is one person's game against the bot
@@ -912,9 +1073,12 @@ function takeOver(S, id, seat) {
 
 // ---------------------------------------------------------------- taking moves back, and planning them
 
-/** Whether the player in `seat` may take moves back: a person playing the practice bot, during the game, outside the daily deal. */
+/**
+ * Whether the player in `seat` may take moves back: a person playing the practice bot, during the game,
+ * outside the daily deal. Two-player games only: with partners, a move taken back would undo other people's.
+ */
 const mayTakeBack = (S, seat) =>
-  S.phase === 'play' && !S.daily && !!seat && !!seated(S, seat) && !botIn(S, seat) && botIn(S, OTHER[seat]) && S.history.length === S.moves;
+  S.phase === 'play' && !S.daily && !S.settings.partners && !!seat && !!seated(S, seat) && !botIn(S, seat) && botIn(S, OTHER[seat]) && S.history.length === S.moves;
 
 /**
  * The game as it stands before a player's move, for taking it back: what a
@@ -954,12 +1118,13 @@ function takeBack(S) {
 }
 
 /**
- * Plays a card on a space for the player in `seat`, once it's their turn:
- * the error if it can't go there, or null. `planned`: the move was planned
- * during the other player's turn, and is made as theirs starts.
+ * Plays a card on a space for the player in place `spot`, once it's their
+ * turn: the error if it can't go there, or null. `planned`: the move was
+ * planned during someone else's turn, and is made as theirs starts.
  */
-function playCard(S, id, seat, card, cell, now, planned = false) {
-  const i = S.hands[seat].indexOf(card);
+function playCard(S, id, spot, card, cell, now, planned = false) {
+  const seat = colorOf(spot);
+  const i = S.hands[spot].indexOf(card);
   if (i < 0) return 'That card isn’t in your hand.';
   if (!Number.isInteger(cell) || cell < 0 || cell >= SIZE * SIZE) return 'Pick a space on the board.';
   const top = S.board[cell];
@@ -967,27 +1132,27 @@ function playCard(S, id, seat, card, cell, now, planned = false) {
   if (top && rankOf(top.card) === rankOf(card)) return 'A card can’t go on one of the same rank.';
   if (top && !beats(rankOf(card), rankOf(top.card), rules)) return `A ${rankName(rankOf(card))} can’t beat a ${rankName(rankOf(top.card))}.`;
   if (!legalCells(S.board, seat, rankOf(card), rules).includes(cell)) return 'That space doesn’t link back to your home row.';
-  keepForUndo(S, seat);
+  keepForUndo(S, spot);
   const rate = rateMove(S, id, card, cell, now);
-  S.hands[seat].splice(i, 1);
+  S.hands[spot].splice(i, 1);
   // the covered cards stay in the pile, face up, so anyone can see what's underneath (newest first)
   const under = top ? [{ card: top.card, seat: top.seat }, ...(top.under || [])] : [];
   S.board[cell] = { card, seat, depth: (top?.depth || 0) + 1, under };
-  const move = { seat, kind: 'play', card, cell, took: top && top.seat !== seat ? top.card : null };
+  const move = { ...moverOf(S, spot), kind: 'play', card, cell, took: top && top.seat !== seat ? top.card : null };
   logMove(S, planned ? { ...move, planned: true } : move, rate);
   S.lastPlayed[seat] = card;
-  endTurn(S, seat, i);
+  endTurn(S, spot, i);
   return null;
 }
 
 /**
  * The player whose turn has just begun planned their move: it's made now if
- * it still can be, or dropped with a note to them (the other player's move
- * may have taken the space, or cut it off from their home row). Each player's
- * turn begins with at most one plan, so this goes round at most twice.
+ * it still can be, or dropped with a note to them (the moves since may have
+ * taken the space, or cut it off from their home row). Each player's turn
+ * begins with at most one plan, so this goes round at most once per place.
  */
 function runPlan(S, now) {
-  for (let i = 0; i < 2 && S.phase === 'play'; i++) {
+  for (let i = 0; i < SPOTS.length && S.phase === 'play'; i++) {
     const id = seated(S, S.turn);
     if (!id || !has(S.plans, id)) return;
     const plan = S.plans[id];
@@ -1002,22 +1167,23 @@ function runPlan(S, now) {
 // ---------------------------------------------------------------- actions
 
 // Each handler gets (S, action, ctx) and returns an error string to refuse,
-// or nothing to accept. ctx = { id, p, seat, phase, isHost, now }.
+// or nothing to accept. ctx = { id, p, seat, spot, phase, isHost, now }.
 const ACTIONS = {
   // Take a seat ({ seat: 'R' | 'B' }) or watch ({ seat: null }). A seat whose
   // player is offline can be taken: between games at once, and during a game
   // once they've been gone TAKEOVER_AFTER, so a dropped connection can come back.
+  // With partners, a seat is one of the four places (see SPOTS).
   seat(S, a, { id, p, phase, now }) {
     const target = a.seat ?? null;
-    if (target !== null && !SEATS.includes(target)) return 'Unknown seat.';
+    if (target !== null && !spotsOf(S).includes(target)) return 'Unknown seat.';
     const holder = target && seated(S, target);
     const h = holder ? S.players[holder] : null;
     if (phase === 'lobby' || phase === 'over') {
-      if (h && holder !== id && h.online && !h.bot) return `${h.name} is already playing ${SEAT_NAMES[target]}.`;
+      if (h && holder !== id && h.online && !h.bot) return `${h.name} is already playing ${placeName(S, target)}.`;
       if (h?.bot && holder !== id) delete S.players[holder]; // a person takes the bot's seat
-      else if (h && holder !== id) h.seat = null;
-      p.seat = target;
-      S.rematch = noRematch(); // a rematch is between the players sitting down
+      else if (h && holder !== id) sit(h, null);
+      sit(p, target);
+      S.rematch = noRematch(S); // a rematch is between the players sitting down
       claimMatchPlace(S, id); // someone back as a new player, sitting in for their old self in a match
       if (phase === 'lobby') matchColors(S);
       return;
@@ -1029,22 +1195,28 @@ const ACTIONS = {
       delete S.players[holder];
       return takeOver(S, id, target);
     }
-    if (h && h.online) return `${h.name} is still playing ${SEAT_NAMES[target]}.`;
+    if (h && h.online) return `${h.name} is still playing ${placeName(S, target)}.`;
     const gone = h ? now - (h.offlineAt ?? 0) : Infinity;
     if (gone < TAKEOVER_AFTER) {
       return `${h.name} only just dropped out. If they’re not back in ${Math.ceil((TAKEOVER_AFTER - gone) / 1000)} seconds, you can take over.`;
     }
-    if (h) h.seat = null;
+    if (h) sit(h, null);
     takeOver(S, id, target);
   },
 
+  // Between games, the host swaps colors: everyone sitting down moves to the other color (partners stay
+  // together, and in their places). With partners, { partners: true } changes who partners whom instead:
+  // Red 1 stays put and the other three move round, so each press gives Red 1 the next of the three.
   swap(S, a, { isHost, phase }) {
     if (!isHost) return 'Only the host can swap colors.';
     if (phase !== 'lobby' && phase !== 'over') return 'Swap colors between games.';
-    const r = seated(S, 'R'), b = seated(S, 'B');
-    if (r) S.players[r].seat = 'B';
-    if (b) S.players[b].seat = 'R';
-    S.rematch = noRematch();
+    const at = bySpot(S, null);
+    for (const s of spotsOf(S)) at[s] = seated(S, s);
+    if (a.partners === true) {
+      if (!S.settings.partners) return 'Partners are for four players.';
+      for (const [s, id] of [['B', at.B2], ['R2', at.B], ['B2', at.R2]]) if (id) sit(S.players[id], s);
+    } else for (const id of Object.values(at)) if (id) S.players[id].seat = OTHER[S.players[id].seat];
+    S.rematch = noRematch(S);
   },
 
   kick(S, a, { isHost }) {
@@ -1054,7 +1226,7 @@ const ACTIONS = {
     const p = S.players[target];
     if ((S.phase === 'opening' || S.phase === 'play') && p.seat && p.online) return `${p.name} is playing: you can remove them if they go offline.`;
     delete S.players[target]; // a seat left empty mid-game can be taken by someone watching
-    S.rematch = noRematch();
+    S.rematch = noRematch(S);
   },
 
   // Starts a game; { swap: true } swaps colors first (in a match they swap by themselves anyway). Nothing
@@ -1064,7 +1236,7 @@ const ACTIONS = {
     if (phase !== 'lobby' && phase !== 'over') return 'The game has already started.';
     const no = seatsProblem(S);
     if (no) return no;
-    if (a.swap) for (const id of SEATS.map((s) => seated(S, s))) S.players[id].seat = OTHER[S.players[id].seat];
+    if (a.swap) for (const id of spotsOf(S).map((s) => seated(S, s))) S.players[id].seat = OTHER[S.players[id].seat];
     deal(S);
   },
 
@@ -1075,43 +1247,48 @@ const ACTIONS = {
     S.match = null;
   },
 
-  // After a game, a player says they'd play again ({ want: false } takes it back). Once both do, the next game
-  // starts. The bot is always up for another game.
-  rematch(S, a, { seat, phase }) {
-    if (phase !== 'over' || !seat) return 'The players can ask for a rematch after a game.';
+  // After a game, a player says they'd play again ({ want: false } takes it back). Once everyone sitting down
+  // does (both players, or with partners all four), the next game starts. A bot is always up for another game.
+  rematch(S, a, { spot, phase }) {
+    if (phase !== 'over' || !spot) return 'The players can ask for a rematch after a game.';
     const want = a.want !== false;
-    if (want && (S.rematch[OTHER[seat]] || botIn(S, OTHER[seat]))) {
-      // the second yes starts the game, so it waits until both players are here
+    if (want && spotsOf(S).every((s) => s === spot || S.rematch[s] || botIn(S, s))) {
+      // the last yes starts the game, so it waits until everyone is here
       const no = seatsProblem(S);
       if (no) return no;
       deal(S);
       return;
     }
-    S.rematch[seat] = want;
+    S.rematch[spot] = want;
   },
 
   // Between games, the host's settings: any of { tiebreak: true | false, rules: one of RULES, timer: one of
-  // TIMER_CHOICES, bank: one of BANK_CHOICES, bestOf: one of MATCH_CHOICES, stayOn: true | false }. A new
-  // match length starts a new match: while one is under way, that takes { endMatch: true } as well, so a
-  // score isn't wiped without the host saying so. A turn timer and a time bank don't go together: choosing
-  // one turns the other off. Turning winner stays on off empties the line.
+  // TIMER_CHOICES, bank: one of BANK_CHOICES, bestOf: one of MATCH_CHOICES, stayOn: true | false, partners:
+  // true | false }. A new match length starts a new match: while one is under way, that takes { endMatch:
+  // true } as well, so a score isn't wiped without the host saying so. A turn timer and a time bank don't go
+  // together: choosing one turns the other off. Turning winner stays on off empties the line. Partners (four
+  // players, two to a color) or not changes who sits down: see setPartners.
   settings(S, a, { isHost, phase }) {
     if (!isHost) return 'Only the host can change the settings.';
     if (phase !== 'lobby' && phase !== 'over') return 'Change the settings between games.';
     if (a.tiebreak !== undefined && typeof a.tiebreak !== 'boolean') return 'Unknown setting.';
     if (a.stayOn !== undefined && typeof a.stayOn !== 'boolean') return 'Unknown setting.';
+    if (a.partners !== undefined && typeof a.partners !== 'boolean') return 'Unknown setting.';
     if (a.rules !== undefined && !RULES.includes(a.rules)) return 'Unknown rules.';
     if (a.timer !== undefined && !TIMER_CHOICES.includes(a.timer)) return 'Pick no turn timer, or 30, 60 or 90 seconds.';
     if (a.bank !== undefined && !BANK_CHOICES.includes(a.bank)) return 'Pick no time bank, or 3, 5 or 10 minutes.';
     if (a.timer > 0 && a.bank > 0) return 'Pick a turn timer or a time bank, not both.';
     if (a.bestOf !== undefined && !MATCH_CHOICES.includes(a.bestOf)) return 'Pick single games, best of 3 or best of 5.';
-    if (a.bestOf !== undefined && a.bestOf !== S.settings.bestOf) {
-      if (matchUnderWay(S) && a.endMatch !== true) return 'A match is under way. End it first, or keep its length.';
-      S.match = null;
+    const newLength = a.bestOf !== undefined && a.bestOf !== S.settings.bestOf;
+    const newPlayers = a.partners !== undefined && a.partners !== !!S.settings.partners;
+    if ((newLength || newPlayers) && matchUnderWay(S) && a.endMatch !== true) {
+      return newLength ? 'A match is under way. End it first, or keep its length.' : 'A match is under way. End it first, then change the number of players.';
     }
+    if (newLength || newPlayers) S.match = null;
     for (const k of ['tiebreak', 'rules', 'timer', 'bank', 'bestOf', 'stayOn']) if (a[k] !== undefined) S.settings[k] = a[k];
     if (a.timer > 0) S.settings.bank = 0;
     if (a.bank > 0) S.settings.timer = 0;
+    if (newPlayers) setPartners(S, a.partners);
     if (!S.settings.stayOn) Object.assign(S, { line: [], streak: noStreak() });
   },
 
@@ -1130,9 +1307,11 @@ const ACTIONS = {
   // so everyone who plays it that day gets the same cards in the same order. The host plays Red against the
   // bot at Hard, with no Hint and no Undo, so friends can compare how they did without being online together.
   // Nobody else may be playing: the bot takes Black, and an offline player sitting there watches instead.
+  // It's a two-player game, so not while partners are set.
   daily(S, a, { id, isHost, phase, now }) {
     if (!isHost) return 'Only the host can start the daily deal.';
     if (phase !== 'lobby' && phase !== 'over') return 'Start the daily deal between games.';
+    if (S.settings.partners) return 'The daily deal is a two-player game. Set Players to 2 first.';
     if (matchUnderWay(S)) return 'A match is under way. End it first, then play the daily deal.';
     for (const s of SEATS) {
       const h = seated(S, s);
@@ -1142,19 +1321,20 @@ const ACTIONS = {
       const h = seated(S, s);
       if (h && h !== id) {
         if (S.players[h].bot) delete S.players[h];
-        else S.players[h].seat = null;
+        else sit(S.players[h], null);
       }
     }
-    S.players[id].seat = 'R';
-    S.players[BOT_ID] = { name: 'Practice bot', seat: 'B', online: true, seq: ++S.seq, bot: true, level: DAILY_LEVEL };
-    S.rematch = noRematch();
+    sit(S.players[id], 'R');
+    S.players[BOT_ID] = { name: BOT_NAMES[0], seat: 'B', online: true, seq: ++S.seq, bot: true, level: DAILY_LEVEL };
+    S.rematch = noRematch(S);
     deal(S, dayKey(now));
   },
 
   // Between games, the host puts the practice bot in an empty seat, or one whose player is offline:
   // { seat, level? } (level: one of BOT_LEVELS, medium if left out). A second one can go in the other
-  // seat, to watch the bot play itself. { level, id? } changes how well a bot plays (id: BOT_ID if left
-  // out). Games against it don't count on the scoreboard; removing it is a kick, and anyone can take its seat.
+  // seat, to watch the bot play itself. With partners, a bot can take any of the four seats: a partner for
+  // someone, or an opponent. { level, id? } changes how well a bot plays (id: BOT_ID if left out). Games
+  // with a bot don't count on the scoreboard; removing it is a kick, and anyone can take its seat.
   bot(S, a, { isHost, phase }) {
     if (!isHost) return 'Only the host can add the practice bot.';
     if (phase !== 'lobby' && phase !== 'over') return 'Add the bot between games.';
@@ -1165,23 +1345,26 @@ const ACTIONS = {
       if (a.level !== undefined) S.players[id].level = a.level;
       return;
     }
-    if (!SEATS.includes(a.seat)) return 'Unknown seat.';
+    if (!spotsOf(S).includes(a.seat)) return 'Unknown seat.';
     const holder = seated(S, a.seat);
     if (holder && S.players[holder].bot) {
       if (a.level !== undefined) S.players[holder].level = a.level; // it's already there
       return;
     }
-    if (holder && S.players[holder].online) return `${S.players[holder].name} is playing ${SEAT_NAMES[a.seat]}.`;
-    const id = [BOT_ID, BOT2_ID].find((b) => !has(S.players, b));
-    if (!id) return 'Both practice bots are already playing.';
-    if (holder) S.players[holder].seat = null;
-    S.players[id] = { name: id === BOT_ID ? 'Practice bot' : 'Practice bot 2', seat: a.seat, online: true, seq: ++S.seq, bot: true, level: a.level ?? 'medium' };
-    S.rematch = noRematch();
+    if (holder && S.players[holder].online) return `${S.players[holder].name} is playing ${placeName(S, a.seat)}.`;
+    const k = BOT_IDS.findIndex((b) => !has(S.players, b));
+    if (k < 0) return 'Every practice bot is already playing.';
+    if (holder) sit(S.players[holder], null);
+    S.players[BOT_IDS[k]] = { name: BOT_NAMES[k], seat: null, online: true, seq: ++S.seq, bot: true, level: a.level ?? 'medium' };
+    sit(S.players[BOT_IDS[k]], a.seat);
+    S.rematch = noRematch(S);
   },
 
-  // The opening card, placed face down in the home row until both are in: { card, col }.
-  open(S, a, { seat, phase }) {
+  // The opening card, placed face down in the home row until both are in: { card, col }. With partners, each
+  // color's first partner places it.
+  open(S, a, { seat, spot, phase }) {
     if (phase !== 'opening' || !seat) return 'It’s not time for opening cards.';
+    if (spot !== seat) return 'Your partner places your color’s opening card. You play from your hand once play starts.';
     if (S.opening.picks[seat]) return 'Your opening card is already down.';
     const i = S.hands[seat].indexOf(a.card);
     if (i < 0) return 'That card isn’t in your hand.';
@@ -1193,31 +1376,31 @@ const ACTIONS = {
     placeOpening(S, seat, a.card, col);
   },
 
-  play(S, a, { id, seat, phase, now }) {
-    if (phase !== 'play' || !seat) return 'It’s not time to play.';
-    if (S.turn !== seat) return 'It’s not your turn.';
-    return playCard(S, id, seat, a.card, a.cell, now);
+  play(S, a, { id, spot, phase, now }) {
+    if (phase !== 'play' || !spot) return 'It’s not time to play.';
+    if (S.turn !== spot) return 'It’s not your turn.';
+    return playCard(S, id, spot, a.card, a.cell, now);
   },
 
-  discard(S, a, { id, seat, phase, now }) {
-    if (phase !== 'play' || !seat) return 'It’s not time to play.';
-    if (S.turn !== seat) return 'It’s not your turn.';
-    if (!S.hands[seat].includes(a.card)) return 'That card isn’t in your hand.';
-    keepForUndo(S, seat);
-    discardCard(S, seat, a.card, false, rateMove(S, id, a.card, null, now));
+  discard(S, a, { id, spot, phase, now }) {
+    if (phase !== 'play' || !spot) return 'It’s not time to play.';
+    if (S.turn !== spot) return 'It’s not your turn.';
+    if (!S.hands[spot].includes(a.card)) return 'That card isn’t in your hand.';
+    keepForUndo(S, spot);
+    discardCard(S, spot, a.card, false, rateMove(S, id, a.card, null, now));
   },
 
-  // During the other player's turn, a player plans their next move: { card, cell } puts a card from their
-  // hand on a space it could go now. It's played the moment their turn starts, if it still can be (see
-  // runPlan). { card: null } drops the plan. Nobody else is told: only the planner's own view shows it.
-  plan(S, a, { id, seat, phase }) {
-    if (phase !== 'play' || !seat) return 'You can plan a move while you’re playing a game.';
+  // During someone else's turn, a player plans their next move: { card, cell } puts a card from their hand
+  // on a space it could go now. It's played the moment their turn starts, if it still can be (see runPlan).
+  // { card: null } drops the plan. Nobody else is told, not even a partner: only the planner's own view shows it.
+  plan(S, a, { id, seat, spot, phase }) {
+    if (phase !== 'play' || !spot) return 'You can plan a move while you’re playing a game.';
     if (a.card == null) {
       delete S.plans[id];
       return;
     }
-    if (S.turn === seat) return 'It’s your turn: play the card now.';
-    if (typeof a.card !== 'string' || !S.hands[seat].includes(a.card)) return 'That card isn’t in your hand.';
+    if (S.turn === spot) return 'It’s your turn: play the card now.';
+    if (typeof a.card !== 'string' || !S.hands[spot].includes(a.card)) return 'That card isn’t in your hand.';
     if (!Number.isInteger(a.cell) || !legalCells(S.board, seat, rankOf(a.card), S.settings.rules).includes(a.cell)) return 'That card can’t go there.';
     S.plans[id] = { card: a.card, cell: a.cell };
     delete S.planGone[id];
@@ -1225,40 +1408,49 @@ const ACTIONS = {
 
   // Against the practice bot, during the game, the player takes back their latest move, and the bot's reply
   // with it: the board, both hands and decks, the move list and its ratings, and the clock all go back.
-  // Again and again, back to their first move. Not in the daily deal, whose result is for comparing.
-  undo(S, a, { seat }) {
+  // Again and again, back to their first move. Not in the daily deal, whose result is for comparing, nor
+  // with partners.
+  undo(S, a, { spot }) {
     if (S.daily) return 'The daily deal is played without taking moves back.';
-    if (!mayTakeBack(S, seat)) return 'Only a game against the practice bot lets you take a move back.';
+    if (S.settings.partners) return 'Moves can’t be taken back in a game with partners.';
+    if (!mayTakeBack(S, spot)) return 'Only a game against the practice bot lets you take a move back.';
     if (!S.undo.length) return 'There’s no move of yours to take back.';
     takeBack(S);
   },
 
-  // A player gives the game up, during it: the other player wins, on the scoreboard and in a match.
-  resign(S, a, { seat, phase }) {
+  // A player gives the game up, during it: the other color wins, on the scoreboard and in a match. With
+  // partners, either partner resigns for both.
+  resign(S, a, { p, seat, phase }) {
     if ((phase !== 'opening' && phase !== 'play') || !seat) return 'Only a player can resign, during a game.';
-    finish(S, { winner: OTHER[seat], reason: `${SEAT_NAMES[seat]} resigned.`, how: 'resign' });
+    const reason = S.settings.partners ? `${p.name} resigned for ${SEAT_NAMES[seat]}.` : `${SEAT_NAMES[seat]} resigned.`;
+    finish(S, { winner: OTHER[seat], reason, how: 'resign' });
   },
 
   // Draws by agreement, during a game: {} offers one, and the other player answers { accept: true | false }.
   // Making a move turns an offer down too. Against the practice bot, it answers at once: it takes a draw
-  // only when it holds fewer spaces than you.
-  draw(S, a, { seat, phase }) {
+  // only when it holds fewer spaces than you. With partners, either partner offers for both, and either of
+  // the other two answers for theirs (a bot answers only when both of them are bots).
+  draw(S, a, { id, seat, phase }) {
     if ((phase !== 'opening' && phase !== 'play') || !seat) return 'Only a player can offer a draw, during a game.';
     const o = S.drawOffer;
     if (a.accept !== undefined) {
       if (!o || o.declined || o.seat === seat) return 'There’s no draw offer to answer.';
-      if (a.accept === true) return finish(S, AGREED);
+      if (a.accept === true) return finish(S, agreed(S));
       o.declined = true;
       return;
     }
-    if (o && !o.declined) return o.seat === seat ? 'You’ve offered a draw: waiting for an answer.' : 'They’ve offered you a draw: accept it or play on.';
+    if (o && !o.declined) {
+      if (o.seat !== seat) return 'They’ve offered you a draw: accept it or play on.';
+      return o.by && o.by !== id ? 'Your partner has offered a draw: waiting for an answer.' : 'You’ve offered a draw: waiting for an answer.';
+    }
     if (S.moves - S.offeredAt[seat] < 2) return 'You can offer a draw again once you’ve both moved.';
     S.offeredAt[seat] = S.moves;
-    S.drawOffer = { seat, declined: false };
+    S.drawOffer = { seat, by: id, declined: false };
     const other = OTHER[seat];
-    if (botIn(S, other)) {
+    const answering = spotsOf(S).filter((s) => colorOf(s) === other);
+    if (answering.every((s) => botIn(S, s))) {
       const n = score(S.board, S.settings.rules);
-      if (n[other] < n[seat]) finish(S, AGREED);
+      if (n[other] < n[seat]) finish(S, agreed(S));
       else S.drawOffer.declined = true;
     }
   },
@@ -1290,13 +1482,14 @@ const ACTIONS = {
     // a match carries on: a game ended here part way is played again, in the same colors. Its players sit in
     // the colors the next game gives them, so the waiting room shows them (after a won match too: the next
     // match carries on the swapping)
-    Object.assign(S, { phase: 'lobby', board: Array(SIZE * SIZE).fill(null), opening: null, turn: null, last: null, log: [], history: [], moves: 0, winner: null, final: null, reason: '', underdog: false, rematch: noRematch(),
+    Object.assign(S, { phase: 'lobby', board: Array(SIZE * SIZE).fill(null), opening: null, turn: null, order: null, last: null, log: [], history: [], moves: 0, winner: null, final: null, reason: '', underdog: false, rematch: noRematch(S),
       how: null, drawOffer: null, undo: [], plans: {}, planGone: {}, daily: null });
     for (const s of SEATS) {
       S.decks[s] = [];
-      S.hands[s] = [];
       S.discards[s] = 0;
     }
+    S.hands = bySpot(S, null);
+    for (const s of spotsOf(S)) S.hands[s] = [];
     matchColors(S, true);
   },
 
@@ -1323,7 +1516,8 @@ export function act(S, id, a, opts = {}) {
   if (!p || !a || typeof a !== 'object') return 'You’re not in this room.';
   const handler = Object.hasOwn(ACTIONS, a.type) ? ACTIONS[a.type] : null;
   if (!handler) return 'Unknown action.';
-  const ctx = { id, p, seat: p.seat, phase: S.phase, isHost: id === S.host, now: opts.now ?? Date.now() };
+  // seat: the color they play; spot: their place (the same as the color in a two-player game)
+  const ctx = { id, p, seat: p.seat, spot: spotOf(p), phase: S.phase, isHost: id === S.host, now: opts.now ?? Date.now() };
   const err = handler(S, a, ctx) ?? null;
   if (!err) {
     runPlan(S, ctx.now); // a move that starts someone's turn makes the move they planned
@@ -1335,10 +1529,11 @@ export function act(S, id, a, opts = {}) {
 
 // ---------------------------------------------------------------- views
 
-/** What one player may see: everything on the board, but only their own hand. */
+/** What one player may see: everything on the board, but only their own hand (not a partner's). */
 export function viewFor(S, id, now = Date.now()) {
   const p = has(S.players, id) ? S.players[id] : null;
-  const mine = p ? p.seat : null;
+  const mine = p ? p.seat : null; // the color they play
+  const spot = spotOf(p); // and their place: with partners, which of the color's two
   const midGame = S.phase === 'opening' || S.phase === 'play';
   const players = {};
   for (const pid of Object.keys(S.players)) {
@@ -1355,34 +1550,47 @@ export function viewFor(S, id, now = Date.now()) {
       wait: !q.online && q.seat && midGame ? Math.max(0, TAKEOVER_AFTER - (now - (q.offlineAt ?? 0))) : null,
     };
   }
+  // cards in each color's hands (with partners, both hands together), its deck and its discards
   const counts = {};
-  for (const s of SEATS) counts[s] = { held: S.hands[s].length, deck: S.decks[s].length, discards: S.discards[s] };
+  for (const s of SEATS) {
+    const held = Object.keys(S.hands).filter((k) => colorOf(k) === s).reduce((n, k) => n + S.hands[k].length, 0);
+    counts[s] = { held, deck: S.decks[s].length, discards: S.discards[s] };
+  }
   const over = S.phase === 'over';
-  // a discard stays face down: only the player who threw it away sees which card it was. After a game that's
-  // whoever played the color, even once they've moved to the other seat for the next game.
-  const knows = over && S.final ? SEATS.find((s) => S.final[s] === id) ?? null : mine;
-  const seen = (m) => (m && m.kind === 'discard' && m.seat !== knows ? { ...m, card: null } : m);
+  // a discard stays face down: only the player who threw it away sees which card it was (not their partner).
+  // After a game that's whoever played that place, even once they've moved to another seat for the next game.
+  const knows = over && S.final ? finalSpots(S).find((s) => S.final[s] === id) ?? null : spot;
+  const seen = (m) => (m && m.kind === 'discard' && moveSpot(m) !== knows ? { ...m, card: null } : m);
   const nudgeTo = midGame ? nudgeTarget(S) : null;
+  // the opening card is the first partner's to place: only they see theirs, and where else it may go
+  const opener = !!spot && SEATS.includes(spot);
   return {
     room: S.room,
     host: S.host,
     me: id,
     mySeat: mine,
+    mySpot: spot,
     phase: S.phase,
     players,
-    seats: { R: seated(S, 'R'), B: seated(S, 'B') },
+    seats: Object.fromEntries(SPOTS.map((s) => [s, seated(S, s)])), // who sits where (with two players, R2 and B2 are null)
     watchers: watchers(S),
     board: S.board,
     // a game that ended early leaves cards in hand: they stay with the game, out of sight of whoever sits down next
-    hand: mine ? (midGame ? S.hands[mine] : []) : null,
+    hand: spot ? (midGame ? S.hands[spot] || [] : []) : null,
     counts,
+    // during a game, how many cards each place holds (with partners, each partner's hand: a count, not the cards)
+    holds: midGame ? Object.fromEntries(spotsOf(S).map((s) => [s, S.hands[s]?.length || 0])) : null,
     opening: S.opening && {
       round: S.opening.round,
-      cols: mine ? openingCols(S.board, mine, S.opening.round) : [], // where your next opening card may go
+      cols: opener ? openingCols(S.board, spot, S.opening.round) : [], // where your next opening card may go
       down: { R: S.opening.picks.R?.col ?? null, B: S.opening.picks.B?.col ?? null }, // where each face-down card sits, not what it is
-      mine: mine ? S.opening.picks[mine]?.card ?? null : null,
+      mine: opener ? S.opening.picks[spot]?.card ?? null : null,
     },
-    turn: S.turn,
+    turn: S.turn ? colorOf(S.turn) : null, // the color whose turn it is
+    turnAt: S.turn, // and the place: with partners, which of its two players
+    // during play, whose turn comes next (with partners, the order of turns: someone out of cards is skipped)
+    upNext: S.phase === 'play' && S.turn ? nextSpot(S, S.turn) : null,
+    order: S.phase === 'play' ? S.order : null,
     last: seen(S.last),
     log: S.log.map(seen),
     // the whole game so far, for stepping back through it, with discards still face down as in the log. Each
@@ -1401,7 +1609,10 @@ export function viewFor(S, id, now = Date.now()) {
     reason: S.reason,
     how: over ? S.how : null,
     underdog: S.underdog,
-    drawOffer: midGame && S.drawOffer ? { seat: S.drawOffer.seat, declined: !!S.drawOffer.declined } : null,
+    // with partners, who offered it for their side too
+    drawOffer: midGame && S.drawOffer
+      ? { seat: S.drawOffer.seat, declined: !!S.drawOffer.declined, ...(S.settings.partners && S.drawOffer.by ? { by: S.drawOffer.by } : {}) }
+      : null,
     // whether this player may offer a draw now: not with one already waiting, nor again until both have moved
     mayOffer: !!mine && midGame && !(S.drawOffer && !S.drawOffer.declined) && S.moves - S.offeredAt[mine] >= 2,
     // nudges this turn, who sent the latest, the seat that can be nudged (null: nobody, as with a turn timer),
@@ -1414,16 +1625,20 @@ export function viewFor(S, id, now = Date.now()) {
     stats: S.stats,
     settings: S.settings,
     rematch: S.phase === 'over' ? S.rematch : null,
-    // the time banks during a game: ms each seat has left, and for a seat on the clock, ms until it must
-    // have moved (its bank and the grace after it), null for the other
-    banks: midGame && S.settings.bank ? Object.fromEntries(SEATS.map((s) => [s, { ms: bankLeft(S, s, now), due: S.bankFrom[s] != null ? Math.max(0, bankDue(S, s) - now) : null }])) : null,
+    // the time banks during a game: ms each place has left, and for a place on the clock, ms until it must
+    // have moved (its bank and the grace after it), null for the others
+    banks: midGame && S.settings.bank
+      ? Object.fromEntries(spotsOf(S).filter((s) => has(S.bank, s)).map((s) => [s, { ms: bankLeft(S, s, now), due: S.bankFrom[s] != null ? Math.max(0, bankDue(S, s) - now) : null }]))
+      : null,
     // your own planned move, and a plan of yours that couldn't be made: never anyone else's (see the plan action)
     plan: midGame && p && has(S.plans, id) ? { card: S.plans[id].card, cell: S.plans[id].cell } : null,
     planGone: S.phase === 'play' && p && has(S.planGone, id) ? { card: S.planGone[id].card, cell: S.planGone[id].cell } : null,
-    mayUndo: !!mine && mayTakeBack(S, mine) && S.undo.length > 0, // you may take a move back, against the bot
+    mayUndo: !!spot && mayTakeBack(S, spot) && S.undo.length > 0, // you may take a move back, against the bot
     daily: S.daily, // the daily deal's date, in a game that is one (or just was)
     line: S.settings.stayOn ? lineOf(S) : [], // winner stays on: who's waiting to play, first in line first
-    streak: S.settings.stayOn && S.streak.id && has(S.players, S.streak.id) ? { id: S.streak.id, n: S.streak.n } : null,
+    streak: S.settings.stayOn && S.streak.id && has(S.players, S.streak.id)
+      ? { id: S.streak.id, n: S.streak.n, ...(S.streak.mate && has(S.players, S.streak.mate) ? { mate: S.streak.mate } : {}) }
+      : null,
   };
 }
 
@@ -1436,39 +1651,39 @@ function unrated(m) {
 }
 
 /**
- * A history entry after the game, as one player sees it (`knows`: the color
+ * A history entry after the game, as one player sees it (`knows`: the place
  * they played, whose discards they may see): its grade, but not for a discard
  * that stays face down to them, since how well it rated says which card it
  * was (a Best one was the lowest in hand). Only the player who made the move,
- * and still played that color at the end, sees what would have been better
- * (it can name cards they discarded later). Nobody sees the bot's. How far
- * each move fell short isn't sent at all: the host works out the tally from
- * it (see tallyOf).
+ * and still played that place at the end, sees what would have been better
+ * (it can name cards they discarded later, so not even a partner sees it).
+ * Nobody sees the bot's. How far each move fell short isn't sent at all: the
+ * host works out the tally from it (see tallyOf).
  */
 function ratedFor(S, m, id, knows) {
   if (!m.rate) return m;
   const out = unrated(m);
-  if (m.kind === 'discard' && m.seat !== knows) return out;
+  if (m.kind === 'discard' && moveSpot(m) !== knows) return out;
   out.grade = m.rate.g;
-  if (m.rate.better && m.rate.by === id && S.final?.[m.seat] === id) out.better = m.rate.better;
+  if (m.rate.better && m.rate.by === id && S.final?.[moveSpot(m)] === id) out.better = m.rate.better;
   return out;
 }
 
 /**
- * After a game, how each color's moves rated, counted here so it's whole even
- * where a grade can't be shown (the other player's discards). For each seat:
- * the accuracy (see accuracyOf), how many moves earned each grade (in GRADES
- * order), counting only the moves of whoever played that color at the end;
- * and how many moves in that seat someone else made (the bot, say, before
- * someone took over its seat), and whether those were all the bot's. Null
- * with no rated moves.
+ * After a game, how each place's moves rated, counted here so it's whole even
+ * where a grade can't be shown (other players' discards). For each place (each
+ * color, or with partners each of the four): the accuracy (see accuracyOf),
+ * how many moves earned each grade (in GRADES order), counting only the moves
+ * of whoever played there at the end; and how many moves there someone else
+ * made (the bot, say, before someone took over its seat), and whether those
+ * were all the bot's. Null with no rated moves.
  */
 function tallyOf(S) {
   const out = {};
   let any = false;
-  for (const s of SEATS) {
+  for (const s of finalSpots(S)) {
     const who = S.final?.[s] ?? null; // with nobody in the seat at the end, every move made in it counts
-    const moves = S.history.filter((m) => m.seat === s && m.rate);
+    const moves = S.history.filter((m) => moveSpot(m) === s && m.rate);
     const own = moves.filter((m) => !who || !m.rate.by || m.rate.by === who);
     const others = moves.filter((m) => !own.includes(m));
     out[s] = {
@@ -1482,17 +1697,25 @@ function tallyOf(S) {
   return any ? out : null;
 }
 
-/** The match for the screen: its length, the wins each player needs and has, and who won it. */
+/**
+ * The match for the screen: its length, the wins each side needs and has, and
+ * who won it. A side is its player's id and name, and with partners the other
+ * partner's too (`mate`, `mateName`).
+ */
 function matchView(S) {
   const m = S.match;
   if (!m) return null;
+  const name = (id) => (has(S.players, id) && S.players[id].name) || m.names[id] || '';
   return {
     of: m.of,
     need: winsNeeded(m.of),
     games: m.games,
     draws: m.draws,
     champ: m.champ,
-    who: m.ids.map((id) => ({ id, name: (has(S.players, id) && S.players[id].name) || m.names[id] || '', won: m.wins[id] || 0 })),
+    who: m.ids.map((id) => {
+      const mate = m.mates?.[id];
+      return { id, name: name(id), won: m.wins[id] || 0, ...(mate ? { mate, mateName: name(mate) } : {}) };
+    }),
   };
 }
 
@@ -1542,14 +1765,15 @@ export function botChoice(V, random = Math.random, level = 'medium') {
   if (!seat || !hand.length) return null;
   const rules = V.settings.rules;
   if (V.phase === 'opening') {
+    // with partners, only a color's first partner has opening spaces to choose from
     if (!V.opening || V.opening.mine || !V.opening.cols.length) return null;
     // a middling card: low enough to have a chance of starting, high enough to hold its space
     const sorted = hand.slice().sort((a, b) => rankOf(a) - rankOf(b));
     return { type: 'open', card: sorted[Math.floor(sorted.length / 2)], col: V.opening.cols[Math.floor(random() * V.opening.cols.length)] };
   }
-  if (V.phase !== 'play' || V.turn !== seat) return null;
+  if (V.phase !== 'play' || !myTurn(V)) return null;
   const threats = threatRanks(V, OTHER[seat], style.counting);
-  const holds = Math.max(1, V.counts[OTHER[seat]].held); // cards in their hand
+  const holds = Math.max(1, replyHolds(V)); // cards in the hand of whoever answers
   let best = null;
   for (const card of hand) {
     for (const cell of legalCells(V.board, seat, rankOf(card), rules)) {
@@ -1560,6 +1784,19 @@ export function botChoice(V, random = Math.random, level = 'medium') {
   }
   if (best && best.value > 0) return { type: 'play', card: best.card, cell: best.cell };
   return { type: 'discard', card: lowest(hand, rules) };
+}
+
+/** Whether it's this view's player's turn: their place, which with two players is their color. */
+const myTurn = (V) => !!V.mySeat && (V.turnAt ?? V.turn) === (V.mySpot ?? V.mySeat);
+
+/**
+ * How many cards the other color's next player holds: whoever answers the move being weighed. With two
+ * players, the other player's hand; with partners, the hand of the opponent whose turn comes next.
+ */
+function replyHolds(V) {
+  const other = OTHER[V.mySeat], next = V.upNext;
+  if (next && colorOf(next) === other && V.holds && Number.isFinite(V.holds[next])) return V.holds[next];
+  return V.counts[other].held;
 }
 
 /**
@@ -1648,10 +1885,10 @@ function moveValue(board, seat, card, cell, rules, style = BOT_STYLE.medium, thr
  */
 export function moveOptions(V) {
   const seat = V?.mySeat, hand = V?.hand || [];
-  if (!seat || V.phase !== 'play' || V.turn !== seat || !hand.length) return [];
+  if (!seat || V.phase !== 'play' || !myTurn(V) || !hand.length) return [];
   const rules = V.settings.rules, style = BOT_STYLE.hard, other = OTHER[seat];
   const threats = threatRanks(V, other, style.counting);
-  const holds = Math.max(1, V.counts[other].held);
+  const holds = Math.max(1, replyHolds(V));
   const low = worth(lowest(hand, rules), rules);
   const out = [];
   for (const card of hand) {
