@@ -167,7 +167,7 @@ button.plmark:hover,button.plname:hover{background:color-mix(in srgb,var(--ink) 
 .sharebar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:10px 0 0!important}
 .sharebar .note{margin:0}
 .gains{display:flex;flex-wrap:wrap;gap:6px;margin:14px 0 0!important}
-.gains span{padding:4px 12px;border-radius:99px;background:var(--sun);color:#1b1526;font-weight:600}
+.gains>span{padding:4px 12px;border-radius:99px;background:var(--sun);color:#1b1526;font-weight:600}
 
 /* after a game */
 .standings{width:100%;max-width:480px;border-collapse:collapse;margin-top:16px}
@@ -227,7 +227,7 @@ details.howto:not([open])>summary{margin:0}
   /* a round's result: the place card turns over, then who was who */
   .panel.arrive .placecard{animation:flip .6s ease-out both;animation-delay:calc(var(--age,0s) + .3s)}
   .panel.arrive .rolelist{animation:rise .35s ease-out both;animation-delay:calc(var(--age,0s) + .7s)}
-  .panel.arrive .gains span{animation:pop .5s cubic-bezier(.2,1.6,.4,1) both;animation-delay:calc(var(--age,0s) + 1s)}
+  .panel.arrive .gains>span{animation:pop .5s cubic-bezier(.2,1.6,.4,1) both;animation-delay:calc(var(--age,0s) + 1s)}
   /* a question just asked: the names slide in, the arrow between them first */
   .qline.new>*{animation:slidein .45s ease-out both;animation-delay:var(--age,0s)}
   .qline.new>:nth-child(2){animation-delay:calc(var(--age,0s) + .12s)}.qline.new>:nth-child(3){animation-delay:calc(var(--age,0s) + .24s)}
