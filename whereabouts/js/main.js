@@ -4,7 +4,7 @@
 import * as net from '../../common/net.js';
 import * as rules from './rules.js';
 import { state, render, cleanView, clockText, pageTitle, resultRecord, outsidersOf } from './ui.js';
-import { nextMark } from './notes.js';
+import { nextMark, nextPersonMark, sharedNotes } from './notes.js';
 import { toast } from '../../common/page.js';
 import { startPage } from '../../common/setup.js';
 import { announceMessage } from '../../common/dom.js';
@@ -186,6 +186,14 @@ document.addEventListener('click', (e) => {
       nextMark(state.local, V, place);
       render();
     }
+  } else if (a === 'suspicion' && V?.round) {
+    // a mark on someone in the round, the same: this tab's alone (notes.js)
+    nextPersonMark(state.local, V, b.dataset.id);
+    render();
+  } else if (a === 'share') {
+    // once the round is over, and only if the player asks: their notes, for everyone to see
+    const notes = sharedNotes(state.local, V);
+    if (notes) net.send({ type: 'share', ...notes });
   } else if (a === 'clock') net.send({ type: 'clock', pause: b.dataset.op === 'pause' });
   else if (a === 'calloff') confirmThen('calloff', () => net.send({ type: 'calloff' }));
   else if (a === 'endgame') confirmThen('endgame', () => net.send({ type: 'reset' }));
@@ -196,12 +204,14 @@ document.addEventListener('click', (e) => {
 });
 
 // Folding sections stay open or shut across redraws: the questions so far, the list of places (from round
-// to round too), and the rules during a game. The toggle event doesn't bubble, so it's caught on its way down.
+// to round too), the rules during a game, and each pack's places in the waiting room. The toggle event
+// doesn't bubble, so it's caught on its way down.
 document.addEventListener('toggle', (e) => {
   const el = /** @type {HTMLDetailsElement} */ (e.target);
   if (el.id === 'qlog') state.local.logOpen = el.open;
   else if (el.id === 'placelist') state.local.placesOpen = el.open;
   else if (el.id === 'gamehelp') state.local.helpOpen = el.open;
+  else if (el.id.startsWith('peek-')) state.local.peek = { ...state.local.peek, [el.id.slice(5)]: el.open };
 }, true);
 
 document.addEventListener('submit', (e) => {

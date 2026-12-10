@@ -44,6 +44,9 @@ export interface RoundView {
   myPick: string | null; // … and who you voted for
   suspects: { from: string; to: string }[] | null; // that vote, once counted
   caught: string[] | null; // the outsiders the vote caught, who have a last guess
+  // once the round is over, the notes players chose to show: places they ruled out or thought maybe, and
+  // players they suspected or trusted (null while it's on)
+  shared: ({ id: string } & Shared)[] | null;
   result: {
     place: string;
     outsider: string; // the outsider the round's story is about
@@ -86,6 +89,8 @@ export interface View {
     players: Record<string, { name: string; played: number; won: number; total: number; asOut: number; outWon: number; catches: number }>;
   };
 }
+/** A player's notes as the share action sends them, and as they're kept once shown. */
+export interface Shared { ruledOut: string[]; maybe: string[]; suspect: string[]; trust: string[] }
 /** What the screen remembers in this tab only. */
 export type Local = Record<string, any>;
 export interface PageState { view: View | null; status: string; viewAt: number; local: Local }

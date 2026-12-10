@@ -2,7 +2,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  newGame, addPlayer, act, viewFor, expire, normalizeState, shiftClock, removable, lineUp, placePool, useSavedSettings, nextAsker,
+  newGame, addPlayer, act, viewFor, expire, normalizeState, shiftClock, removable, lineUp, placePool, useSavedSettings, nextAsker, caughtBy,
   MAX_SEATS, MIN_SEATS, MIN_LIST, POINTS, VOTE_SECS, FINAL_SECS, LAST_SECS, TAKEOVER_AFTER, NUDGE_AFTER, NUDGE_EVERY, PASS_AFTER, NEXT_AFTER, STATE_VERSION,
   PAIR_FROM, LOG_MAX,
 } from '../js/rules.js';
@@ -702,6 +702,16 @@ describe('time’s up', () => {
     expire(U, U.deadline);
     assert.equal(U.R.end, 'escaped', 'nobody voted');
   });
+
+  test('caughtBy counts the vote the way the host does, for the page’s close calls too', () => {
+    const ids = ['h', 'p2', 'p3', 'p4'];
+    assert.deepEqual(caughtBy(ids, ['p2'], { h: 'p2', p3: 'p2', p4: 'h' }), ['p2'], 'the outsider alone on top');
+    assert.deepEqual(caughtBy(ids, ['p2'], { h: 'p2', p3: 'p4', p4: 'p2', p2: 'p4' }), [], 'tied with someone else');
+    assert.deepEqual(caughtBy(ids, ['p2'], {}), [], 'no votes');
+    assert.deepEqual(caughtBy(ids, ['p2', 'p3'], { h: 'p2', p4: 'p3' }), ['p2', 'p3'], 'two outsiders tied on top');
+    assert.deepEqual(caughtBy(ids, ['p2'], { h: 'p3', w: 'p2', p4: 'p2' }), [], 'only votes from players in the round count');
+    assert.deepEqual(caughtBy(ids, ['p2'], JSON.parse('{"__proto__": "p2", "h": "p2"}')), ['p2'], 'a doctored key counts for nothing');
+  });
 });
 
 describe('the clock', () => {
@@ -846,12 +856,15 @@ describe('what each player sees', () => {
     const mine = viewFor(S, 'h', T0);
     assert.deepEqual(mine.card, { outside: false, place: S.R.place, role: S.R.roles.h });
     assert.equal(viewFor(S, 'w', T0).card, null);
+    /** Every string in a view: what it says, as opposed to the names of its fields (a role can be "host"). */
+    const said = (x) => (typeof x === 'string' ? [x] : x && typeof x === 'object' ? Object.values(x).flatMap(said) : []);
     for (const id of ['h', 'p2', 'p3', 'w']) {
       const json = JSON.stringify(viewFor(S, id, T0));
       assert.ok(!json.includes('"secrets"'));
       assert.ok(!json.includes('"outsider"'), `${id} isn’t told who the outsider is`);
       assert.ok(!json.includes('"roles"'));
-      for (const pid of ['p3', 'p4']) if (pid !== id) assert.ok(!json.includes(JSON.stringify(S.R.roles[pid])) || S.R.roles[pid] === S.R.roles[id], `${id} sees ${pid}’s role`);
+      const words = said(viewFor(S, id, T0));
+      for (const pid of ['p3', 'p4']) if (pid !== id) assert.ok(!words.includes(S.R.roles[pid]) || S.R.roles[pid] === S.R.roles[id], `${id} sees ${pid}’s role`);
     }
   });
 
@@ -866,6 +879,95 @@ describe('what each player sees', () => {
     assert.equal(r.result.outsider, 'p2');
     assert.deepEqual(r.result.cards.map((c) => c.id).sort(), ['h', 'p3', 'p4']);
     assert.equal(r.accusations[0].no[0], 'p4');
+  });
+});
+
+describe('showing your notes after a round', () => {
+  /** Some notes p3 might have made on a started game's round: two places, and one player each way. */
+  const notesOn = (S) => ({ ruledOut: [S.R.list[1]], maybe: [S.R.place], suspect: ['p2'], trust: ['p4'] });
+
+  test('never while the round is on, nor between rounds: only once its result is up', () => {
+    const S = started(4);
+    const notes = notesOn(S);
+    assert.match(run(S, 'p3', { type: 'share', ...notes }), /once the round is over/, 'during questions');
+    run(S, 'h', { type: 'accuse', id: 'p4' });
+    assert.equal(S.phase, 'accuse');
+    assert.match(run(S, 'p3', { type: 'share', ...notes }), /once the round is over/, 'during a vote');
+    run(S, 'p2', { type: 'vote', yes: false });
+    run(S, 'p3', { type: 'vote', yes: false });
+    expire(S, S.ends);
+    assert.equal(S.phase, 'final');
+    assert.match(run(S, 'p3', { type: 'share', ...notes }), /once the round is over/, 'when time’s up');
+    for (const [from, to] of [['h', 'p2'], ['p3', 'p2'], ['p4', 'p2'], ['p2', 'h']]) run(S, from, { type: 'suspect', id: to });
+    assert.equal(S.phase, 'last');
+    assert.match(run(S, 'p3', { type: 'share', ...notes }), /once the round is over/, 'during the last guess');
+    assert.deepEqual(S.R.shared, {}, 'nothing was kept');
+    assert.equal(viewFor(S, 'h', T0).round.shared, null);
+    run(S, 'p2', { type: 'guess', place: S.R.list.find((p) => p !== S.R.place) });
+    assert.equal(S.phase, 'reveal');
+    assert.equal(run(S, 'p3', { type: 'share', ...notes }), null);
+    // the next round starts with nobody's
+    run(S, 'h', { type: 'next' });
+    assert.deepEqual(S.R.shared, {});
+    assert.equal(viewFor(S, 'p3', T0).round.shared, null);
+    assert.match(run(S, 'p3', { type: 'share', ...notes }), /once the round is over/);
+    // nor in the waiting room, or after a game
+    run(S, 'h', { type: 'reset' });
+    assert.match(run(S, 'p3', { type: 'share', ...notes }), /no round to show notes for/);
+  });
+
+  test('once it’s over, a player in the round shows everyone their notes, put in order', () => {
+    const S = started(4);
+    addPlayer(S, 'w', 'Wren');
+    run(S, 'p2', { type: 'guess', place: S.R.place });
+    const [a, b, c] = S.R.list;
+    assert.equal(run(S, 'p3', { type: 'share', ruledOut: [c, a], maybe: [b], suspect: ['p4', 'p2'], trust: ['h'] }), null);
+    for (const id of ['h', 'p2', 'w']) {
+      assert.deepEqual(viewFor(S, id, T0).round.shared, [{ id: 'p3', ruledOut: [a, c], maybe: [b], suspect: ['p2', 'p4'], trust: ['h'] }], `${id} sees them, in the list’s order and the round’s`);
+    }
+    // any of the lists can be left out; showing them again replaces them
+    assert.equal(run(S, 'p3', { type: 'share', suspect: ['p2'] }), null);
+    assert.deepEqual(S.R.shared.p3, { ruledOut: [], maybe: [], suspect: ['p2'], trust: [] });
+    assert.equal(run(S, 'p2', { type: 'share', maybe: [S.R.place] }), null, 'the outsider too');
+    assert.deepEqual(viewFor(S, 'h', T0).round.shared.map((x) => x.id), ['p2', 'p3'], 'in the round’s order');
+    assert.match(run(S, 'w', { type: 'share', maybe: [a] }), /Only players in the round/);
+  });
+
+  test('the host checks every note: places on that round’s list, other players in it, each once, and no bigger than the round', () => {
+    const S = started(4);
+    run(S, 'p2', { type: 'guess', place: S.R.place });
+    const [a, b] = S.R.list;
+    const off = Object.values(PACKS).flatMap((p) => p.places.map((x) => x.name)).find((p) => !S.R.list.includes(p));
+    for (const [notes, why] of /** @type {[object, RegExp][]} */ ([
+      [{}, /no marks/],
+      [{ ruledOut: [], maybe: [], suspect: [], trust: [] }, /no marks/],
+      [{ ruledOut: [off] }, /places on this round’s list/],
+      [{ maybe: ['nowhere'] }, /places on this round’s list/],
+      [{ ruledOut: [a], maybe: [a] }, /each once/],
+      [{ ruledOut: [a, a] }, /each once/],
+      [{ ruledOut: [a, 7] }, /places on this round’s list/],
+      [{ ruledOut: a }, /can’t be shown/],
+      [{ ruledOut: { [a]: 'out' } }, /can’t be shown/],
+      [{ ruledOut: [...S.R.list, b] }, /can’t be shown/],
+      [{ suspect: ['p3'] }, /other players in this round/],
+      [{ suspect: ['w'] }, /other players in this round/],
+      [{ suspect: ['p2'], trust: ['p2'] }, /each once/],
+      [{ trust: ['h', 'p2', 'p4', 'p2'] }, /can’t be shown/],
+      [{ suspect: [['p2']] }, /other players in this round/],
+      [{ suspect: ['__proto__'] }, /other players in this round/],
+    ])) assert.match(run(S, 'p3', { type: 'share', ...notes }), why, JSON.stringify(notes));
+    assert.deepEqual(S.R.shared, {}, 'nothing refused was kept');
+    assert.equal(run(S, 'p3', { type: 'share', ruledOut: S.R.list.filter((p) => p !== S.R.place), maybe: [S.R.place] }), null, 'every place on the list at most');
+  });
+
+  test('normalizeState fills in a round saved before notes could be shown', () => {
+    const S = started(4);
+    run(S, 'p2', { type: 'guess', place: S.R.place });
+    delete S.R.shared;
+    normalizeState(S);
+    assert.deepEqual(S.R.shared, {});
+    assert.deepEqual(viewFor(S, 'h', T0).round.shared, []);
+    assert.equal(run(S, 'h', { type: 'share', trust: ['p3'] }), null);
   });
 });
 

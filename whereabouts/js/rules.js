@@ -16,7 +16,8 @@
 // viewFor() keeps the round's secrets: it never tells an outsider the place,
 // never tells anyone (the other outsider included) who an outsider is before the
 // round's result (or the moment a vote catches them), and never shows a vote
-// before it's counted.
+// before it's counted. A player's own notes on the round (notes.js) stay in their
+// tab until the round is over, when they can choose to show them (the share action).
 //
 // To add a new action: add a handler to ACTIONS below (return an error string to
 // refuse it), send it from the page with net.send({ type: 'yourAction', ... }),
@@ -193,6 +194,7 @@ export function normalizeState(S) {
   const R = S.R;
   if (R) {
     if (!R.sameAs || typeof R.sameAs !== 'object') R.sameAs = {};
+    if (!R.shared || typeof R.shared !== 'object') R.shared = {}; // saved before notes could be shown
     if (!Array.isArray(R.outs)) R.outs = R.outsider ? [R.outsider] : [];
     delete R.outsider;
     if (!Array.isArray(R.caught)) R.caught = S.phase === 'last' || R.end === 'stolen' || R.end === 'cornered' ? R.outs.slice() : [];
@@ -352,6 +354,9 @@ function startRound(S, now, number) {
     gains: {}, // points this round: id → points
     left: 0, // ms left on the round's clock as it ended
     sameAs: {}, // someone in the round whose points row a newcomer under the same name took: id → their id
+    // the notes players chose to show once the round was over (see the share action): id → { ruledOut,
+    // maybe, suspect, trust }. Nobody's leave their tab before then
+    shared: {},
   };
   for (const id of ids) scoreRow(S, id);
   Object.assign(S, { phase: 'play', paused: false, ends: now + S.settings.minutes * 60000, left: null, voteEnds: null, revealAt: null });
@@ -464,21 +469,31 @@ function countAccusation(S, now) {
 }
 
 /**
- * Counts the vote when time's up. If everyone with the most votes is an outsider (the outsider alone;
- * with two, either one alone or both tied), they're caught, but get one last guess at the place.
- * Anything else (anyone else on top, even in a tie, or no votes) and the outsiders win.
+ * Who the vote when time's up catches: everyone with the most votes, if they're all outsiders (the
+ * outsider alone; with two, either one alone or both tied). Otherwise (anyone else on top, even in a
+ * tie, or no votes) nobody: []. `ids`: the players in the round, whose votes count; `outs`: the
+ * outsiders; `votes`: voter → who they voted for. The page uses it too, for the result's close calls.
+ */
+export function caughtBy(ids, outs, votes) {
+  const n = new Map();
+  for (const id of ids) {
+    const t = has(votes, id) ? votes[id] : null;
+    if (t) n.set(t, (n.get(t) || 0) + 1);
+  }
+  const top = Math.max(0, ...n.values());
+  const leaders = ids.filter((t) => n.get(t) === top);
+  return top > 0 && leaders.every((t) => outs.includes(t)) ? leaders : [];
+}
+
+/**
+ * Counts the vote when time's up. Anyone it catches (see caughtBy) gets one last guess at the place.
+ * If it catches nobody, the outsiders win.
  */
 function countFinal(S, now) {
   const R = S.R;
-  const n = {};
-  for (const id of R.ids) {
-    const t = R.final.votes[id];
-    if (t) n[t] = (n[t] || 0) + 1;
-  }
-  const top = Math.max(0, ...Object.values(n));
-  const leaders = R.ids.filter((t) => n[t] === top);
+  const leaders = caughtBy(R.ids, R.outs, R.final.votes);
   R.final.counted = true;
-  if (top > 0 && leaders.every((t) => R.outs.includes(t))) {
+  if (leaders.length) {
     R.caught = leaders;
     // nobody left to make the last guess
     if (leaders.every((t) => away(S, t, now))) return endRound(S, 'cornered', now, { lead: leaders[0] });
@@ -618,6 +633,35 @@ export function askable(S, id) {
   const here = R.ids.filter((x) => x !== id && S.players[x]?.online);
   const others = here.filter((x) => x !== R.q.from);
   return others.length ? others : here;
+}
+
+// What a player's shown notes hold (see the share action): places they ruled out or thought maybe, and
+// players in the round they suspected or trusted.
+const SHARE_LISTS = { ruledOut: 'places', maybe: 'places', suspect: 'people', trust: 'people' };
+
+/**
+ * A player's notes as the share action sends them ({ ruledOut, maybe: [places], suspect, trust: [ids] },
+ * any of them), checked and put in the list's and the round's order; or why they can't be shown. Every
+ * place must be on that round's list, and every player someone else in the round, each once at most, so
+ * nothing sent can be bigger than the round itself.
+ */
+function shareOf(R, id, a) {
+  const notes = {};
+  const seen = { places: new Set(), people: new Set() };
+  for (const [k, kind] of Object.entries(SHARE_LISTS)) {
+    const sent = a[k] ?? [];
+    const all = kind === 'places' ? R.list : R.ids.filter((x) => x !== id);
+    if (!Array.isArray(sent) || sent.length > all.length) return 'Those notes can’t be shown.';
+    for (const x of sent) {
+      if (typeof x !== 'string' || !all.includes(x) || seen[kind].has(x)) {
+        return kind === 'places' ? 'Only places on this round’s list can be shown, each once.' : 'Only other players in this round can be shown, each once.';
+      }
+      seen[kind].add(x);
+    }
+    notes[k] = all.filter((x) => sent.includes(x));
+  }
+  if (!seen.places.size && !seen.people.size) return 'You made no marks to show.';
+  return notes;
 }
 
 // ---------------------------------------------------------------- actions
@@ -788,6 +832,18 @@ const ACTIONS = {
     endRound(S, 'void', now);
   },
 
+  // Once the round is over, a player in it shows everyone the notes they made during it (the page keeps
+  // them: notes.js): { ruledOut, maybe: [places], suspect, trust: [ids] }. Never while a round is on:
+  // they could give the place, or an outsider, away. Showing them again replaces them.
+  share(S, a, { id, R, phase, inRound }) {
+    if (LIVE.includes(phase)) return 'Notes can be shown once the round is over.';
+    if (phase !== 'reveal') return 'There’s no round to show notes for.';
+    if (!inRound) return 'Only players in the round show their notes.';
+    const notes = shareOf(R, id, a);
+    if (typeof notes === 'string') return notes;
+    R.shared[id] = notes;
+  },
+
   // After a round's result: the next round, or the game's result after the last. The host can move on
   // at once; anyone who played the round, once the result has been up a little while.
   next(S, a, { R, phase, isHost, inRound, now }) {
@@ -914,6 +970,8 @@ export function viewFor(S, id, now = Date.now()) {
       // the outsiders the vote caught, who now have a last guess; with two outsiders and one caught,
       // the other stays hidden until the result
       caught: ph === 'last' ? R.caught : null,
+      // the notes players chose to show, once the round is over (see share): never before
+      shared: ph === 'reveal' ? R.ids.filter((pid) => has(R.shared, pid)).map((pid) => ({ id: pid, ...R.shared[pid] })) : null,
       result: ph === 'reveal'
         ? {
           place: R.place,
