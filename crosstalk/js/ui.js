@@ -725,11 +725,15 @@ function decodeVerdict(t, r, code) {
   return `${r.late ? 'Time ran out. ' : ''}${TN[t]} guessed ${code(r.decode)}. One fumble.`;
 }
 
-/** What a round's result says about the other team's go at intercepting team t's code, as plain text (see decodeVerdict). */
-function interceptVerdict(t, r, code) {
+/**
+ * What a round's result says about team t's go at intercepting the other team's code (`ro`, that code's
+ * RoundResult), as plain text (see decodeVerdict). It names the code, as it's on team t's card, beside
+ * team t's own code.
+ */
+function interceptVerdict(t, ro, code) {
   const o = OPP[t];
-  if (!r.intercept) return `${TN[o]} couldn’t intercept in round 1.`;
-  return r.icpOk ? `${TN[o]} intercepted it! One intercept for ${TN[o]}.` : `${TN[o]} guessed ${code(r.intercept)} and missed.`;
+  if (!ro.intercept) return `${TN[t]} couldn’t intercept in round 1.`;
+  return ro.icpOk ? `${TN[t]} intercepted ${TN[o]}’s code! One intercept for ${TN[t]}.` : `${TN[t]} guessed ${code(ro.intercept)} for ${TN[o]}’s code and missed.`;
 }
 
 /** A code as screen readers hear it: "3, 1, 4", with "blank" for a number nobody picked. */
@@ -738,14 +742,15 @@ const spokenCode = (code) => code.map((d) => d || 'blank').join(', ');
 function resultCard(/** @type {View} */ V, t) {
   const r = V.result[t], words = V.teams[t].words;
   const clues = r.clues.map((c, i) => `<li><b>${esc(r.code[i])}</b>${esc(c)}${words ? ` <small>(${esc(words[r.code[i] - 1])})</small>` : ''}</li>`);
-  // Each line's mark agrees with its words, the same for everyone: ✓ when the guess was right, ✗ when
-  // it missed. Marking good news for the reader instead put a ✓ by "Cobalt … missed" on Coral's
-  // screens, which read as a mistake.
-  const intercepted = interceptVerdict(t, r, codeText);
+  // A team's card says only what that team did: decoding its own code, then its go at the other
+  // team's. Each line's mark agrees with its words, the same for everyone: ✓ when the guess was
+  // right, ✗ when it missed. (Marking good news for the reader put a ✓ by "Cobalt … missed".)
+  const ro = V.result[OPP[t]];
+  const icp = ro ? `<p class="${ro.intercept ? (ro.icpOk ? 'ok' : 'bad') : 'mute'}">${ro.intercept ? `${ro.icpOk ? '✓' : '✗'} ` : ''}${interceptVerdict(t, ro, codeText)}</p>` : '';
   return `<div class="res t${t}"><h3>${TN[t]}’s code<small>Clues by ${esc(nameOf(V, r.enc))}</small></h3>
     ${ticket(r.code, null, true)}<ul class="rclues">${clues.join('')}</ul>
     <p class="${r.decOk ? 'ok' : 'bad'}">${r.decOk ? '✓' : '✗'} ${decodeVerdict(t, r, codeText)}</p>
-    <p class="${r.intercept ? (r.icpOk ? 'ok' : 'bad') : 'mute'}">${r.intercept ? `${r.icpOk ? '✓' : '✗'} ` : ''}${intercepted}</p></div>`;
+    ${icp}</div>`;
 }
 
 /**
@@ -764,7 +769,9 @@ export function spokenResults(/** @type {View} */ V) {
   for (const t of order) {
     const r = V.result[t];
     if (!r) continue;
-    parts.push(`${TN[t]}’s code was ${spokenCode(r.code)}, with clues by ${nameOf(V, r.enc)}.`, decodeVerdict(t, r, spokenCode), interceptVerdict(t, r, spokenCode));
+    // as on the cards: each team's code and what that team did, its go at the other team's code included
+    const ro = V.result[OPP[t]];
+    parts.push(`${TN[t]}’s code was ${spokenCode(r.code)}, with clues by ${nameOf(V, r.enc)}.`, decodeVerdict(t, r, spokenCode), ro ? interceptVerdict(t, ro, spokenCode) : '');
   }
   if (V.reason) parts.push(V.reason);
   return parts.join(' ');

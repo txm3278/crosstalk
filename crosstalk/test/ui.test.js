@@ -917,11 +917,14 @@ describe('Crosstalk screens: keeping your place, waits, and the end of a game', 
       (k === 'B' ? O : [O[1], O[0], O[2]]).forEach((v, i) => act(S, g, { type: 'pick', k: 'intercept', i, v }));
       assert.equal(act(S, g, { type: 'lock' }), null);
     }
-    // Cobalt, Coral and someone watching all see the intercept as a ✓ and the miss as a ✗
+    // Cobalt, Coral and someone watching all see the intercept as a ✓ and the miss as a ✗,
+    // each on the card of the team that tried it, after that team's own decoding
     addPlayer(S, 'w', 'Jo');
     for (const who of ['p2', 'h', 'w']) {
-      assert.match(draw(S, who), /<p class="ok">✓ Cobalt intercepted it! One intercept for Cobalt\.<\/p>/);
-      assert.match(page(), /<p class="bad">✗ Coral guessed [\d·]+ and missed\.<\/p>/);
+      const html = draw(S, who);
+      const card = (t) => html.slice(html.indexOf(`<div class="res t${t}">`)).split('<div class="res ')[1];
+      assert.match(card('B'), /<p class="ok">✓ Cobalt decoded it\.<\/p>\s*<p class="ok">✓ Cobalt intercepted Coral’s code! One intercept for Cobalt\.<\/p>/);
+      assert.match(card('A'), /<p class="ok">✓ Coral decoded it\.<\/p>\s*<p class="bad">✗ Coral guessed [\d·]+ for Cobalt’s code and missed\.<\/p>/);
     }
   });
 
@@ -1138,8 +1141,8 @@ describe('Crosstalk screens: progress, away, captains, naming, the replay and th
     playThrough(S);
     const said = spokenResults(look(S, 'p2'));
     const code = (t) => S.teams[t].code.join(', ');
-    assert.equal(said, `Round 1 results. Cobalt’s code was ${code('B')}, with clues by Pat. Cobalt decoded it. Coral couldn’t intercept in round 1. `
-      + `Coral’s code was ${code('A')}, with clues by Host. Coral decoded it. Cobalt couldn’t intercept in round 1.`);
+    assert.equal(said, `Round 1 results. Cobalt’s code was ${code('B')}, with clues by Pat. Cobalt decoded it. Cobalt couldn’t intercept in round 1. `
+      + `Coral’s code was ${code('A')}, with clues by Host. Coral decoded it. Coral couldn’t intercept in round 1.`);
     draw(S, 'p2');
     // what render() announced: dom.js keeps one live region, which the stand-in for the page hands out for every new element
     assert.equal(globalThis.document.createElement('div').textContent, said, 'what render() announces');
