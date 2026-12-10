@@ -10,7 +10,7 @@ import {
   showDock, hideDock, dockShown,
 } from '../overlays.js';
 import { toast } from '../page.js';
-import { MARKS } from '../profile.js';
+import { MARKS, MARK_COLUMNS } from '../profile.js';
 
 const tick = (ms) => {
   for (let i = 0; i < ms; i++) mock.timers.tick(1);
@@ -148,7 +148,7 @@ describe('the symbol picker', () => {
     press('ArrowRight');
     assert.equal(at(), 1);
     press('ArrowDown');
-    assert.equal(at(), 5);
+    assert.equal(at(), 1 + MARK_COLUMNS, 'down a row');
     press('ArrowUp');
     press('ArrowUp');
     assert.equal(at(), 1, 'the top row stays put going up');
