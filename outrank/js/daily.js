@@ -72,10 +72,16 @@ export function dailyResults(now = Date.now(), store = local) {
  * Keeps how a daily deal went, if it's this browser's first result for that
  * date: a deal can be played again, but only the first try is anything to
  * compare. Only the latest DAILY_KEEP days are kept. Returns whether it was.
+ * Only a date from yesterday to tomorrow on this device is kept. The date
+ * comes from the host, whose calendar can be a day either side of this one
+ * across time zones (or who started the deal just before midnight), but no
+ * more: a host whose page had been changed could otherwise fill this browser
+ * with results for days its player never played, and a run to go with them.
  */
 export function noteDaily(date, result, now = Date.now(), store = local) {
   const r = cleanResult(result);
-  if (!r || !realDay(date) || date > shiftDay(dayKey(now), 1)) return false;
+  const today = dayKey(now);
+  if (!r || !realDay(date) || date < shiftDay(today, -1) || date > shiftDay(today, 1)) return false;
   const all = dailyResults(now, store);
   if (all[date]) return false;
   all[date] = r;
@@ -127,7 +133,7 @@ export function dailyResultOf(V) {
 
 // ---------------------------------------------------------------- a friend's copied result
 
-const MAX_PASTE = 2000; // a result is a few hundred characters
+export const MAX_PASTE = 2000; // a result is a few hundred characters (the paste boxes' maxlength too)
 const SQUARES = { '🟥': 'R', '⬛': 'B', '⬜': '.' };
 const ROW = new RegExp(`^(?:🟥|⬛|⬜){${SIZE}}$`, 'u');
 // "Beat the Hard bot, 14 spaces to 11.", "Ana lost to the Hard bot, …" (someone else copied it), "Resigned to the
@@ -145,11 +151,13 @@ const OUTCOME_OF = { beat: 'won', 'drew with': 'draw', 'lost to': 'lost', 'resig
  */
 export function readDaily(text) {
   const no = (error) => ({ result: null, error });
-  const all = typeof text === 'string' ? text : '';
+  // some chat apps and mail turn spaces into non-breaking ones, which the patterns below wouldn't match
+  const all = typeof text === 'string' ? text.replace(/\u00a0/g, ' ') : '';
   if (!all.trim()) return no('Paste a friend’s copied result first.');
   if (all.length > MAX_PASTE) return no('That’s too long to be one daily deal result. Paste just the one.');
-  // chat apps can add a mark asking for the colored version of a square, and spaces around the lines
-  const lines = all.replace(/️/g, '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  // chat apps can add a mark asking for the colored version of a square, and spaces around the lines; a quoted
+  // reply puts ">" (or "> >", quoting a quote) in front of each line
+  const lines = all.replace(/️/g, '').split(/\r?\n/).map((l) => l.replace(/^[\s>]+/, '').trim()).filter(Boolean);
   const heads = lines.filter((l) => /outrank daily deal/i.test(l));
   if (!heads.length) return no('That isn’t an Outrank daily deal result. One starts with “Outrank daily deal”.');
   if (heads.length > 1) return no('That has more than one result in it. Paste one at a time.');

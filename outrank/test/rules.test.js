@@ -1962,6 +1962,37 @@ describe('winner stays on', () => {
     assert.deepEqual([S.streak.id, S.ended], [null, { n: 3, id: 'h', name: 'Host' }]);
   });
 
+  test('a run counts games or matches: switching between them starts it again, a new match length doesn’t', () => {
+    const S = lobby();
+    ok(S, 'h', { type: 'settings', stayOn: true });
+    const hostWins = () => {
+      ok(S, 'h', { type: 'start' });
+      ok(S, 'b', { type: 'resign' });
+    };
+    for (let i = 0; i < 3; i++) hostWins();
+    assert.deepEqual(S.streak, { id: 'h', n: 3 });
+    // three games won aren't three matches
+    ok(S, 'h', { type: 'settings', bestOf: 3 });
+    assert.deepEqual([S.streak, viewFor(S, 'b').streak], [{ id: null, n: 0 }, null]);
+    // a match won is one in a row; best of 5 instead still counts matches, so the run goes on
+    for (let i = 0; i < 2; i++) hostWins();
+    assert.deepEqual([S.match.champ, S.streak], ['h', { id: 'h', n: 1 }]);
+    ok(S, 'h', { type: 'settings', bestOf: 5 });
+    assert.deepEqual(S.streak, { id: 'h', n: 1 });
+    // other settings leave it alone, and back to single games it starts again
+    ok(S, 'h', { type: 'settings', rules: 'cutoff', timer: 30, tiebreak: true });
+    assert.deepEqual(S.streak, { id: 'h', n: 1 });
+    ok(S, 'h', { type: 'settings', bestOf: 1 });
+    assert.deepEqual(S.streak, { id: null, n: 0 });
+    // a run of games that's just been ended goes from the result too, rather than be told as matches
+    for (let i = 0; i < 3; i++) hostWins();
+    ok(S, 'h', { type: 'start' });
+    ok(S, 'h', { type: 'resign' }); // Bo ends it
+    assert.deepEqual([S.streak, viewFor(S, 'w').ended], [{ id: 'b', n: 1 }, { n: 3, id: 'h', name: 'Host' }]);
+    ok(S, 'h', { type: 'settings', bestOf: 3 });
+    assert.deepEqual([S.streak, S.ended, viewFor(S, 'w').ended], [{ id: null, n: 0 }, null, null]);
+  });
+
   test('a run that ended, in a game saved before runs were noted, loads as nothing', () => {
     const S = queued();
     delete S.ended;

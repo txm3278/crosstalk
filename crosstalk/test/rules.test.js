@@ -2011,6 +2011,55 @@ describe('back when you act', () => {
     assert.deepEqual(viewFor(S, enc).myBack, { n: 2, why: 'clue' });
   });
 
+  test('locking in says you’re back: the team’s answers, its guesses in the tiebreak, and its go at naming the other team’s words', () => {
+    // the answers, for a round
+    const S = guessing(started());
+    const mate = guesser(S, 'A');
+    S.teams.A.code.forEach((v, i) => ok(S, mate, { type: 'pick', k: 'decode', i, v }));
+    ok(S, mate, { type: 'away', away: true });
+    ok(S, mate, { type: 'lock' });
+    assert.deepEqual([away(S, mate), viewFor(S, mate).myBack], [false, { n: 1, why: 'lock' }]);
+    // the guesses at the other team's words, in the tiebreak
+    const T = atTiebreak();
+    ok(T, 'p3', { type: 'away', away: true });
+    ok(T, 'p3', { type: 'tb', words: ['a', '', '', ''] });
+    assert.deepEqual([away(T, 'p3'), viewFor(T, 'p3').myBack], [false, { n: 1, why: 'tb' }]);
+    // after a game, naming the other team's words, or skipping that
+    const G = started();
+    playRound(G);
+    moveOn(G);
+    for (let i = 0; i < 2; i++) {
+      playRound(G, { intercept: { A: true, B: false } });
+      moveOn(G);
+    }
+    assert.equal(G.phase, 'over');
+    for (const id of ['p3', 'p4']) ok(G, id, { type: 'away', away: true });
+    ok(G, 'p3', { type: 'name', words: ['a', '', '', ''] });
+    ok(G, 'p4', { type: 'name', skip: true });
+    for (const id of ['p3', 'p4']) assert.deepEqual([away(G, id), viewFor(G, id).myBack], [false, { n: 1, why: 'name' }], id);
+  });
+
+  test('an empty message, or a count of clues from anyone but the encryptor, doesn’t: nobody did anything', () => {
+    const S = started();
+    addPlayer(S, 'w', 'Jo'); // watching
+    const enc = S.teams.A.enc, mate = guesser(S, 'A');
+    for (const id of [mate, 'w', 'p2']) ok(S, id, { type: 'away', away: true });
+    const said = S.chat.length + S.teams.A.chat.length, written = S.teams.A.written;
+    // not refused (the page isn't told off), but nothing changes, and nobody is brought back
+    ok(S, mate, { type: 'chat', ch: 'team', text: '   ' });
+    ok(S, 'w', { type: 'chat', ch: 'all', text: '' });
+    ok(S, mate, { type: 'progress', n: 2 }); // Coral's encryptor is someone else
+    ok(S, 'w', { type: 'progress', n: 1 }); // watching
+    ok(S, 'p2', { type: 'progress', n: 3 }); // on Cobalt, which has an encryptor of its own
+    assert.deepEqual([S.chat.length + S.teams.A.chat.length, S.teams.A.written], [said, written]);
+    for (const id of [mate, 'w', 'p2']) assert.deepEqual([away(S, id), viewFor(S, id).myBack], [true, null], id);
+    // the encryptor's own count, arriving just after their clues went, still does: they were typing
+    ok(S, enc, { type: 'clues', clues: ['zqa', 'zqb', 'zqc'] });
+    ok(S, enc, { type: 'away', away: true });
+    ok(S, enc, { type: 'progress', n: 3 });
+    assert.deepEqual([away(S, enc), viewFor(S, enc).myBack], [false, { n: 1, why: 'clue' }]);
+  });
+
   test('not what the page sends on its own, nor a refused action, nor anything else', () => {
     const S = started();
     const enc = S.teams.A.enc, mate = guesser(S, 'A');

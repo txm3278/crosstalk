@@ -265,8 +265,8 @@ describe('random games', () => {
     const has = (key, kind) => assert.ok(reached.get(key)?.has(kind), `no view held ${key} as ${kind}`);
     has('written', 'number');
     has('away', 'boolean');
-    has('myBack', 'object'); // someone away who picked a number, chatted or wrote clues
-    has('why', 's:chat');
+    has('myBack', 'object'); // someone away who picked a number, locked in, named the other team's words, chatted or wrote clues
+    for (const why of ['chat', 'lock', 'name']) has('why', `s:${why}`);
     has('named', 'object');
     has('skip', 'boolean');
     has('missed', 'boolean');

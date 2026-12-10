@@ -93,8 +93,9 @@ export interface View {
   };
   asks: { id: string; team: TeamKey }[] | null;
   myAsk: TeamKey | null;
-  // picking a number, chatting or writing clues brought you back from being away: how many times so far, and why the last time
-  myBack: { n: number; why: 'pick' | 'chat' | 'clue' } | null;
+  // picking a number, locking in, naming the other team's words, chatting or writing clues brought you back from
+  // being away: how many times so far, and why the last time (BACK_ON in rules.js)
+  myBack: { n: number; why: 'pick' | 'lock' | 'tb' | 'name' | 'chat' | 'clue' } | null;
   myPred: Record<TeamKey, Code> | null; // someone watching: their own guesses at both codes this round
   predRound: { id: string; okA: boolean | null; okB: boolean | null }[] | null; // at the results: how the people watching did (null: no guess)
   predTally: { id: string; name: string; right: number; tried: number }[] | null; // this game's codes guessed by people watching

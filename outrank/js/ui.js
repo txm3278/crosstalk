@@ -15,7 +15,7 @@ import { MARKS, markHtml, myMarkButton } from '../../common/profile.js';
 import { lookHtml } from '../../common/looking.js';
 import { moveRoomBox } from '../../common/games.js';
 import { CONFIRM_KEY } from './keys.js';
-import { dailyResults, dailyResultOf, dailyRuns } from './daily.js';
+import { dailyResults, dailyResultOf, dailyRuns, MAX_PASTE } from './daily.js';
 
 /** @import { View, PageState } from './types.d.ts' */
 /** @type {PageState} */
@@ -318,15 +318,17 @@ function header(/** @type {View} */ V) {
 /**
  * Winner stays on: the run of wins of whoever holds the table, in their
  * color's box in the header (`ids`: who plays that color, or played it in the
- * game just finished), from two wins up. A longer run pops in, but not on a
- * first view. Not during the daily deal, which isn't part of the run.
+ * game just finished), from two wins up. It pops in as it reaches two and as
+ * it grows, but not on a first view. Not during the daily deal, which isn't
+ * part of the run.
  */
 function runTag(/** @type {View} */ V, ids) {
-  const r = V.streak;
-  if (!V.settings.stayOn || !r || V.daily || !ids.includes(r.id)) return '';
-  const n = Math.min(999, Math.floor(r.n) || 0);
-  if (n < 2) return '';
-  const pop = fresh(state.local, 'run', `${r.id}:${n}`, { ms: 900 });
+  const r = V.settings.stayOn && !V.daily ? V.streak : null;
+  const n = r ? Math.min(999, Math.floor(r.n) || 0) : 0;
+  // noted at every count, none and one too, and the same in both colors' boxes, so the first run to reach two
+  // pops in just as later ones do (fresh in dom.js)
+  const pop = fresh(state.local, 'run', r && n >= 2 ? `${r.id}:${n}` : '', { ms: 900 });
+  if (!r || n < 2 || !ids.includes(r.id)) return '';
   const what = `${n} ${V.settings.bestOf > 1 ? 'matches' : 'games'} in a row`;
   // with partners the pair's run, you first if it's yours
   const people = [r.id, r.mate && V.players[r.mate] ? r.mate : null].filter(Boolean).sort((a, b) => +(b === V.me) - +(a === V.me));
@@ -336,22 +338,37 @@ function runTag(/** @type {View} */ V, ids) {
 
 /**
  * Winner stays on, after a game that ended a run of wins (RUN_TO_END or more):
- * who ended whose. Whoever ended it gets confetti as it happens, though not on
- * a first view (see render).
+ * who ended whose, as plain text ('' if it didn't), to be escaped where it's
+ * drawn. Screen readers hear it with the result's heading (see render). A run
+ * counts matches when matches are being played, as in the header (runTag): the
+ * host going from one to the other starts the count again (rules.js).
  */
-function runEnded(/** @type {View} */ V) {
+export function runEndedText(/** @type {View} */ V) {
   const e = V.ended;
   if (!e || !V.final || (V.winner !== 'R' && V.winner !== 'B')) return '';
   const n = Math.max(1, Math.min(999, Math.floor(e.n) || 1));
-  const name = (id, fallback) => esc(V.players[id]?.name || fallback || 'Someone');
+  const name = (id, fallback) => V.players[id]?.name || fallback || 'Someone';
   const mine = e.id === V.me || e.mate === V.me;
   const whose = mine ? (e.mate ? 'your pair’s' : 'your') : `${name(e.id, e.name)}${e.mate ? ` and ${name(e.mate, e.mateName)}` : ''}’s`;
   const won = myColor(V) === V.winner;
-  const f = state.local.runFresh;
   // who ended it: with partners both, you first if it was you
   const by = spotsShown(V).filter((s) => colorOf(s) === V.winner).sort((a, b) => +(seatId(V, b) === V.me) - +(seatId(V, a) === V.me));
-  const text = `${esc(by.map((s) => whoPlays(V, s)).join(' and '))} ended ${whose} run of ${n} ${V.match?.champ ? 'matches' : 'games'} in a row${won ? '!' : '.'}`;
-  return `<span class="runover${f ? ' new' : ''}"${f ? f.style : ''}>${won && f ? confetti() : ''}${text}</span>`;
+  return `${by.map((s) => whoPlays(V, s)).join(' and ')} ended ${whose} run of ${n} ${V.settings.bestOf > 1 ? 'matches' : 'games'} in a row${won ? '!' : '.'}`;
+}
+
+/**
+ * What screen readers hear after a redraw (render() passes it to announce() in
+ * dom.js, which speaks only when it changes): the panel's heading, and with a
+ * result, the run of wins the game ended, if it did (runEndedText).
+ */
+export const spokenText = (/** @type {View} */ V, heading = '') => [heading, V.phase === 'over' ? runEndedText(V) : ''].filter(Boolean).join(' ');
+
+/** The line for runEndedText. Whoever ended the run gets confetti as it happens, though not on a first view (see render). */
+function runEnded(/** @type {View} */ V) {
+  const text = runEndedText(V);
+  if (!text) return '';
+  const f = state.local.runFresh;
+  return `<span class="runover${f ? ' new' : ''}"${f ? f.style : ''}>${myColor(V) === V.winner && f ? confetti() : ''}${esc(text)}</span>`;
 }
 
 // ---------------------------------------------------------------- match
@@ -1636,7 +1653,7 @@ function compareBox(/** @type {View} */ V) {
   const open = L.cmpOpen === V.gameId;
   return `<details class="recap cmpbox" id="cmpbox"${open ? ' open' : ''}><summary id="cmpsum">Compare with a friend’s result</summary>
     <p class="mute">Paste the result a friend copied after the same day’s deal: their final board and accuracy go beside yours.</p>
-    <textarea id="cmppaste" rows="4" data-keep aria-label="A friend’s copied result" placeholder="Outrank daily deal, …">${esc(L.cmppaste || '')}</textarea>
+    <textarea id="cmppaste" rows="4" maxlength="${MAX_PASTE}" data-keep aria-label="A friend’s copied result" placeholder="Outrank daily deal, …">${esc(L.cmppaste || '')}</textarea>
     <div class="actions"><button class="btn ghost sm" data-act="compare">Compare</button></div>${found ? compareFound(found, found.result ? myDaily(found.result.date) : null) : ''}</details>`;
 }
 
@@ -1759,15 +1776,17 @@ const howTo = (/** @type {View} */ V) => `<section class="card howto"><h3 class=
 
 /**
  * Who wins at the end, under the rules and tiebreak in play. Under "Cut-off
- * spaces don’t score" the spaces that count are already the linked ones, so a
+ * spaces don't score" the spaces that count are already the linked ones, so a
  * tie goes straight to the discards.
  */
 function endText(/** @type {View['settings']} */ s) {
   const cutoff = s.rules === 'cutoff';
   const most = cutoff ? 'most spaces still linked to home wins: cut-off spaces don’t count' : 'most spaces wins';
   const tie = !s.tiebreak ? 'A tie is a draw.' : cutoff ? 'On a tie, fewest discards.' : 'On a tie, most spaces linked to home, then fewest discards.';
-  // winner stays on: what happens to the seats after the game
-  const stay = s.stayOn ? ` Then the ${s.partners ? 'losing pair’s seats go' : 'loser’s seat goes'} to the next in line${s.bestOf > 1 ? ', once a match is won' : ''}. The header shows the winner’s run of wins, and whoever ends a run of three or more gets confetti.` : '';
+  // winner stays on: what happens to the seats after the game, and what starts a run of wins again (rules.js)
+  const stay = s.stayOn
+    ? ` Then the ${s.partners ? 'losing pair’s seats go' : 'loser’s seat goes'} to the next in line${s.bestOf > 1 ? ', once a match is won' : ''}. The header shows the winner’s run of wins, and whoever ends a run of three or more gets confetti. A win by the bot, the winner leaving the table, a change to the number of players, or a switch between single games and matches starts the run again.`
+    : '';
   return `When ${s.partners ? 'both colors' : 'both'} run out of cards, ${most}. ${tie}${stay}`;
 }
 
@@ -1899,6 +1918,9 @@ export function render() {
   // looking back is during one game only; a new game, or its end, takes the player back to it
   if (V.phase !== 'play' || L.catchupGame !== V.gameId) L.catchup = null;
   L.catchupGame = V.gameId;
+  // a friend's result pasted after one daily deal isn't for the next one: a new game empties the box (compareBox)
+  if (L.cmpGame !== V.gameId) L.cmppaste = '';
+  L.cmpGame = V.gameId;
   if ((L.matchAsk != null || L.playersAsk != null) && !(isHost(V) && matchUnderWay(V) && (V.phase === 'lobby' || V.phase === 'over'))) L.matchAsk = L.playersAsk = null;
   // a new phase closes any pile left open, so it can't pop up again by itself in a later game
   if (L.pilePhase !== undefined && L.pilePhase !== V.phase) L.pile = null;
@@ -1944,7 +1966,7 @@ export function render() {
 
   // a played card's space or a placed card's button is gone: move on to your hand, or the next button
   restoreFocus(focus, '#game .hand button.hcard:not([disabled]), #game .panel .actions button:not([disabled])');
-  announce($('#game .panel h2')?.textContent);
+  announce(spokenText(V, $('#game .panel h2')?.textContent));
   const newLog = $('#chatlog');
   if (newLog) newLog.scrollTop = chatAtBottom ? newLog.scrollHeight : chatAt;
   if (arrive && arrive.age === 0 && V.phase === 'over') countUp();

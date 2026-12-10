@@ -1321,7 +1321,8 @@ const ACTIONS = {
   // true | false }. A new match length starts a new match: while one is under way, that takes { endMatch:
   // true } as well, so a score isn't wiped without the host saying so. A turn timer and a time bank don't go
   // together: choosing one turns the other off. Turning winner stays on off empties the line. Partners (four
-  // players, two to a color) or not changes who sits down: see setPartners.
+  // players, two to a color) or not changes who sits down: see setPartners. A run of wins counts games or
+  // matches, so going from one to the other starts it again.
   settings(S, a, { isHost, phase }) {
     if (!isHost) return 'Only the host can change the settings.';
     if (phase !== 'lobby' && phase !== 'over') return 'Change the settings between games.';
@@ -1339,9 +1340,13 @@ const ACTIONS = {
       return newLength ? 'A match is under way. End it first, or keep its length.' : 'A match is under way. End it first, then change the number of players.';
     }
     if (newLength || newPlayers) S.match = null;
+    // three games won in a row aren't three matches: from single games to matches or back, the run starts again,
+    // and a run just ended goes from the result too, since it was counted in the other
+    const newCount = newLength && (a.bestOf > 1) !== (S.settings.bestOf > 1);
     for (const k of ['tiebreak', 'rules', 'timer', 'bank', 'bestOf', 'stayOn']) if (a[k] !== undefined) S.settings[k] = a[k];
     if (a.timer > 0) S.settings.bank = 0;
     if (a.bank > 0) S.settings.timer = 0;
+    if (newCount) Object.assign(S, { streak: noStreak(), ended: null });
     if (newPlayers) setPartners(S, a.partners);
     if (!S.settings.stayOn) Object.assign(S, { line: [], streak: noStreak() });
   },
