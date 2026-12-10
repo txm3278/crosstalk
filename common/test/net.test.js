@@ -471,6 +471,20 @@ describe('host hand-off', () => {
     assert.ok(!P.toasts.some((m) => /You’re the host/.test(m)), 'Pat never had it');
   });
 
+  test('a leaving host hands the game to someone looking at the page before someone whose page is out of sight', async () => {
+    const { H, P, W } = await withWes();
+    P.net.lookAway(true); // Pat's phone is in a pocket, but still answers for now
+    tick(5);
+    P.net.send({ type: 'chat', text: 'brb' }); // and Pat was heard from last
+    tick(5);
+    assert.equal(H.view.players[P.view.me].elsewhere, true);
+    H.net.leaveRoom();
+    tick(10); // everyone answers the check
+    assert.equal(handingTo(H), 'Wes');
+    tick(3000);
+    assert.equal(W.view.host, W.view.me, 'Wes has the game');
+  });
+
   test('a leaving host whose players all go unanswered hands the game to the first anyway, as before', async () => {
     const { H } = await withWes();
     const host = findPeer(roomPeer);
@@ -1013,6 +1027,26 @@ describe('the heads-up before the room moves', () => {
     assert.equal(P.offs, 1);
     assert.equal(W.offs, 1);
     assert.equal(H.net.moveRoomNow(), false);
+  });
+
+  test('a host who leaves calls the move off as the check before the hand-off starts, and the room can’t move during it', async () => {
+    const { H, P, W } = await three();
+    const [patPeer] = linkedPeers(findPeer(roomPeer)); // Pat joined first
+    P.net.send({ type: 'chat', text: 'ready' }); // Pat was heard from last, so the check waits for Pat first
+    tick(5);
+    H.net.moveRoom('crosstalk/', 'NEWRM', 5000);
+    tick(4500);
+    goQuiet(patPeer); // Pat's answer won't come, so the check runs its whole second
+    H.net.leaveRoom();
+    assert.match(H.status, /Handing the game on/);
+    tick(10);
+    assert.deepEqual([H.offs, W.offs], [1, 1], 'called off at once, on the host’s page and the others’');
+    tick(600); // the heads-up's time comes during the check
+    assert.equal(H.net.moveRoomNow(), false);
+    assert.equal(H.net.moveRoom('crosstalk/', 'NEWRM', 0), null, 'and no new move can start');
+    tick(3000);
+    assert.deepEqual(W.goes, [], 'nobody is taken anywhere');
+    assert.equal(W.view.host, W.view.me, 'Wes has the game');
   });
 
   test('a game starting during the heads-up calls the move off, on the host’s page and everyone’s', async () => {

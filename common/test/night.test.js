@@ -259,6 +259,23 @@ describe('names the host joins into one person', () => {
     assert.deepEqual(behind.joins, [{ name: 'Sammy', as: 'Sam' }]);
   });
 
+  test('a join or an undo dated far ahead (a changed host’s doing) is left out, so it can’t outlast the ones after it', () => {
+    const n = night();
+    // as a hand-off or a saved room could bring it: Sammy's join undone, at a time so far ahead that adding to it changes nothing
+    const far = /** @type {any} */ (cleanNight({ ...n, joined: [{ name: 'Sammy', as: '', at: 1e300 }] }, 4000));
+    assert.equal(far.joined, undefined);
+    const j = /** @type {any} */ (joinNames(far, 'Sammy', 'Sam', 4000));
+    assert.deepEqual(j.joins, [{ name: 'Sammy', as: 'Sam' }], 'the host’s join takes');
+    // a join dated a year ahead, merged in, doesn't stick either: the undo stands
+    const undone = unjoinName(j, 'Sammy', 5000);
+    const ahead = { ...j, joined: [{ name: 'Sammy', as: 'Sam', at: 5000 + 365 * 24 * HOUR }] };
+    assert.equal(mergeNights(undone, ahead, 6000).joins, undefined);
+    assert.equal(mergeNights(ahead, undone, 6000).joins, undefined, 'whichever way round');
+    // a clock a few hours out is believed
+    const soon = cleanNight({ ...n, joined: [{ name: 'Sammy', as: 'Sam', at: 4000 + 5 * HOUR }] }, 4000);
+    assert.deepEqual(soon.joins, [{ name: 'Sammy', as: 'Sam' }]);
+  });
+
   test('joins from elsewhere are checked: names in the table, each joined once, and no loops', () => {
     const rows = [{ name: 'Ana', played: 3, won: 1 }, { name: 'Sam', played: 3, won: 2 }];
     const joins = (list) => cleanStandings({ games: { 'crosstalk/': 3 }, rows, joins: list }).joins;
@@ -423,5 +440,29 @@ describe('the night’s standings, in a room', () => {
     assert.deepEqual(latest(H).rows.map((r) => r.name), ['Ana', 'Bo', 'Bobby']);
     assert.equal(latest(H).joins, undefined);
     assert.match(P.net.unjoinNightName('Bobby'), /doesn’t count as anyone else/);
+  });
+
+  test('a join or an undo that didn’t take isn’t said to be done', async () => {
+    const { H } = await room();
+    H.net.addResult(result(1)); // Ana and Bo
+    H.net.addResult(result(2, { players: ['Ana', 'Bobby'], winners: ['Bobby'] }));
+    tick(10);
+    const again = /didn’t go through just now/;
+    // a table from a changed host's room, with Bobby's join undone as far ahead as a time is believed: a join
+    // made now comes before it
+    const DAY = 24 * HOUR;
+    H.net.carryNight({ ...H.net.nightToCarry(), joined: [{ name: 'Bobby', as: '', at: Date.now() + DAY }] });
+    assert.match(H.net.joinNightNames('Bobby', 'Bo'), again);
+    assert.equal(latest(H).joins, undefined, 'nothing changed');
+    tick(5);
+    assert.equal(H.net.joinNightNames('Bobby', 'Bo'), '', 'a moment later, it takes');
+    assert.deepEqual(latest(H).joins, [{ name: 'Bobby', as: 'Bo' }]);
+    // and the same for an undo
+    H.net.carryNight({ ...H.net.nightToCarry(), joined: [{ name: 'Bobby', as: 'Bo', at: Date.now() + DAY }] });
+    assert.match(H.net.unjoinNightName('Bobby'), again);
+    assert.deepEqual(latest(H).joins, [{ name: 'Bobby', as: 'Bo' }], 'still joined');
+    tick(5);
+    assert.equal(H.net.unjoinNightName('Bobby'), '');
+    assert.equal(latest(H).joins, undefined);
   });
 });

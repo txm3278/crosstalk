@@ -4,7 +4,7 @@
 import { resetNetwork } from '../testing/fake-peer.js'; // also a stand-in for the browser's storage
 import { test, describe, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { addToNight, cleanNight, cleanStandings, mergeNights, standingsOf, standingsTables, NAMED_NOTE } from '../night.js';
+import { addToNight, cleanNight, cleanStandings, mergeNights, standingsOf, standingsTables, pairLine, NAMED_NOTE } from '../night.js';
 import { noteResult, onNoted } from '../records.js';
 import { standingsPicture, drawPicture, PICTURE_WIDTH, PICTURE_COLORS, PICTURE_FONTS, FIRST_ROWS, GAME_ROWS } from '../picture.js';
 import { showStandings, closeStandings, standingsOpen } from '../overlays.js';
@@ -318,6 +318,19 @@ describe('the picture of tonight’s standings', () => {
     assert.ok(pair[0].y > games.y, 'under the night’s games');
     assert.ok(layout.height > standingsPicture(plan(4), measure).height, 'it makes room for itself');
     assert.equal(pairIn(standingsPicture(plan(4), measure)).length, 0);
+  });
+
+  test('tied pairs with the longest names are all in the picture, with how many more, however many lines that takes', () => {
+    const long = (c) => c.toUpperCase() + c.repeat(19); // 20 characters, the most a name has
+    const line = pairLine({ names: [[long('w'), long('m')], [long('a'), long('b')], [long('c'), long('d')]], wins: 2, more: 4 });
+    // the test's own widths, and letters half as wide again (a W in a bold font is wider than most)
+    for (const m of [measure, (s, font) => measure(s, font) * 1.5]) {
+      const pair = texts(standingsPicture(plan(4, { pair: line }), m)).filter((t) => t.font === PICTURE_FONTS.pair);
+      assert.ok(pair.length > 3);
+      assert.equal(pair.map((t) => t.text).join(' '), line, 'nothing cut off, the count included');
+      assert.ok(pair.every((t) => !t.text.endsWith('…')));
+      for (const t of pair) assert.ok(m(t.text, t.font) <= t.max + 0.01);
+    }
   });
 
   test('drawn on a canvas, each shape and line of text is painted once', () => {
