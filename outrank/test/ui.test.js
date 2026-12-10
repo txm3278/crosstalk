@@ -3,8 +3,10 @@
 import { test, describe, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { page } from '../../common/testing/dom-stub.js';
-import { newGame, addPlayer, act, viewFor, cellAt, rankName, rankOf, suitOf, expire, legalCells, openingCols, boardAfterMoves, SUIT_SYMBOLS, HOME, BOT_ID, BOT2_ID, NUDGE_AFTER, SIZE } from '../js/rules.js';
-import { state, render, cleanView, moveText, pageTitle, hintFor, keyTargets, keysLive, pickLive, resultFor } from '../js/ui.js';
+import { newGame, addPlayer, act, viewFor, cellAt, rankName, rankOf, suitOf, expire, legalCells, openingCols, boardAfterMoves, cardLabel, SUIT_SYMBOLS, HOME, BOT_ID, BOT2_ID, NUDGE_AFTER, SIZE } from '../js/rules.js';
+import {
+  state, render, cleanView, moveText, pageTitle, hintFor, keyTargets, keysLive, pickLive, resultFor, dailyText, recapText, leadsOf, turningPoints, bankShown, boardSquares,
+} from '../js/ui.js';
 
 /** Draws the screen as player `id` sees it, through the same cleaning as a view from the network. */
 function draw(S, id, now = Date.now(), doctor = (v) => v) {
@@ -946,5 +948,221 @@ describe('Outrank screens: matches, the tally, and steadier controls', () => {
     const S = playing();
     const on = S.turn === 'R' ? 'h' : 'b';
     assert.match(draw(S, on), /<button class="btn ghost steady" data-act="discard" disabled><span>Discard a card<\/span><span class="sizer" aria-hidden="true">Discard the 10♦<\/span><\/button>/);
+  });
+});
+
+/** Ana hosting against the practice bot (on Black), played on to her first turn; `daily` deals today's daily deal. */
+function againstBot(daily = false) {
+  const S = newGame('ABCDE', 'h');
+  addPlayer(S, 'h', 'Ana');
+  let now = Date.now();
+  if (daily) assert.equal(act(S, 'h', { type: 'daily' }, { now }), null);
+  else {
+    assert.equal(act(S, 'h', { type: 'bot', seat: 'B' }), null);
+    assert.equal(act(S, 'h', { type: 'start' }, { now }), null);
+  }
+  for (let i = 0; i < 60 && !(S.phase === 'play' && S.turn === 'R'); i++) {
+    now += 1300;
+    if (S.phase === 'opening' && !S.opening.picks.R) act(S, 'h', { type: 'open', card: S.hands.R[0], col: openingCols(S.board, 'R', S.opening.round)[0] }, { now });
+    else expire(S, now);
+  }
+  return { S, now };
+}
+
+/**
+ * A short finished game, Host on Red against Bo, for the replay's turning points and the recap: the middle
+ * column changes hands three times. Red's 6♥ is a Mistake and its K♥ a Blunder; Black's 9♠ is Good.
+ */
+function turnedGame() {
+  const S = lobby();
+  assert.equal(act(S, 'h', { type: 'start' }), null);
+  const rate = (g, loss, by) => ({ g, loss, by });
+  /** @type {any[]} */
+  const moves = [
+    { seat: null, kind: 'open', cards: { R: '5h', B: '5s' }, cells: [22, 2] },
+    { seat: 'B', kind: 'play', card: '6s', cell: 7, took: null, rate: rate('best', 0, 'b') },
+    { seat: 'R', kind: 'play', card: '6h', cell: 17, took: null, rate: rate('mistake', 4, 'h') },
+    { seat: 'B', kind: 'play', card: '7s', cell: 12, took: null, rate: rate('best', 0, 'b') },
+    { seat: 'R', kind: 'play', card: '8h', cell: 12, took: '7s', rate: rate('best', 0, 'h') },
+    { seat: 'B', kind: 'play', card: '9s', cell: 12, took: '8h', rate: rate('good', 1.5, 'b') },
+    { seat: 'R', kind: 'play', card: '13h', cell: 12, took: '9s', rate: rate('blunder', 6, 'h') },
+  ];
+  S.history = moves.map((m, i) => ({ n: i + 1, ...m }));
+  Object.assign(S, { phase: 'over', turn: null, board: boardAfterMoves(S.history), winner: 'R', reason: 'Red holds 3 spaces to Black’s 2.', final: { R: 'h', B: 'b', names: { R: 'Host', B: 'Bo' } } });
+  return S;
+}
+
+describe('Outrank screens: winner stays on, the daily deal, plans, time banks, Undo and sharing', () => {
+  test('winner stays on: the host turns it on, people watching get in line, and the next in line comes on', () => {
+    const S = lobby();
+    assert.match(draw(S, 'h'), /<select id="stayOn"><option value="0" selected>Off<\/option>/);
+    assert.ok(!draw(S, 'w').includes('data-act="line"'), 'no line while it’s off');
+    assert.equal(act(S, 'h', { type: 'settings', stayOn: true }), null);
+    assert.match(draw(S, 'b'), /<b>Winner stays on:<\/b> on: after each game, the loser’s seat goes to the next person in line\./);
+    assert.match(draw(S, 'b'), /When both run out of cards, most spaces wins\. A tie is a draw\. Then the loser’s seat goes to the next in line\./);
+    assert.match(draw(S, 'w'), /<button class="btn team sm" data-act="line" data-v="join">Get in line to play<\/button>/);
+    assert.equal(act(S, 'w', { type: 'line', join: true }), null);
+    let html = draw(S, 'w');
+    assert.match(html, /In line: <span class="pn">You<\/span> first\./);
+    assert.match(html, /data-act="line" data-v="leave">Leave the line/);
+    assert.match(draw(S, 'h'), /<span class="pn">Cy<\/span>[^]*?<em>next in line<\/em>/);
+    assert.equal(act(S, 'h', { type: 'start' }), null);
+    assert.match(draw(S, 'w'), /You’re watching\.[^]*<b>Winner stays on\.<\/b>/);
+    assert.equal(act(S, 'b', { type: 'resign' }), null);
+    html = draw(S, 'b');
+    assert.match(html, /<h2>Host wins!<\/h2><p class="lost">You lost\.<\/p>/, 'the result is still Bo’s');
+    assert.match(html, /<b>Winner stays on\.<\/b> Host has won the last game\. Cy takes Black’s seat for the next game\. In line: <span class="pn">You<\/span> first\./);
+  });
+
+  test('the daily deal: a button for the host, no Hint, and a result to compare that names no cards', () => {
+    const L = newGame('ABCDE', 'h');
+    addPlayer(L, 'h', 'Ana');
+    assert.match(draw(L, 'h'), /<button class="btn ghost" data-act="daily">Play today’s daily deal<\/button>/);
+    assert.ok(!draw(lobby(), 'b').includes('data-act="daily"'), 'only the host starts it');
+    const { S } = againstBot(true);
+    let html = draw(S, 'h');
+    assert.ok(!html.includes('data-act="hint"') && !html.includes('id="undo"'), 'no Hint, no Undo');
+    let now = Date.now();
+    for (let i = 0; i < 400 && S.phase !== 'over'; i++) {
+      now += 1300;
+      if (S.phase === 'play' && S.turn === 'R') act(S, 'h', { type: 'discard', card: S.hands.R[0] }, { now });
+      else if (S.phase === 'opening' && !S.opening.picks.R) act(S, 'h', { type: 'open', card: S.hands.R[0], col: openingCols(S.board, 'R', S.opening.round)[0] }, { now });
+      else expire(S, now);
+    }
+    assert.equal(S.phase, 'over');
+    html = draw(S, 'h');
+    assert.match(html, /The daily deal for [^<]+: everyone who plays it today gets these same cards\./);
+    assert.match(html, /data-act="recap">Copy your result<\/button>/);
+    const text = dailyText(viewOf(S, 'h'));
+    const lines = text.split('\n');
+    assert.match(lines[0], /^Outrank daily deal, \S/);
+    assert.match(lines[1], /^(Beat|Lost to|Drew with) the Hard bot, \d+ spaces to \d+\. Accuracy \d+%\.$/);
+    assert.equal(lines.length, 7);
+    assert.ok(lines.slice(2).every((l) => /^[🟥⬛⬜]{5}$/u.test(l)), 'the final board');
+    assert.ok(!/[♥♦♠♣]|\b(?:[2-9]|10|[JQKA])\b(?! spaces)/.test(lines.slice(1).join(' ').replace(/\d+ spaces to \d+|\d+%/g, '')), 'no cards');
+    const r = resultFor(viewOf(S, 'h'));
+    assert.match(r.summary, /^Daily deal \d{4}-\d{2}-\d{2}: Red \d+, Black \d+.* \(practice\)$/);
+    assert.equal(r.practice, true);
+  });
+
+  test('waiting for your turn, a tap on an outlined space plans a card there, and only you see it', () => {
+    const S = playing();
+    const on = S.turn === 'R' ? 'h' : 'b', off = on === 'h' ? 'b' : 'h', seat = S.turn === 'R' ? 'B' : 'R';
+    const card = S.hands[seat].find((c) => legalCells(S.board, seat, rankOf(c)).length);
+    const cell = legalCells(S.board, seat, rankOf(card))[0];
+    state.local.selected = card;
+    let html = draw(S, off);
+    assert.match(html, /Tap an outlined space to plan the [^ ]+ there: it’s played the moment your turn starts/);
+    assert.match(html, new RegExp(`<button class="cell[^"]* plan" data-act="plan" data-spot="${cell}"[^>]*aria-label="Plan to play [^"]+ here as your turn starts`));
+    assert.equal(act(S, off, { type: 'plan', card, cell }), null);
+    html = draw(S, off);
+    assert.match(html, /<p class="planline"><b>Planned:<\/b> the [^ ]+ on the faint card, played the moment your turn starts if it still can be\./);
+    assert.match(html, /data-act="plan" data-v="off">Drop the plan<\/button>/);
+    assert.match(html, /class="pc [rk] ghost planned"/);
+    assert.match(html, new RegExp(`class="hcard[^"]* planned"[^>]*data-card="${card}"`));
+    assert.match(html, /The [^"]+ is planned for here: tap to drop the plan/);
+    for (const id of [on, 'w']) {
+      const theirs = draw(S, id);
+      assert.ok(!theirs.includes('Planned:') && !theirs.includes('ghost planned'), id);
+    }
+    assert.match(moveText(viewOf(S, 'w'), { seat: 'R', kind: 'play', card: '7h', cell: 12, took: null, planned: true }), /^Host played the 7♥, planned ahead\.$/);
+  });
+
+  test('a plan that couldn’t be made is explained when your turn comes', () => {
+    const S = playing();
+    S.turn = 'R';
+    const card = S.hands.R[0];
+    S.board[12] = { card: '14s', seat: 'B', depth: 1, under: [] };
+    S.planGone = { h: { card, cell: 12 } };
+    assert.match(draw(S, 'h'), new RegExp(`<p class="planline gone" role="status">Your planned ${cardLabel(card)} wasn’t played: Black’s A♠ is on that space now\\. Choose again\\.</p>`));
+    assert.ok(!draw(S, 'b').includes('planline'));
+  });
+
+  test('the time bank: picked from the clock, and each player’s bank shown, the one on the clock counting down', () => {
+    const S = lobby();
+    assert.equal(act(S, 'h', { type: 'settings', bank: 300 }), null);
+    assert.match(draw(S, 'h'), /<select id="turnTimer">[^]*<option value="b300" selected>Time bank: 5 minutes each<\/option>/);
+    assert.match(draw(S, 'b'), /<b>Time bank:<\/b> 5 minutes each for the whole game, used only while it’s your move\. Once yours is empty, you have 10 seconds a move/);
+    const t0 = Date.now();
+    assert.equal(act(S, 'h', { type: 'start' }, { now: t0 }), null);
+    assert.match(draw(S, 'h', t0), /<span class="bank sR run" data-bank="R"><span class="sw"><\/span>You <b>5:00<\/b><i><\/i><\/span><span class="bank sB run" data-bank="B">/, 'both choose opening cards at once');
+    assert.equal(act(S, 'h', { type: 'open', card: S.hands.R[0] }, { now: t0 }), null);
+    assert.equal(act(S, 'b', { type: 'open', card: S.hands.B[0] }, { now: t0 }), null);
+    if (S.phase !== 'play') return; // a tie on the opening cards: covered by the rules tests
+    const on = S.turn === 'R' ? 'h' : 'b';
+    const html = draw(S, on, S.bankFrom[S.turn] + S.bank[S.turn] + 3000);
+    assert.match(html, new RegExp(`<span class="bank s${S.turn} run grace urgent" data-bank="${S.turn}"><span class="sw"></span>You <b>0:07</b><i> to move</i>`), 'an empty bank: the grace for the move');
+    assert.match(html, /Once it’s empty, you have 10 seconds a move, then your lowest card is discarded\./);
+    const B = { R: { ms: 5000, due: 15000 }, B: { ms: 60000, due: null } };
+    assert.deepEqual(bankShown(B, 'R', 6000), { text: '0:09', running: true, grace: true, urgent: true, due: 9000 });
+    assert.deepEqual(bankShown(B, 'B', 6000), { text: '1:00', running: false, grace: false, urgent: false, due: null });
+  });
+
+  test('against the bot, Undo shows once you’ve moved; not between people', () => {
+    const { S, now } = againstBot();
+    assert.ok(!draw(S, 'h').includes('id="undo"'));
+    assert.equal(act(S, 'h', { type: 'discard', card: S.hands.R[0] }, { now }), null);
+    assert.match(draw(S, 'h'), /<button class="btn ghost" id="undo" data-act="undo" title="Take back your last move, and the bot’s reply">Undo<\/button>/);
+    const P = playing();
+    const on = P.turn === 'R' ? 'h' : 'b';
+    assert.equal(act(P, on, { type: 'discard', card: P.hands[P.turn][0] }), null);
+    assert.ok(!draw(P, on).includes('id="undo"'));
+  });
+
+  test('after a game, the replay jumps to your weakest moves and the biggest swing', () => {
+    const S = turnedGame();
+    const V = viewOf(S, 'h');
+    const leads = leadsOf(V);
+    assert.deepEqual(leads, [0, -1, 0, -1, 1, -1, 1]);
+    const tp = turningPoints(V, leads);
+    assert.deepEqual(tp.weak.map((m) => [m.n, m.grade]), [[7, 'blunder'], [3, 'mistake']]);
+    assert.deepEqual(tp.swing, { n: 5, seat: 'R', by: 2 });
+    assert.deepEqual(turningPoints(viewOf(S, 'b'), leads).weak, [], 'Bo’s worst was Good');
+    assert.equal(turningPoints(viewOf(S, 'w'), leads).weak, null, 'nothing of their own for someone watching');
+    let html = draw(S, 'h');
+    assert.match(html, /<div class="turns" role="group" aria-label="Turning points"><span class="mute">Your weakest moves:<\/span><button class="btn ghost sm" type="button" data-act="jump" data-v="7" aria-label="Move 7, Blunder"><b class="gm g-blunder" aria-hidden="true">\?\?<\/b> Move 7<\/button>/);
+    assert.match(html, /data-act="swing" data-v="5"[^>]*>Biggest swing: move 5<\/button>/);
+    assert.match(draw(S, 'b'), /None of your moves was below Good\./);
+    html = draw(S, 'w');
+    assert.ok(!html.includes('Your weakest') && html.includes('data-act="swing"'));
+  });
+
+  test('a lead chart under the replay: a point for every move to tap, turned over for Black, and said in words', () => {
+    const S = turnedGame();
+    state.local.replay = 3;
+    const html = draw(S, 'h');
+    assert.equal((html.match(/<rect class="hit" data-act="lead" data-v="\d+"/g) || []).length, 7, 'a strip to tap for each move');
+    assert.match(html, /<rect class="hit" data-act="lead" data-v="5"[^>]*><title>Move 5: Red ahead by 1<\/title><\/rect>/);
+    assert.match(html, /<svg viewBox="0 0 300 64" role="img" aria-label="Who was ahead after each move\. Red’s biggest lead: 1 after move 5\. Black’s biggest lead: 1 after move 2\. At the end: Red ahead by 1\. Now showing move 3\.">/);
+    assert.match(html, /<div class="leadkey"><span class="sR"><span class="sw"><\/span>Red ahead<\/span><span class="sB">/);
+    const x3 = 5 + (2 * 290) / 6; // the third move, of seven
+    assert.match(html, new RegExp(`<line class="now" x1="${Math.round(x3 * 10) / 10}"`));
+    assert.match(draw(S, 'b'), /<div class="leadkey"><span class="sB"><span class="sw"><\/span>Black ahead<\/span>/, 'Black’s lead goes up for Black');
+    assert.ok(!draw(playing(), 'h').includes('leadchart'), 'not during a game');
+  });
+
+  test('Copy makes a recap for the group chat: the score, accuracy, the final board, and the best and worst moves', () => {
+    const S = turnedGame();
+    const text = recapText(viewOf(S, 'h'));
+    const lines = text.split('\n');
+    assert.equal(lines[0], 'Outrank: Host (Red) beat Bo (Black), 3 spaces to 2.');
+    assert.match(lines[1], /^Accuracy: Host \d+%, Bo \d+%\.$/);
+    assert.equal(lines[3], 'The final board, Black’s home row at the top:');
+    assert.deepEqual(lines.slice(4, 9), ['⬜⬜⬛⬜⬜', '⬜⬜⬛⬜⬜', '⬜⬜🟥⬜⬜', '⬜⬜🟥⬜⬜', '⬜⬜🟥⬜⬜']);
+    assert.equal(lines[10], 'Best move: Host’s 8♥ at move 5, taking Bo’s 7♠, a swing of 2 spaces.');
+    assert.equal(lines[11], 'Worst move: Host’s K♥ at move 7, rated Blunder.');
+    assert.deepEqual(boardSquares(S.board), lines.slice(4, 9));
+    const html = draw(S, 'h');
+    assert.match(html, /<button class="btn ghost" data-act="recap">Copy the game recap<\/button>/);
+    assert.match(html, /<details class="recap" id="recap"><summary id="recapsum">The recap as text<\/summary><pre>Outrank: Host \(Red\) beat Bo \(Black\), 3 spaces to 2\./);
+    state.local.recapOpen = S.gameId;
+    assert.match(draw(S, 'h'), /<details class="recap" id="recap" open>/);
+  });
+
+  test('the help card tells of planning a move, Undo, the daily deal and the replay’s turning points', () => {
+    const html = draw(lobby(), 'b');
+    assert.match(html, /Waiting for your turn\? Pick a card and tap an outlined space to plan it/);
+    assert.match(html, /Undo takes back your last move and the bot’s reply\. The daily deal gives everyone the same cards each day/);
+    assert.match(html, /the replay jumps to your weakest moves and the biggest swing, a chart shows who was ahead/);
   });
 });

@@ -27,12 +27,18 @@ export const LOG_MAX = 12; // moves kept in the move log (the whole game is kept
 // count at the end, and one where a 2 beats an ace (and an ace still beats a 2).
 export const RULES = ['standard', 'cutoff', 'twoace'];
 export const TIMER_CHOICES = [0, 30, 60, 90]; // seconds per turn; 0 = no turn timer
+// The time bank, the other kind of clock: seconds of thinking time each player has for the whole game,
+// spent only while it's their move; 0 = none. Once a bank is empty, every move gets BANK_GRACE ms, and a
+// player who goes past that discards their lowest card, as with the turn timer.
+export const BANK_CHOICES = [0, 180, 300, 600];
+export const BANK_GRACE = 10000;
+export const DAILY_LEVEL = 'hard'; // everyone plays the daily deal against the same bot
 export const BOT_ID = 'bot'; // the practice bot's player id
 export const BOT2_ID = 'bot2'; // a second practice bot, so the host can watch the bot play itself
 export const MATCH_CHOICES = [1, 3, 5]; // games in a match: 1 is single games, 3 best of 3, 5 best of 5
 export const BOT_DELAY = 1200; // ms the bot takes over a move, so people can follow it
 export const BOT_LEVELS = ['easy', 'medium', 'hard'];
-// With no turn timer, someone waiting can nudge the player keeping the game waiting: once they've had
+// With no clock (turn timer or time bank), someone waiting can nudge the player keeping the game waiting: once they've had
 // NUDGE_AFTER ms to move, and then at most once every NUDGE_EVERY ms.
 export const NUDGE_AFTER = 30000;
 export const NUDGE_EVERY = 20000;
@@ -53,17 +59,41 @@ const RANK_NAMES = { 11: 'J', 12: 'Q', 13: 'K', 14: 'A' };
 const SUIT_NAMES = { h: 'hearts', d: 'diamonds', s: 'spades', c: 'clubs' };
 export const SUIT_SYMBOLS = { h: '♥', d: '♦', s: '♠', c: '♣' };
 
-export const rnd = (n) => Math.floor(Math.random() * n);
+export const rnd = (n, random = Math.random) => Math.floor(random() * n);
 export const clean = (s, max) => (typeof s === 'string' || typeof s === 'number' ? String(s) : '').replace(/\s+/g, ' ').trim().slice(0, max);
 const has = (o, k) => !!o && Object.hasOwn(o, k);
 
-export function shuffled(list) {
+export function shuffled(list, random = Math.random) {
   const a = list.slice();
   for (let i = a.length - 1; i > 0; i--) {
-    const j = rnd(i + 1);
+    const j = rnd(i + 1, random);
     [a[i], a[j]] = [a[j], a[i]];
   }
   return a;
+}
+
+/**
+ * Random numbers that come out the same from the same words, on every
+ * device: the daily deal's shuffle, and the bot's choices in it. A hash of
+ * the words seeds a small generator (mulberry32).
+ * @param {string} words @returns {() => number}
+ */
+export function seededRandom(words) {
+  let h = 2166136261;
+  for (let i = 0; i < words.length; i++) h = Math.imul(h ^ words.charCodeAt(i), 16777619);
+  let a = h >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** The date on this device's calendar, as '2026-12-09': which daily deal it is. */
+export function dayKey(now = Date.now()) {
+  const d = new Date(now);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
 // ---------------------------------------------------------------- cards
@@ -161,11 +191,16 @@ export function openingCols(board, seat, round) {
 const newStats = () => ({ games: 0, draws: 0, players: {} });
 // tiebreak: a game level on spaces goes to whoever has more linked to home, then fewer discards. Off to
 // start with, so a tie is a draw unless the host turns it on.
-// rules: one of RULES. timer: seconds per turn, 0 for none. bestOf: one of MATCH_CHOICES.
-const defaultSettings = () => ({ tiebreak: false, rules: 'standard', timer: 0, bestOf: 1 });
+// rules: one of RULES. timer: seconds per turn, 0 for none. bestOf: one of MATCH_CHOICES. bank: seconds of
+// time bank each, one of BANK_CHOICES (a game has a turn timer or a time bank, not both). stayOn: winner
+// stays on, where the loser's seat goes to the next person in line.
+const defaultSettings = () => ({ tiebreak: false, rules: 'standard', timer: 0, bestOf: 1, bank: 0, stayOn: false });
 const noRematch = () => ({ R: false, B: false });
 const noNudge = () => ({ n: 0, by: null, at: null });
 const noOffers = () => ({ R: -9, B: -9 }); // the move count when each seat last offered a draw
+const noStreak = () => ({ id: null, n: 0 });
+const noBank = () => ({ R: 0, B: 0 });
+const bankStopped = () => ({ R: null, B: null });
 
 export function newGame(room, hostId) {
   return {
@@ -212,6 +247,18 @@ export function newGame(room, hostId) {
     botAt: null, // when the practice bot makes its next move, or null
     deadline: null, // the earlier of those two: the network code calls expire() then
     clockKey: '', // which turn the clock and the bot's wait were set for
+    // the time bank: ms each seat had left when its bank last started running (or all it has, while it's
+    // stopped), and when that was (host clock), null while it's stopped. It runs only while it's their move
+    bank: noBank(),
+    bankFrom: bankStopped(),
+    plans: {}, // id → { card, cell }: a move planned during the other player's turn, made as theirs starts
+    planGone: {}, // id → { card, cell }: a planned move that couldn't be made any more, for a note to its player
+    // practice: the game as it stood before each of the player's moves, newest last, for taking moves back
+    // (see snapshot). It holds both hands and decks, so it never goes in a view
+    undo: [],
+    daily: null, // the daily deal's date ('2026-12-09') while one is being played or just was, or null
+    line: [], // winner stays on: ids of people watching who are waiting to play, first in line first
+    streak: noStreak(), // winner stays on: who holds the table (the latest winner) and how many in a row they've won
   };
 }
 
@@ -238,6 +285,14 @@ export function normalizeState(S) {
   if (typeof S.gameId !== 'string') S.gameId = '';
   if (S.match === undefined) S.match = null;
   if (typeof S.moves !== 'number') S.moves = S.log.length;
+  // saves from before time banks, planned moves, taking moves back, the daily deal and winner stays on
+  if (!S.bank || typeof S.bank !== 'object') S.bank = noBank();
+  if (!S.bankFrom || typeof S.bankFrom !== 'object') S.bankFrom = bankStopped();
+  for (const k of ['plans', 'planGone']) if (!S[k] || typeof S[k] !== 'object' || Array.isArray(S[k])) S[k] = {};
+  if (!Array.isArray(S.undo)) S.undo = [];
+  if (typeof S.daily !== 'string') S.daily = null;
+  if (!Array.isArray(S.line)) S.line = [];
+  if (!S.streak || typeof S.streak !== 'object') S.streak = noStreak();
   for (const m of S.chat) if (!m.n) m.n = ++S.seq; // saves from before chat was numbered
   if (S.opening) {
     // saves from before players chose where their tie-break card goes held just the card (and from before
@@ -255,6 +310,8 @@ export function shiftClock(S, ms) {
   for (const m of S.chat) m.ts += ms;
   for (const k of ['turnEnds', 'botAt', 'deadline', 'waitFrom']) if (S[k]) S[k] += ms;
   if (S.nudge?.at) S.nudge.at += ms;
+  // a time bank keeps what it had: only when it started running moves (the amounts left are lengths of time)
+  for (const s of SEATS) if (S.bankFrom?.[s] != null) S.bankFrom[s] += ms;
 }
 
 /** Whether an offline player can be dropped to make room: anyone between games, or someone who was watching. */
@@ -290,7 +347,10 @@ function schedule(S, now) {
   // a new turn: its wait starts now, with no nudges yet
   if (fresh || S.waitFrom == null) S.waitFrom = now;
   if (fresh) S.nudge = noNudge();
-  if ((S.phase === 'play' || S.phase === 'opening') && S.settings.timer > 0) {
+  // with a time bank, the move is due when the bank of whoever is on the clock runs dry, and the grace after it
+  const running = runBanks(S, now, fresh);
+  if (running.length) S.turnEnds = Math.min(...running.map((s) => bankDue(S, s)));
+  else if ((S.phase === 'play' || S.phase === 'opening') && S.settings.timer > 0) {
     if (fresh || !S.turnEnds) S.turnEnds = now + S.settings.timer * 1000;
   } else S.turnEnds = null;
   if (botDue(S)) {
@@ -300,6 +360,41 @@ function schedule(S, now) {
   S.deadline = times.length ? Math.min(...times) : null;
 }
 
+// ---------------------------------------------------------------- the time bank
+
+/** The seats whose time bank is running: the player on turn, or, while opening cards are chosen, whoever hasn't put one down. */
+function bankRunning(S) {
+  if (!S.settings.bank) return [];
+  if (S.phase === 'play') return S.turn ? [S.turn] : [];
+  if (S.phase === 'opening' && S.opening) return SEATS.filter((s) => !S.opening.picks[s] && S.hands[s].length);
+  return [];
+}
+
+/** Ms left in a seat's bank at `now`. */
+const bankLeft = (S, s, now) => Math.max(0, S.bank[s] - (S.bankFrom[s] != null ? now - S.bankFrom[s] : 0));
+
+/** When a running seat must have moved: its bank, then BANK_GRACE more. */
+const bankDue = (S, s) => S.bankFrom[s] + S.bank[s] + BANK_GRACE;
+
+/**
+ * Brings the banks up to date after any change: a seat that has moved has
+ * the time it took taken off, and a seat now on the clock starts running.
+ * `restart`: a new turn, so a seat still running (one playing on while the
+ * other has no cards, say) starts its next move afresh, with its grace.
+ * Returns the seats running.
+ */
+function runBanks(S, now, restart) {
+  const running = bankRunning(S);
+  for (const s of SEATS) {
+    if (S.bankFrom[s] != null && (restart || !running.includes(s))) {
+      S.bank[s] = bankLeft(S, s, now);
+      S.bankFrom[s] = null;
+    }
+    if (running.includes(s) && S.bankFrom[s] == null) S.bankFrom[s] = now;
+  }
+  return running;
+}
+
 /**
  * The seat whose player is keeping the game waiting and can be nudged, or
  * null: with no turn timer, the player whose turn it is, or the one player
@@ -307,7 +402,7 @@ function schedule(S, now) {
  * be taken over instead).
  */
 function nudgeTarget(S) {
-  if (S.settings.timer) return null;
+  if (S.settings.timer || S.settings.bank) return null;
   let seat = null;
   if (S.phase === 'play') seat = S.turn;
   else if (S.phase === 'opening' && S.opening) {
@@ -323,16 +418,18 @@ const nudgeWait = (S, now) => Math.max(0, (S.waitFrom ?? now) + NUDGE_AFTER - no
 
 /**
  * The host calls this once S.deadline has passed: the bot makes its move, or
- * the player whose turn clock ran out discards their lowest card. While
- * opening cards are being chosen, anyone who hasn't chosen in time has their
- * middle card placed for them. Returns true if anything changed.
+ * the player whose clock ran out (their turn timer, or their time bank and
+ * the grace after it) discards their lowest card. While opening cards are
+ * being chosen, anyone who hasn't chosen in time has their middle card placed
+ * for them. A move the next player planned is made then too. Returns true if
+ * anything changed.
  */
 export function expire(S, now = Date.now()) {
   if (!S.deadline || now < S.deadline) return false;
   const bot = S.botAt && now >= S.botAt ? botDue(S) : null;
   if (bot) {
     S.botAt = null;
-    const a = botChoice(viewFor(S, bot, now), Math.random, S.players[bot].level);
+    const a = botChoice(viewFor(S, bot, now), luck(S, 'bot'), S.players[bot].level);
     // the bot only ever sends a move its view allows; if the rules still refuse it, it discards
     if (!a || act(S, bot, a, { now })) {
       const seat = S.players[bot].seat;
@@ -347,12 +444,26 @@ export function expire(S, now = Date.now()) {
     for (const s of SEATS) {
       if (S.phase !== 'opening' || S.opening.round !== round) break; // both are down: on to the next round, or play
       if (S.opening.picks[s] || !S.hands[s].length) continue;
+      // with a time bank, each player is on their own clock: only those whose time is up
+      if (S.settings.bank && !(S.bankFrom[s] != null && bankDue(S, s) <= now)) continue;
       const cols = openingCols(S.board, s, round);
       if (cols.length) placeOpening(S, s, middleCard(S.hands[s]), cols[0]); // a seat whose player has gone too
     }
   }
+  runPlan(S, now);
+  tidy(S);
   schedule(S, now);
   return true;
+}
+
+/**
+ * The chance in the game: Math.random, except in the daily deal, where
+ * everyone gets the same coin toss and the same choices from the bot for the
+ * same moves (seeded by the day, what it's for, and the move it comes after).
+ * @returns {() => number}
+ */
+function luck(S, what) {
+  return S.daily ? seededRandom(`outrank ${S.daily} ${what} ${S.moves}`) : Math.random;
 }
 
 /** The player sitting in a seat, or null. */
@@ -474,11 +585,18 @@ function draw(S, seat, slot = null) {
   }
 }
 
-function deal(S) {
-  matchBeforeDeal(S);
+/**
+ * Deals a new game. `daily`: the date of a daily deal (see the daily action), whose shuffle comes from the
+ * date, so everyone dealt it that day gets the same cards in the same order. It's a game of its own, outside
+ * any match.
+ */
+function deal(S, daily = null) {
+  if (daily) S.match = null;
+  else matchBeforeDeal(S);
+  const random = daily ? seededRandom(`outrank daily deal ${daily}`) : Math.random;
   S.board = Array(SIZE * SIZE).fill(null);
   for (const s of SEATS) {
-    S.decks[s] = shuffled(deckFor(s));
+    S.decks[s] = shuffled(deckFor(s), random);
     S.hands[s] = [];
     S.discards[s] = 0;
     draw(S, s);
@@ -486,7 +604,11 @@ function deal(S) {
   S.phase = 'opening';
   S.opening = { round: 0, picks: { R: null, B: null } };
   Object.assign(S, { turn: null, last: null, log: [], history: [], moves: 0, lastPlayed: { R: null, B: null }, winner: null, final: null, reason: '', underdog: false, recorded: false, rematch: noRematch(),
-    how: null, drawOffer: null, offeredAt: noOffers() });
+    how: null, drawOffer: null, offeredAt: noOffers(), plans: {}, planGone: {}, undo: [], daily });
+  // each player's time bank, full; it starts running when their clock does (see runBanks)
+  const bank = (S.settings.bank || 0) * 1000;
+  S.bank = { R: bank, B: bank };
+  S.bankFrom = bankStopped();
   S.gameId = Math.random().toString(36).slice(2, 10).padEnd(8, '0');
   // a game that starts against the bot stays a practice game, even if someone takes the bot's seat part way
   S.practice = anyBot(S);
@@ -572,6 +694,8 @@ function logMove(S, move, rate = null) {
   // the bot's moves say so, even after someone takes its seat (the list otherwise names whoever plays the seat now)
   if (move.seat && botIn(S, move.seat)) move = { ...move, bot: true };
   if (move.seat) drawAfterMove(S, move.seat);
+  const mover = move.seat && seated(S, move.seat);
+  if (mover) delete S.planGone[mover]; // the note about a plan that couldn't be made goes once they've moved
   const entry = { n: ++S.moves, ...move };
   S.last = { ...entry };
   S.log.push(entry);
@@ -607,7 +731,7 @@ function resolveOpening(S) {
   S.opening = null;
   S.phase = 'play';
   for (const s of SEATS) draw(S, s, picks[s].slot); // both hands are full before the first move
-  startTurn(S, r === b ? SEATS[rnd(2)] : r < b ? 'R' : 'B');
+  startTurn(S, r === b ? SEATS[rnd(2, luck(S, 'toss'))] : r < b ? 'R' : 'B');
 }
 
 function startTurn(S, seat) {
@@ -638,6 +762,8 @@ function finish(S, early = null) {
   S.turn = null;
   S.opening = null;
   S.drawOffer = null;
+  // nothing is taken back once a game is over, and no plan is left waiting
+  Object.assign(S, { undo: [], plans: {}, planGone: {} });
   const ids = { R: seated(S, 'R'), B: seated(S, 'B') };
   S.final = { ...ids, names: { R: ids.R ? S.players[ids.R].name : '', B: ids.B ? S.players[ids.B].name : '' } };
   const n = score(S.board, S.settings.rules);
@@ -648,6 +774,68 @@ function finish(S, early = null) {
   S.underdog = !early && winner !== 'draw' && !!S.lastPlayed[winner] && rankOf(S.lastPlayed[winner]) <= 3;
   recordGame(S);
   matchAfterGame(S);
+  stayOnAfterGame(S);
+}
+
+/**
+ * Winner stays on, after a game: the loser's seat goes to the first person in
+ * line who's online, and the loser joins the back of the line. Someone in line
+ * who's offline keeps their place, and the next person goes instead; with
+ * nobody to go, nothing changes.
+ * - In a match, the line waits for the match to be won: then the match's loser steps down.
+ * - On a draw, whoever already held the table (won the game before) keeps it, and the other player steps
+ *   down. With neither holding it (their first game together, say), both stay and play again.
+ * - A practice bot gives its seat to the next in line after any game, won or lost, so it only plays while
+ *   nobody is waiting; the person who played it stays.
+ * - Not after a daily deal, which is someone's game against the bot.
+ */
+function stayOnAfterGame(S) {
+  if (!S.settings.stayOn || S.daily || !S.final) return;
+  if (S.match && !S.match.champ) return;
+  const f = S.final;
+  const person = (id) => !!id && has(S.players, id) && !S.players[id].bot;
+  if (S.winner !== 'draw' && person(f[S.winner])) {
+    const w = f[S.winner];
+    S.streak = { id: w, n: S.streak.id === w ? S.streak.n + 1 : 1 };
+  }
+  const bots = SEATS.filter((s) => botIn(S, s));
+  let out = bots;
+  if (!bots.length) {
+    if (S.winner !== 'draw') out = [OTHER[S.winner]];
+    else {
+      const holder = SEATS.find((s) => seated(S, s) === S.streak.id);
+      out = holder ? [OTHER[holder]] : [];
+    }
+  }
+  for (const s of out) {
+    const next = lineOf(S).find((id) => S.players[id].online);
+    if (!next) break;
+    const was = seated(S, s);
+    if (was && S.players[was].bot) delete S.players[was];
+    else if (was) {
+      S.players[was].seat = null;
+      S.line.push(was); // the loser goes to the back of the line
+    }
+    S.players[next].seat = s;
+    S.line = S.line.filter((id) => id !== next);
+  }
+  S.rematch = noRematch();
+}
+
+/** Winner stays on: the line as it stands, first in line first: only people still here and watching. */
+export const lineOf = (S) => S.line.filter((id, i) => has(S.players, id) && !S.players[id].seat && !S.players[id].bot && S.line.indexOf(id) === i);
+
+/**
+ * After any change: drops what's left over from players who've gone or moved:
+ * places in line of people now playing or gone, and plans made by someone no
+ * longer sitting in a game.
+ */
+function tidy(S) {
+  if (!S.settings.stayOn) S.line = [];
+  else S.line = lineOf(S);
+  for (const k of ['plans', 'planGone']) {
+    for (const id of Object.keys(S[k])) if (!has(S.players, id) || !S.players[id].seat || S.phase !== 'play') delete S[k][id];
+  }
 }
 
 const AGREED = { winner: 'draw', reason: 'Both players agreed to a draw.', how: 'agreed' };
@@ -715,8 +903,100 @@ function takeOver(S, id, seat) {
   S.players[id].seat = seat;
   S.drawOffer = null;
   const onClock = S.phase === 'play' ? S.turn === seat : !!S.opening && !S.opening.picks[seat];
-  if (onClock) S.clockKey = ''; // schedule() starts the turn over
+  if (onClock) S.clockKey = ''; // schedule() starts the turn over (a time bank keeps what it has, with its grace afresh)
   claimMatchPlace(S, id);
+  // moves can't be taken back past someone new sitting down, and a daily deal is one person's game against the bot
+  S.undo = [];
+  S.daily = null;
+}
+
+// ---------------------------------------------------------------- taking moves back, and planning them
+
+/** Whether the player in `seat` may take moves back: a person playing the practice bot, during the game, outside the daily deal. */
+const mayTakeBack = (S, seat) =>
+  S.phase === 'play' && !S.daily && !!seat && !!seated(S, seat) && !botIn(S, seat) && botIn(S, OTHER[seat]) && S.history.length === S.moves;
+
+/**
+ * The game as it stands before a player's move, for taking it back: what a
+ * move changes that the history can't give back. The board, the move log and
+ * the latest move are rebuilt from the history. A time bank goes back to what
+ * it had when that turn began, as a turn timer starts the turn afresh.
+ */
+function snapshot(S) {
+  return {
+    moves: S.moves,
+    turn: S.turn,
+    decks: { R: S.decks.R.slice(), B: S.decks.B.slice() },
+    hands: { R: S.hands.R.slice(), B: S.hands.B.slice() },
+    discards: { ...S.discards },
+    lastPlayed: { ...S.lastPlayed },
+    offeredAt: { ...S.offeredAt },
+    drawOffer: S.drawOffer && { ...S.drawOffer },
+    bank: { ...S.bank },
+  };
+}
+
+/** A person playing the practice bot is about to move: keep the game as it is, so the move can be taken back. */
+function keepForUndo(S, seat) {
+  if (mayTakeBack(S, seat)) S.undo.push(snapshot(S));
+}
+
+/** Puts the game back as it was before the player's latest move: the bot's reply goes too. */
+function takeBack(S) {
+  const snap = S.undo.pop();
+  S.history = S.history.slice(0, snap.moves);
+  S.moves = snap.moves;
+  S.log = S.history.slice(-LOG_MAX).map(unrated);
+  S.last = S.log.length ? { ...S.log[S.log.length - 1] } : null;
+  S.board = boardAfterMoves(S.history);
+  for (const k of ['turn', 'decks', 'hands', 'discards', 'lastPlayed', 'offeredAt', 'drawOffer', 'bank']) S[k] = snap[k];
+  Object.assign(S, { bankFrom: bankStopped(), plans: {}, planGone: {}, botAt: null, clockKey: '' }); // the turn's clock starts afresh
+}
+
+/**
+ * Plays a card on a space for the player in `seat`, once it's their turn:
+ * the error if it can't go there, or null. `planned`: the move was planned
+ * during the other player's turn, and is made as theirs starts.
+ */
+function playCard(S, id, seat, card, cell, now, planned = false) {
+  const i = S.hands[seat].indexOf(card);
+  if (i < 0) return 'That card isn’t in your hand.';
+  if (!Number.isInteger(cell) || cell < 0 || cell >= SIZE * SIZE) return 'Pick a space on the board.';
+  const top = S.board[cell];
+  const rules = S.settings.rules;
+  if (top && rankOf(top.card) === rankOf(card)) return 'A card can’t go on one of the same rank.';
+  if (top && !beats(rankOf(card), rankOf(top.card), rules)) return `A ${rankName(rankOf(card))} can’t beat a ${rankName(rankOf(top.card))}.`;
+  if (!legalCells(S.board, seat, rankOf(card), rules).includes(cell)) return 'That space doesn’t link back to your home row.';
+  keepForUndo(S, seat);
+  const rate = rateMove(S, id, card, cell, now);
+  S.hands[seat].splice(i, 1);
+  // the covered cards stay in the pile, face up, so anyone can see what's underneath (newest first)
+  const under = top ? [{ card: top.card, seat: top.seat }, ...(top.under || [])] : [];
+  S.board[cell] = { card, seat, depth: (top?.depth || 0) + 1, under };
+  const move = { seat, kind: 'play', card, cell, took: top && top.seat !== seat ? top.card : null };
+  logMove(S, planned ? { ...move, planned: true } : move, rate);
+  S.lastPlayed[seat] = card;
+  endTurn(S, seat, i);
+  return null;
+}
+
+/**
+ * The player whose turn has just begun planned their move: it's made now if
+ * it still can be, or dropped with a note to them (the other player's move
+ * may have taken the space, or cut it off from their home row). Each player's
+ * turn begins with at most one plan, so this goes round at most twice.
+ */
+function runPlan(S, now) {
+  for (let i = 0; i < 2 && S.phase === 'play'; i++) {
+    const id = seated(S, S.turn);
+    if (!id || !has(S.plans, id)) return;
+    const plan = S.plans[id];
+    delete S.plans[id];
+    if (playCard(S, id, S.turn, plan.card, plan.cell, now, true)) {
+      S.planGone[id] = { card: plan.card, cell: plan.cell };
+      return;
+    }
+  }
 }
 
 // ---------------------------------------------------------------- actions
@@ -811,20 +1091,64 @@ const ACTIONS = {
   },
 
   // Between games, the host's settings: any of { tiebreak: true | false, rules: one of RULES, timer: one of
-  // TIMER_CHOICES, bestOf: one of MATCH_CHOICES }. A new match length starts a new match: while one is under
-  // way, that takes { endMatch: true } as well, so a score isn't wiped without the host saying so.
+  // TIMER_CHOICES, bank: one of BANK_CHOICES, bestOf: one of MATCH_CHOICES, stayOn: true | false }. A new
+  // match length starts a new match: while one is under way, that takes { endMatch: true } as well, so a
+  // score isn't wiped without the host saying so. A turn timer and a time bank don't go together: choosing
+  // one turns the other off. Turning winner stays on off empties the line.
   settings(S, a, { isHost, phase }) {
     if (!isHost) return 'Only the host can change the settings.';
     if (phase !== 'lobby' && phase !== 'over') return 'Change the settings between games.';
     if (a.tiebreak !== undefined && typeof a.tiebreak !== 'boolean') return 'Unknown setting.';
+    if (a.stayOn !== undefined && typeof a.stayOn !== 'boolean') return 'Unknown setting.';
     if (a.rules !== undefined && !RULES.includes(a.rules)) return 'Unknown rules.';
     if (a.timer !== undefined && !TIMER_CHOICES.includes(a.timer)) return 'Pick no turn timer, or 30, 60 or 90 seconds.';
+    if (a.bank !== undefined && !BANK_CHOICES.includes(a.bank)) return 'Pick no time bank, or 3, 5 or 10 minutes.';
+    if (a.timer > 0 && a.bank > 0) return 'Pick a turn timer or a time bank, not both.';
     if (a.bestOf !== undefined && !MATCH_CHOICES.includes(a.bestOf)) return 'Pick single games, best of 3 or best of 5.';
     if (a.bestOf !== undefined && a.bestOf !== S.settings.bestOf) {
       if (matchUnderWay(S) && a.endMatch !== true) return 'A match is under way. End it first, or keep its length.';
       S.match = null;
     }
-    for (const k of ['tiebreak', 'rules', 'timer', 'bestOf']) if (a[k] !== undefined) S.settings[k] = a[k];
+    for (const k of ['tiebreak', 'rules', 'timer', 'bank', 'bestOf', 'stayOn']) if (a[k] !== undefined) S.settings[k] = a[k];
+    if (a.timer > 0) S.settings.bank = 0;
+    if (a.bank > 0) S.settings.timer = 0;
+    if (!S.settings.stayOn) Object.assign(S, { line: [], streak: noStreak() });
+  },
+
+  // Winner stays on: someone watching joins the line to play next ({ join: true }), or leaves it ({ join: false }).
+  line(S, a, { id, p }) {
+    if (a.join === false) {
+      S.line = S.line.filter((x) => x !== id);
+      return;
+    }
+    if (!S.settings.stayOn) return 'The line is for winner stays on, which the host hasn’t turned on.';
+    if (p.seat) return 'You’re playing. Watch first, then you can get in line.';
+    if (!S.line.includes(id)) S.line.push(id);
+  },
+
+  // Between games, the host starts today's daily deal: the shuffle comes from the date on the host's device,
+  // so everyone who plays it that day gets the same cards in the same order. The host plays Red against the
+  // bot at Hard, with no Hint and no Undo, so friends can compare how they did without being online together.
+  // Nobody else may be playing: the bot takes Black, and an offline player sitting there watches instead.
+  daily(S, a, { id, isHost, phase, now }) {
+    if (!isHost) return 'Only the host can start the daily deal.';
+    if (phase !== 'lobby' && phase !== 'over') return 'Start the daily deal between games.';
+    if (matchUnderWay(S)) return 'A match is under way. End it first, then play the daily deal.';
+    for (const s of SEATS) {
+      const h = seated(S, s);
+      if (h && h !== id && !S.players[h].bot && S.players[h].online) return `${S.players[h].name} is playing ${SEAT_NAMES[s]}. The daily deal is you against the bot: ask them to watch first.`;
+    }
+    for (const s of SEATS) {
+      const h = seated(S, s);
+      if (h && h !== id) {
+        if (S.players[h].bot) delete S.players[h];
+        else S.players[h].seat = null;
+      }
+    }
+    S.players[id].seat = 'R';
+    S.players[BOT_ID] = { name: 'Practice bot', seat: 'B', online: true, seq: ++S.seq, bot: true, level: DAILY_LEVEL };
+    S.rematch = noRematch();
+    deal(S, dayKey(now));
   },
 
   // Between games, the host puts the practice bot in an empty seat, or one whose player is offline:
@@ -872,30 +1196,41 @@ const ACTIONS = {
   play(S, a, { id, seat, phase, now }) {
     if (phase !== 'play' || !seat) return 'It’s not time to play.';
     if (S.turn !== seat) return 'It’s not your turn.';
-    const i = S.hands[seat].indexOf(a.card);
-    if (i < 0) return 'That card isn’t in your hand.';
-    const cell = a.cell;
-    if (!Number.isInteger(cell) || cell < 0 || cell >= SIZE * SIZE) return 'Pick a space on the board.';
-    const top = S.board[cell];
-    const rules = S.settings.rules;
-    if (top && rankOf(top.card) === rankOf(a.card)) return 'A card can’t go on one of the same rank.';
-    if (top && !beats(rankOf(a.card), rankOf(top.card), rules)) return `A ${rankName(rankOf(a.card))} can’t beat a ${rankName(rankOf(top.card))}.`;
-    if (!legalCells(S.board, seat, rankOf(a.card), rules).includes(cell)) return 'That space doesn’t link back to your home row.';
-    const rate = rateMove(S, id, a.card, cell, now);
-    S.hands[seat].splice(i, 1);
-    // the covered cards stay in the pile, face up, so anyone can see what's underneath (newest first)
-    const under = top ? [{ card: top.card, seat: top.seat }, ...(top.under || [])] : [];
-    S.board[cell] = { card: a.card, seat, depth: (top?.depth || 0) + 1, under };
-    logMove(S, { seat, kind: 'play', card: a.card, cell, took: top && top.seat !== seat ? top.card : null }, rate);
-    S.lastPlayed[seat] = a.card;
-    endTurn(S, seat, i);
+    return playCard(S, id, seat, a.card, a.cell, now);
   },
 
   discard(S, a, { id, seat, phase, now }) {
     if (phase !== 'play' || !seat) return 'It’s not time to play.';
     if (S.turn !== seat) return 'It’s not your turn.';
     if (!S.hands[seat].includes(a.card)) return 'That card isn’t in your hand.';
+    keepForUndo(S, seat);
     discardCard(S, seat, a.card, false, rateMove(S, id, a.card, null, now));
+  },
+
+  // During the other player's turn, a player plans their next move: { card, cell } puts a card from their
+  // hand on a space it could go now. It's played the moment their turn starts, if it still can be (see
+  // runPlan). { card: null } drops the plan. Nobody else is told: only the planner's own view shows it.
+  plan(S, a, { id, seat, phase }) {
+    if (phase !== 'play' || !seat) return 'You can plan a move while you’re playing a game.';
+    if (a.card == null) {
+      delete S.plans[id];
+      return;
+    }
+    if (S.turn === seat) return 'It’s your turn: play the card now.';
+    if (typeof a.card !== 'string' || !S.hands[seat].includes(a.card)) return 'That card isn’t in your hand.';
+    if (!Number.isInteger(a.cell) || !legalCells(S.board, seat, rankOf(a.card), S.settings.rules).includes(a.cell)) return 'That card can’t go there.';
+    S.plans[id] = { card: a.card, cell: a.cell };
+    delete S.planGone[id];
+  },
+
+  // Against the practice bot, during the game, the player takes back their latest move, and the bot's reply
+  // with it: the board, both hands and decks, the move list and its ratings, and the clock all go back.
+  // Again and again, back to their first move. Not in the daily deal, whose result is for comparing.
+  undo(S, a, { seat }) {
+    if (S.daily) return 'The daily deal is played without taking moves back.';
+    if (!mayTakeBack(S, seat)) return 'Only a game against the practice bot lets you take a move back.';
+    if (!S.undo.length) return 'There’s no move of yours to take back.';
+    takeBack(S);
   },
 
   // A player gives the game up, during it: the other player wins, on the scoreboard and in a match.
@@ -928,11 +1263,14 @@ const ACTIONS = {
     }
   },
 
-  // With no turn timer, anyone can remind the player keeping the game waiting that it's their move, once
+  // With no clock (turn timer or time bank), anyone can remind the player keeping the game waiting that it's their move, once
   // that player has had NUDGE_AFTER to move, and then once every NUDGE_EVERY.
   nudge(S, a, { id, now }) {
     const to = nudgeTarget(S);
-    if (!to) return S.settings.timer && (S.phase === 'play' || S.phase === 'opening') ? 'The turn timer keeps the game moving.' : 'Nobody is keeping the game waiting.';
+    if (!to) {
+      if (!gameOn(S)) return 'Nobody is keeping the game waiting.';
+      return S.settings.timer ? 'The turn timer keeps the game moving.' : S.settings.bank ? 'The time bank keeps the game moving.' : 'Nobody is keeping the game waiting.';
+    }
     const target = seated(S, to);
     if (target === id) return 'It’s your move: there’s nobody to nudge.';
     const left = nudgeWait(S, now);
@@ -953,7 +1291,7 @@ const ACTIONS = {
     // the colors the next game gives them, so the waiting room shows them (after a won match too: the next
     // match carries on the swapping)
     Object.assign(S, { phase: 'lobby', board: Array(SIZE * SIZE).fill(null), opening: null, turn: null, last: null, log: [], history: [], moves: 0, winner: null, final: null, reason: '', underdog: false, rematch: noRematch(),
-      how: null, drawOffer: null });
+      how: null, drawOffer: null, undo: [], plans: {}, planGone: {}, daily: null });
     for (const s of SEATS) {
       S.decks[s] = [];
       S.hands[s] = [];
@@ -987,7 +1325,11 @@ export function act(S, id, a, opts = {}) {
   if (!handler) return 'Unknown action.';
   const ctx = { id, p, seat: p.seat, phase: S.phase, isHost: id === S.host, now: opts.now ?? Date.now() };
   const err = handler(S, a, ctx) ?? null;
-  if (!err) schedule(S, ctx.now);
+  if (!err) {
+    runPlan(S, ctx.now); // a move that starts someone's turn makes the move they planned
+    tidy(S);
+    schedule(S, ctx.now);
+  }
   return err;
 }
 
@@ -1072,6 +1414,16 @@ export function viewFor(S, id, now = Date.now()) {
     stats: S.stats,
     settings: S.settings,
     rematch: S.phase === 'over' ? S.rematch : null,
+    // the time banks during a game: ms each seat has left, and for a seat on the clock, ms until it must
+    // have moved (its bank and the grace after it), null for the other
+    banks: midGame && S.settings.bank ? Object.fromEntries(SEATS.map((s) => [s, { ms: bankLeft(S, s, now), due: S.bankFrom[s] != null ? Math.max(0, bankDue(S, s) - now) : null }])) : null,
+    // your own planned move, and a plan of yours that couldn't be made: never anyone else's (see the plan action)
+    plan: midGame && p && has(S.plans, id) ? { card: S.plans[id].card, cell: S.plans[id].cell } : null,
+    planGone: S.phase === 'play' && p && has(S.planGone, id) ? { card: S.planGone[id].card, cell: S.planGone[id].cell } : null,
+    mayUndo: !!mine && mayTakeBack(S, mine) && S.undo.length > 0, // you may take a move back, against the bot
+    daily: S.daily, // the daily deal's date, in a game that is one (or just was)
+    line: S.settings.stayOn ? lineOf(S) : [], // winner stays on: who's waiting to play, first in line first
+    streak: S.settings.stayOn && S.streak.id && has(S.players, S.streak.id) ? { id: S.streak.id, n: S.streak.n } : null,
   };
 }
 

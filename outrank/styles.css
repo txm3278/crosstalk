@@ -249,3 +249,47 @@ button.cell{cursor:pointer}
 .setrows .ask{flex-basis:100%;padding:10px 14px;border-radius:14px;background:color-mix(in srgb,var(--sun) 30%,transparent)}
 .setrows .ask p{margin:0}
 .setrows .ask .actions{margin-top:8px}
+/* plan your next move: during the other player's turn a tap on an outlined space plans the picked card there;
+   the planned card shows faintly on its space, and is marked in your hand */
+button.cell.plan{cursor:pointer}
+button.cell.plan:hover,button.cell.plan:focus-visible{background:color-mix(in srgb,var(--sun) 25%,transparent)}
+.cell .pc.ghost.planned{opacity:.55;outline-style:dotted}
+.hcard.planned .pc{outline:3px dotted var(--sun);outline-offset:2px}
+.planline{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:8px 0 0}
+.planline.gone{padding:6px 12px;border-radius:12px;background:color-mix(in srgb,var(--sun) 30%,transparent);font-weight:600}
+/* the time banks: each player's thinking time left, the one on the clock outlined; red once it's nearly gone */
+.clock.banks{gap:6px 10px}
+.bank{display:inline-flex;align-items:baseline;gap:6px;padding:3px 10px;border-radius:99px;background:color-mix(in srgb,var(--ink) 6%,transparent);font-weight:600}
+.bank .sw{align-self:center}
+.bank b{font:400 22px/1 var(--disp);font-variant-numeric:tabular-nums}
+.bank i{font-style:normal;font-size:14px;color:var(--mute)}
+.bank.run{box-shadow:inset 0 0 0 2px var(--t)}
+.bank.urgent b,.bank.grace b{color:var(--bad)}
+/* winner stays on: who holds the table, the line, and a way to get in it */
+.stayon{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:12px;padding:10px 14px;border-radius:14px;background:color-mix(in srgb,var(--ink) 6%,transparent)}
+.stayon p{margin:0;flex:1 1 240px}
+/* the daily deal: the host's button, and the line on its result */
+.daily{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:14px}
+.daily .mute{flex:1 1 240px;font-size:14px}
+.dailytag{margin:8px 0 0;font-weight:600}
+/* after a game: the turning points to jump to, and who was ahead after each move */
+.turns{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-top:8px}
+.turns .gm{display:inline-block;min-width:1.6em;padding:0 4px;margin-right:4px;border-radius:99px;background:var(--g);color:var(--gink,#fff);font-size:13px;text-align:center}
+.leadchart{max-width:min(480px,42vh);min-width:min(100%,300px);margin:10px auto 0}
+.leadchart svg{display:block;width:100%;height:auto;border-radius:10px;background:color-mix(in srgb,var(--ink) 5%,transparent);touch-action:manipulation}
+.leadkey{display:flex;justify-content:space-between;gap:10px;font-size:13px;font-weight:700;color:var(--mute);margin-bottom:3px}
+.leadkey>span{display:inline-flex;align-items:center;gap:6px}
+.leadchart .area{stroke:none}
+.leadchart .aR{fill:color-mix(in srgb,var(--R) 35%,transparent)}
+.leadchart .aB{fill:color-mix(in srgb,var(--K) 30%,transparent)}
+.leadchart .zero{stroke:var(--line);stroke-width:1}
+.leadchart polyline.lead{fill:none;stroke:var(--ink);stroke-width:1.5;stroke-linejoin:round}
+.leadchart line.now{stroke:var(--sun);stroke-width:2}
+.leadchart circle.now{fill:var(--sun);stroke:var(--ink);stroke-width:1}
+.leadchart .hit{fill:transparent;pointer-events:all;cursor:pointer}
+.leadchart .hit:hover{fill:color-mix(in srgb,var(--sun) 25%,transparent)}
+/* the recap to copy for the group chat, and the same text to read */
+.share{margin-top:14px}
+.recap{margin-top:8px}
+.recap summary{cursor:pointer;font-weight:600}
+.recap pre{white-space:pre-wrap;overflow-wrap:anywhere;font-family:inherit;font-size:14px;line-height:1.5;background:color-mix(in srgb,var(--ink) 6%,transparent);border-radius:12px;padding:12px 14px;margin:8px 0 0}
