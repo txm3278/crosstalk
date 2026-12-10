@@ -4,7 +4,7 @@
 import { resetNetwork } from '../testing/fake-peer.js'; // also a stand-in for the browser's storage
 import { test, describe, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { addToNight, cleanStandings, cleanNight, standingsOf, ranked, gamesLine, ROWS_MAX } from '../night.js';
+import { addToNight, cleanStandings, cleanNight, mergeNights, standingsOf, ranked, gamesLine, ROWS_MAX } from '../night.js';
 import { NIGHT_GAP } from '../records.js';
 import { keysFor } from '../storage.js';
 import * as outrank from '../../outrank/js/rules.js';
@@ -61,6 +61,34 @@ describe('the night’s standings, as a table', () => {
     assert.equal(cleanNight(n, 1000 + NIGHT_GAP + 1), null, 'kept, it’s dropped as another night’s');
   });
 
+  test('a game that finished before tonight, noted again, doesn’t count as tonight’s first', () => {
+    const now = 100 * HOUR;
+    // Crosstalk notes a result again when its best-clue vote changes: here, a game from last night
+    assert.equal(addToNight(null, result(1, { at: now - NIGHT_GAP - 1 }), now), null);
+    const n = addToNight(null, result(2, { at: now - HOUR }), now);
+    assert.deepEqual(n.games, { 'outrank/': 1 }, 'one from earlier this evening counts');
+    assert.equal(addToNight(n, result(3, { at: now - NIGHT_GAP - 1 }), now), null);
+  });
+
+  test('two tables of the night merge game by game: each game once, none lost', () => {
+    const a = addToNight(addToNight(null, result(1), 1000), result(2, { winners: ['Bo'] }), 2000);
+    // the night went on in another room, from game 1, while this room's own table had game 2
+    const b = addToNight(addToNight(null, result(1), 1000), result(3, { game: 'crosstalk/', players: ['Ana', 'Bo', 'Cy'], winners: ['Cy'] }), 3000);
+    const both = mergeNights(a, b, 4000);
+    assert.deepEqual(both.games, { 'outrank/': 2, 'crosstalk/': 1 });
+    assert.deepEqual(ranked(both.rows), [
+      { name: 'Cy', played: 1, won: 1, drawn: 0 },
+      { name: 'Ana', played: 3, won: 1, drawn: 0 },
+      { name: 'Bo', played: 3, won: 1, drawn: 0 },
+    ]);
+    assert.deepEqual(both.counted.map((g) => g.id), ['outrank/ROOMA:1', 'outrank/ROOMA:2', 'crosstalk/ROOMA:3'], 'in the order they were counted');
+    assert.equal(both.at, 3000);
+    assert.deepEqual(mergeNights(a, b, 4000), mergeNights(b, a, 4000), 'whichever way round');
+    assert.deepEqual(mergeNights(a, null, 4000), a);
+    assert.deepEqual(mergeNights(a, b, 2500 + NIGHT_GAP), b, 'another night’s table stays out');
+    assert.equal(mergeNights(null, 'nonsense', 4000), null);
+  });
+
   test('a table from elsewhere is cleaned: shapes, sizes and sums', () => {
     const bad = {
       games: JSON.parse('{ "outrank/": 2, "__proto__": 5, "../x": 1, "crosstalk/": -1, "quiz/": 1.5 }'),
@@ -80,15 +108,31 @@ describe('the night’s standings, as a table', () => {
     assert.equal(cleanStandings('x'), null);
     assert.deepEqual(cleanStandings({ rows: Array.from({ length: ROWS_MAX + 10 }, (_, i) => ({ name: 'P' + i, played: 1 })) }).rows.length, ROWS_MAX);
     assert.equal(cleanNight({ games: {}, rows: [] }), null, 'without a time, it’s not a whole table');
-    const kept = cleanNight({ at: 5000, games: { 'outrank/': 1 }, rows: [], keys: ['outrank/ROOMA:1', 7] }, 6000);
-    assert.deepEqual(kept.keys, ['outrank/ROOMA:1']);
+  });
+
+  test('a whole table from elsewhere keeps only whole games, each once, and its rows are worked out from them again', () => {
+    const game = (n, extra = {}) => ({ id: `outrank/ROOMA:${n}`, game: 'outrank/', players: ['Ana', 'Bo'], winners: ['Ana'], at: 5000 + n, ...extra });
+    const kept = cleanNight({
+      at: 5000,
+      games: { 'outrank/': 40 },
+      rows: [{ name: 'Mallory', played: 40, won: 40, drawn: 0 }],
+      counted: [
+        game(1), game(1), 7, null, game(2, { game: '../x' }), game(3, { players: [' ', ''] }), game(4, { at: 'soon' }),
+        game(5, { players: ['  Ana  ', 'Ana', 'x'.repeat(30)], winners: 'Ana' }),
+      ],
+    }, 6000);
+    assert.deepEqual(kept.counted.map((g) => g.id), ['outrank/ROOMA:1', 'outrank/ROOMA:5']);
+    assert.deepEqual(kept.counted[1].players, ['Ana', 'x'.repeat(20)]);
+    assert.equal(kept.counted[1].winners, null, 'winners that aren’t a list: a game from before they were said');
+    assert.deepEqual(kept.games, { 'outrank/': 2 });
+    assert.deepEqual(kept.rows.map((r) => [r.name, r.played, r.won]), [['Ana', 2, 1], ['Bo', 1, 0], ['x'.repeat(20), 1, 0]]);
   });
 
   test('what everyone is sent leaves out the host’s bookkeeping, and nothing goes out before a game is in it', () => {
     const n = addToNight(null, result(1), 1000);
     assert.deepEqual(Object.keys(standingsOf(n)).sort(), ['games', 'rows']);
     assert.equal(standingsOf(null), null);
-    assert.equal(standingsOf({ at: 1, games: {}, rows: [], keys: [] }), null);
+    assert.equal(standingsOf({ at: 1, games: {}, rows: [], counted: [] }), null);
   });
 });
 
@@ -182,7 +226,7 @@ describe('the night’s standings, in a room', () => {
     assert.equal(latest(H), null);
   });
 
-  test('the table carried from the last room takes the place of this room’s older one', async () => {
+  test('the table carried from the last room is merged with this room’s own, so no game drops out', async () => {
     const { H, P } = await room();
     H.net.addResult(result(1));
     const carried = H.net.nightToCarry();
@@ -195,6 +239,12 @@ describe('the night’s standings, in a room', () => {
     assert.deepEqual(latest(P).games, { 'outrank/': 1, 'crosstalk/': 1 });
     H.net.carryNight({ games: 'nonsense' });
     assert.deepEqual(latest(H).games, { 'outrank/': 1, 'crosstalk/': 1 }, 'something that isn’t a table changes nothing');
+    // a table that lacks a game this room has (one from before it, say) adds its own and loses none of this room's
+    H.net.addResult(result(2));
+    H.net.carryNight(addToNight(null, result(8, { game: 'whereabouts/', players: ['Ana', 'Cy', 'Di'], winners: ['Di'] }), Date.now()));
+    tick(10);
+    assert.deepEqual(latest(P).games, { 'outrank/': 2, 'crosstalk/': 1, 'whereabouts/': 1 });
+    assert.deepEqual(latest(P).rows.find((r) => r.name === 'Ana'), { name: 'Ana', played: 4, won: 2, drawn: 0 });
   });
 
   test('a table a host sends is checked before it’s shown', async () => {

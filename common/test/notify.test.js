@@ -38,11 +38,18 @@ function fakeNotifications(permission = 'default', answer = 'granted') {
   return N;
 }
 
-/** A stand-in for a phone's service workers: what was registered, and the notifications shown through it. */
-function fakeWorkers({ registered = true } = {}) {
+/**
+ * A stand-in for a phone's service workers: what was registered, and the notifications shown through it.
+ * With `active: false`, the worker is registered but not running yet: it shows nothing (a real one refuses)
+ * until start() runs it, and `ready` waits for that, as the browser's does.
+ */
+function fakeWorkers({ registered = true, active = true } = {}) {
   const shown = [];
+  let start = () => {};
   const reg = {
+    active: active ? {} : null,
     showNotification: async (title, options) => {
+      if (!reg.active) throw new TypeError('No active registration.');
       shown.push({ title, options, closed: false, data: options.data, close() {
         this.closed = true;
       } });
@@ -56,8 +63,15 @@ function fakeWorkers({ registered = true } = {}) {
       return reg;
     },
     getRegistration: async () => (registered ? reg : undefined),
+    ready: new Promise((r) => {
+      start = () => {
+        reg.active = {};
+        r(reg);
+      };
+      if (active) start();
+    }),
   };
-  return { nav: { serviceWorker: sw }, sw, shown };
+  return { nav: { serviceWorker: sw }, sw, shown, start: () => start() };
 }
 
 beforeEach(() => window.localStorage.clear());
@@ -150,9 +164,42 @@ describe('notifications on your turn', () => {
     await notify('● Your turn', { hidden: true }, nav);
     /** @type {any} */ (globalThis).location = { href: 'https://example.test/game-night/crosstalk/#ROOMB' };
     await notify('● Your turn to write clues', { hidden: true }, nav);
-    await clearNotifications(nav);
+    await clearNotifications({}, nav);
     assert.deepEqual(shown.map((n) => n.closed), [false, true]);
+    await clearNotifications({ all: true }, nav); // the room moved to another game
+    assert.deepEqual(shown.map((n) => n.closed), [true, true], 'with all, every one of the site’s goes');
     delete /** @type {any} */ (globalThis).location;
+  });
+
+  test('a worker registered a moment ago, not running yet, shows it once it is', async () => {
+    fakeNotifications('granted');
+    await switchNotify(true);
+    const { nav, shown, start } = fakeWorkers({ active: false });
+    const going = notify('● Your turn', { hidden: true }, nav);
+    await settled();
+    assert.equal(shown.length, 0, 'waiting for the worker');
+    start();
+    assert.equal(await going, true);
+    assert.equal(shown.length, 1);
+  });
+
+  test('a page back in view while the browser found its worker shows nothing: it says it itself', async () => {
+    const N = fakeNotifications('granted');
+    await switchNotify(true);
+    const doc = { hidden: true };
+    const { nav, shown, start } = fakeWorkers({ active: false });
+    const going = notify('● Your turn', doc, nav);
+    await settled();
+    doc.hidden = false;
+    start();
+    assert.equal(await going, false);
+    assert.equal(shown.length, 0);
+    const direct = fakeWorkers({ registered: false });
+    doc.hidden = true;
+    const directly = notify('● Your turn', doc, direct.nav);
+    doc.hidden = false; // before the browser said there's no worker
+    assert.equal(await directly, false);
+    assert.equal(N.made.length, 0);
   });
 });
 
@@ -175,6 +222,29 @@ describe('the tab’s title and notifications together', () => {
     for (const f of /** @type {any} */ (doc).listeners.visibilitychange) f();
     await settled();
     assert.equal(N.made[0].closed, true);
+    delete globalThis.document;
+  });
+
+  test('when the moment passes while the page is away (the game’s title moves on), the flashing stops and the notification goes', async () => {
+    const doc = installDom();
+    const N = fakeNotifications('granted');
+    await switchNotify(true);
+    const { getAttention, setTitle } = await import('../attention.js');
+    /** @type {any} */ (doc).title = 'Outrank';
+    setTitle('Bo’s turn · Outrank');
+    /** @type {any} */ (doc).hidden = true;
+    // as every game's page does with a view that needs the player: attention first, then the title for it
+    getAttention('● Your turn');
+    setTitle('Your turn · Outrank');
+    await settled();
+    assert.equal(N.made.length, 1);
+    assert.equal(/** @type {any} */ (doc).title, '● Your turn', 'flashing');
+    setTitle('Your turn · Outrank'); // a chat message, say: still their turn
+    assert.equal(N.made[0].closed, false);
+    setTitle('Bo’s turn · Outrank'); // their turn's time ran out
+    await settled();
+    assert.equal(N.made[0].closed, true);
+    assert.equal(/** @type {any} */ (doc).title, 'Bo’s turn · Outrank', 'the title says what’s happening now');
     delete globalThis.document;
   });
 });

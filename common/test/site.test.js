@@ -1,6 +1,6 @@
-// Tests for the site-wide pieces: the symbol by your name, the record of past games and the summary
-// of tonight's, taking a room to another game, finding a room from its code, and keeping the host's
-// screen on.
+// Tests for the site-wide pieces: the symbol by your name, the record of past games, the summary of
+// tonight's and your record against each friend (head to head), taking a room to another game, finding
+// a room from its code, and keeping the host's screen on.
 import { resetNetwork, failSignIn, hangConnects, Peer } from '../testing/fake-peer.js'; // also a stand-in for the browser's storage
 import { test, describe, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';

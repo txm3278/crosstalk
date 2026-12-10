@@ -1,11 +1,13 @@
 // Tests for what's drawn over a game, outside #game (common/overlays.js): the heads-up before the
-// room moves, reactions floating up, the symbol picker; and toasts closing on a tap (page.js).
+// room moves, reactions floating up, the symbol picker, the dock between games; and toasts closing on a
+// tap (page.js).
 // They run on a small stand-in for the page (common/testing/fake-dom.js).
 import { test, describe, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { installDom, event } from '../testing/fake-dom.js';
 import {
   showHeadsUp, hideHeadsUp, headsUpShown, floatReaction, FLOATS_MAX, FLOAT_MS, openMarkPicker, closeMarkPicker, markPickerOpen,
+  showDock, hideDock, dockShown,
 } from '../overlays.js';
 import { toast } from '../page.js';
 import { MARKS } from '../profile.js';
@@ -22,6 +24,7 @@ beforeEach(() => {
 afterEach(() => {
   hideHeadsUp();
   closeMarkPicker();
+  hideDock();
   mock.timers.reset();
 });
 
@@ -200,6 +203,51 @@ describe('the symbol picker', () => {
     assert.equal(markPickerOpen(), false);
     assert.deepEqual(picked, []);
     assert.equal(doc.activeElement.id, 'mymark');
+  });
+});
+
+describe('the dock between games', () => {
+  /** The dock as setup.js shows it on a result: a vote with these counts, the player's own pressed. */
+  const model = (counts = {}, mine = '', order = ['outrank/', 'crosstalk/', 'whereabouts/']) => ({
+    vote: {
+      options: order.map((game) => ({ game, label: game === 'outrank/' ? 'Same again' : game.slice(0, -1), count: counts[game] || 0, mine: mine === game })),
+      open: true,
+    },
+    standings: true,
+    notify: { on: false },
+    onVote() {}, onVoteOpen() {}, onStandings() {}, onNotify() {},
+  });
+  const voteFor = (game) => doc.body.querySelector(`.dock [data-vote="${game}"]`);
+  /** What screen readers have been told, in the log region (dom.js). */
+  const heard = () => doc.body.querySelectorAll('[role=log] p').map((p) => p.textContent);
+
+  test('a vote button keeps keyboard focus as the votes come in, and when the games’ order changes', () => {
+    showDock(model());
+    voteFor('crosstalk/').focus();
+    showDock(model({ 'crosstalk/': 1 }, 'crosstalk/'));
+    showDock(model({ 'crosstalk/': 2, 'outrank/': 1 }, 'crosstalk/'));
+    assert.equal(doc.activeElement, voteFor('crosstalk/'));
+    assert.equal(voteFor('crosstalk/').getAttribute('aria-label'), 'crosstalk: 2 votes');
+    showDock(model({}, '', ['crosstalk/', 'outrank/', 'whereabouts/']));
+    assert.deepEqual(doc.body.querySelectorAll('.dock [data-vote]').map((b) => b.getAttribute('data-vote')), ['crosstalk/', 'outrank/', 'whereabouts/']);
+    assert.equal(doc.activeElement, voteFor('crosstalk/'), 'moved, and its focus put back');
+  });
+
+  test('screen readers hear the dock come up, once, apart from the game’s own heading', () => {
+    showDock(model());
+    showDock(model({ 'outrank/': 1 }));
+    assert.deepEqual(heard(), ['What next? Vote for the next game, at the foot of the screen.']);
+    hideDock();
+    showDock({ ...model(), vote: null, standings: true, notify: { on: false } });
+    assert.equal(heard().at(-1), 'At the foot of the screen: tonight’s standings and notifications on your turn.');
+    assert.ok(dockShown());
+  });
+
+  test('the switch for notifications is named in full for screen readers, though a phone shows it shorter', () => {
+    showDock(model());
+    const b = doc.body.querySelector('.dock [data-dock=notify]');
+    assert.equal(b.getAttribute('aria-label'), 'Notify me on my turn');
+    assert.equal(b.querySelector('.dk-long').textContent, ' on my turn', 'the part base.css leaves out on a narrow screen');
   });
 });
 

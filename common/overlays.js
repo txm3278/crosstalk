@@ -6,6 +6,7 @@
 // the game never touches them. They're built from text nodes, since names come from other players.
 // Nothing here touches the network: setup.js wires them up.
 import { MARKS, MARK_NAMES, cleanMark } from './profile.js';
+import { announceMessage } from './dom.js';
 
 /** @returns {any} */
 const make = (tag, className = '', text = '') => {
@@ -229,7 +230,8 @@ export function showDock(m) {
   dock.m = m;
   const { el, card, opts, row, again, standings, notify, buttons } = dock;
   const vote = m.vote;
-  const wasOpen = !el.hidden && !card.hidden;
+  const wasUp = !el.hidden;
+  const wasOpen = wasUp && !card.hidden;
   card.hidden = !vote || !vote.open;
   if (vote) {
     for (const o of vote.options) {
@@ -256,7 +258,14 @@ export function showDock(m) {
       b.remove();
       buttons.delete(game);
     }
-    opts.append(...vote.options.map((o) => buttons.get(o.game))); // in the order given (each moves to its place)
+    // In the order given. Moving a button takes its focus away, so they're moved only when the order changes
+    // (it hardly ever does: the votes coming in don't change it), and focus goes back to the one that had it.
+    const order = vote.options.map((o) => buttons.get(o.game));
+    if (order.some((b, i) => opts.children[i] !== b)) {
+      const had = order.find((b) => b === document.activeElement);
+      opts.append(...order);
+      had?.focus();
+    }
     if (vote.arrived && !card.hidden && !wasOpen) {
       card.classList.add('in');
       clearTimeout(dock.inTimer);
@@ -270,6 +279,20 @@ export function showDock(m) {
   row.hidden = again.hidden && standings.hidden && notify.hidden;
   el.hidden = card.hidden && row.hidden;
   fitDock();
+  if (!wasUp && !el.hidden) announceMessage(dockNews());
+}
+
+/**
+ * What screen readers hear as the dock comes up, since it comes up at the foot of the screen, out of the
+ * way. It goes in the log region (dom.js), not the one each game's heading goes in, so the two don't cut
+ * each other off when a result arrives with the dock.
+ */
+function dockNews() {
+  if (!dock.card.hidden) return 'What next? Vote for the next game, at the foot of the screen.';
+  const parts = [
+    !dock.again.hidden && 'the vote for what’s next', !dock.standings.hidden && 'tonight’s standings', !dock.notify.hidden && 'notifications on your turn',
+  ].filter(Boolean);
+  return `At the foot of the screen: ${parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0]}.`;
 }
 
 /** Takes the dock away, if it's up. */
@@ -319,7 +342,11 @@ function buildDock() {
   const standings = button('dk-night', '🏆 Standings', 'standings');
   standings.setAttribute('aria-label', 'Tonight’s standings, all games');
   standings.setAttribute('aria-haspopup', 'dialog');
-  const notify = button('dk-notify', '🔔 Notify me on my turn', 'notify');
+  const notify = button('dk-notify', '🔔 Notify me', 'notify');
+  // A phone shows the label without this (base.css). A no-break space, since the button lays its text out as
+  // flex items, which drop a plain space at their start.
+  notify.append(make('span', 'dk-long', ' on my turn'));
+  notify.setAttribute('aria-label', 'Notify me on my turn');
   notify.title = 'A notification when it’s your turn and this page is out of sight';
   row.append(again, standings, notify);
   el.append(card, row);
@@ -337,6 +364,8 @@ function buildDock() {
   keepKeys(el);
   el.hidden = true;
   document.body.append(el);
+  // its height changes with the screen's width (a phone turned) and as the fonts arrive: the room the page makes follows
+  if (typeof ResizeObserver === 'function') new ResizeObserver(() => dock?.el === el && fitDock()).observe(el);
   return { el, card, opts, row, again, standings, notify, buttons: new Map(), m: null, inTimer: null };
 }
 

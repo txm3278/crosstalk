@@ -1,6 +1,9 @@
 // Notifications for the moments a game needs someone: "Your turn", "Clues are in". attention.js asks
 // for one whenever it flashes the tab's title, so every game gets them without deciding again; they're
 // for a player whose page is behind another app, or in a pocket, where a flashing title goes unseen.
+// The page itself shows them (there's no server to send one), so they come only while it runs: for a
+// while after the player switches away, but not once a phone has put the hidden page to sleep. One is
+// taken away when the page is back in view, or when the moment it was about has passed (attention.js).
 // Each player switches them on for themselves (setup.js), which is when the browser asks for
 // permission, and this browser remembers the choice for every game. Phones show notifications only
 // through a service worker (sw.js, at the site's root), registered once they're on; a computer's
@@ -79,7 +82,9 @@ export async function switchNotify(on) {
 /**
  * Shows `text` ("● Your turn": the title attention.js flashes) as a notification, if they're on and this
  * page is out of sight. Through the service worker where there is one (a tap on it brings this page back:
- * see sw.js), otherwise directly; a phone without the worker shows nothing. Resolves to whether one showed.
+ * see sw.js), otherwise directly; a phone without the worker shows nothing. They come only while this page
+ * runs: a phone that has put a hidden page to sleep (as phones do, a while after another app comes up)
+ * can't show one until the page is back. Resolves to whether one showed.
  * @param {string} text @param {{ hidden?: boolean }} [doc] the page @param {{ serviceWorker?: any }} [nav] the browser's navigator
  */
 export async function notify(text, doc = globalThis.document, nav = globalThis.navigator) {
@@ -88,14 +93,20 @@ export async function notify(text, doc = globalThis.document, nav = globalThis.n
   // renotify: a phone buzzes again for the next one, though it takes the last one's place
   const options = { body: from, tag: TAG, renotify: true, icon: ICON, data: { url: globalThis.location?.href || SCOPE } };
   try {
-    const reg = await nav?.serviceWorker?.getRegistration(SCOPE);
+    const sw = nav?.serviceWorker;
+    const reg = await sw?.getRegistration(SCOPE);
     if (reg) {
-      await reg.showNotification(title, options);
+      // A worker registered moments ago (notifications just switched on) may not be running yet, and until it
+      // is it can't show one: wait for it.
+      const live = reg.active ? reg : await sw.ready;
+      if (!doc.hidden) return false; // back in view meanwhile: the page says it itself
+      await live.showNotification(title, options);
       return true;
     }
   } catch {
     // no worker after all: show it directly
   }
+  if (!doc.hidden) return false; // back in view while the browser looked for the worker
   try {
     shown?.close();
     const n = new Notification(title, options);
@@ -111,18 +122,19 @@ export async function notify(text, doc = globalThis.document, nav = globalThis.n
 }
 
 /**
- * Takes away the notifications this page showed: it's back in view, so they've done their job. Those of
- * another tab (another room, or another game) stay.
- * @param {{ serviceWorker?: any }} [nav] the browser's navigator
+ * Takes away the notifications this page showed: it's back in view, or the moment they were about has
+ * passed, so they've done their job. Those of another tab (another room, or another game) stay; with
+ * `all`, they go too (the room moved to another game, so a tap on one would open a room that's gone).
+ * @param {{ all?: boolean }} [o] @param {{ serviceWorker?: any }} [nav] the browser's navigator
  */
-export async function clearNotifications(nav = globalThis.navigator) {
+export async function clearNotifications({ all = false } = {}, nav = globalThis.navigator) {
   shown?.close();
   shown = null;
   if (!notifyOn()) return;
   try {
     const reg = await nav?.serviceWorker?.getRegistration(SCOPE);
     const here = globalThis.location?.href;
-    for (const n of (await reg?.getNotifications({ tag: TAG })) || []) if (!n.data?.url || n.data.url === here) n.close();
+    for (const n of (await reg?.getNotifications({ tag: TAG })) || []) if (all || !n.data?.url || n.data.url === here) n.close();
   } catch {
     // nothing to take away
   }

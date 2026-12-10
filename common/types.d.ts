@@ -31,10 +31,18 @@ export interface Standings {
   games: Record<string, number>;
   rows: NightRow[];
 }
-/** … and as the host keeps them, with the room's game. */
+/** One finished game in the night's standings, as the host counted it. */
+export interface NightGame {
+  id: string; // the game's folder and its result's key, so it's counted once
+  game: string; // the game's folder, e.g. 'outrank/'
+  players: string[]; // the names of everyone who played it
+  winners: string[] | null; // … of whoever won it ([] for a draw), or null for a result from before games said
+  at: number; // when it was counted, on the host's clock
+}
+/** … and the standings as the host keeps them, with the room's game: worked out from the games counted. */
 export interface Night extends Standings {
   at: number; // when the last game was added, on the host's clock
-  keys: string[]; // the results counted (game and key), so none is counted twice
+  counted: NightGame[]; // the games in them, in the order they were counted, so two tables can be merged
 }
 
 /** Every action has a type; 'handoff' and 'kick' are the two net.js knows about. */
@@ -103,7 +111,7 @@ export type HostMsg =
   | { t: 'go-off' }
   | { t: 'go'; game: string; room: string; name: string }
   | { t: 'react'; e: string; from: string; name: string; mark: string }
-  | { t: 'votes'; v: Record<string, number> }
+  | { t: 'votes'; v: Record<string, number>; mine?: string } // mine: this player's own vote, a game's folder or ''
   | { t: 'night'; n: Standings | null };
 
 /** The heads-up before the host takes everyone to another game (net.js's 'go-soon'), and who this tab is. */
@@ -142,6 +150,6 @@ export interface Handlers {
   onGoOff(): void;
   onGo(go: Go): void;
   onReact(r: Reaction): void;
-  onVotes(votes: Record<string, number>): void;
+  onVotes(votes: Record<string, number>, mine: string): void; // mine: this page's own vote, a game's folder or ''
   onNight(standings: Standings | null): void;
 }

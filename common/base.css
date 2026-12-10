@@ -225,12 +225,13 @@ footer{max-width:1220px;margin:0 auto;padding:0 max(5vw,16px) 32px;font-size:14p
    at its end, so nothing of the game has to stay behind it (overlays.js adds .dockup, and its height) */
 .dock{position:fixed;left:50%;bottom:max(12px,env(safe-area-inset-bottom));transform:translateX(-50%);z-index:14;width:min(94vw,560px);display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none}
 .dock>*{pointer-events:auto}
-.dockup{padding-bottom:calc(var(--dock-h,60px) + 20px)}
+.dockup{padding-bottom:calc(var(--dock-h,60px) + max(12px,env(safe-area-inset-bottom)) + 12px)}
 .dockup .floats{bottom:max(110px,calc(max(12px,env(safe-area-inset-bottom)) + var(--dock-h,60px) + 14px))}
-.dk-vote{width:100%;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:10px;padding:12px 12px 14px 16px;border-radius:16px;background:var(--panel);border:1px solid var(--line);box-shadow:0 14px 40px -10px rgba(20,10,40,.5)}
-.dk-head{margin:0;font-size:15px;align-self:center}
+.dk-vote{width:100%;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px 10px;padding:10px 8px 14px 16px;border-radius:16px;background:var(--panel);border:1px solid var(--line);box-shadow:0 14px 40px -10px rgba(20,10,40,.5)}
+.dk-head{margin:0;font-size:15px;line-height:1.35}
 .dk-head b{font-size:16px}
-.dk-shut{margin:-4px 0;padding:0 8px;min-height:36px;border:0;border-radius:8px;background:none;color:var(--mute);font:400 24px/1 var(--body);cursor:pointer}
+/* 44px to touch, but reaching into the card's padding, so the heading's line is no taller for it */
+.dk-shut{display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;margin:-6px 0;padding:0;border:0;border-radius:10px;background:none;color:var(--mute);font:400 26px/1 var(--body);cursor:pointer}
 .dk-shut:hover{background:color-mix(in srgb,var(--ink) 8%,transparent);color:var(--ink)}
 .dk-opts{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px}
 .dk-opt{gap:8px}
@@ -238,9 +239,25 @@ footer{max-width:1220px;margin:0 auto;padding:0 max(5vw,16px) 32px;font-size:14p
 /* each game's votes, by its name */
 .dk-n{min-width:22px;padding:0 6px;border-radius:99px;background:color-mix(in srgb,var(--ink) 14%,transparent);font-size:13px;line-height:20px;text-align:center;font-variant-numeric:tabular-nums}
 .dk-opt[aria-pressed=true] .dk-n{background:rgba(27,21,38,.18)}
-.dk-row{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}
-.dk-row .btn{background:var(--panel);box-shadow:0 8px 22px -10px rgba(20,10,40,.55)}
+/* one tray behind the row's buttons, so the page doesn't show between them */
+.dk-row{display:flex;flex-wrap:wrap;justify-content:center;gap:4px;padding:4px;border-radius:14px;background:var(--panel);border:1px solid var(--line);box-shadow:0 10px 26px -10px rgba(20,10,40,.55)}
+.dk-row .btn{border-color:transparent}
+.dk-row .btn:hover{background:color-mix(in srgb,var(--ink) 8%,transparent)}
 .dk-row .dk-notify[aria-pressed=true]{background:var(--ink)}
+/* on a phone it keeps to the foot of the screen: smaller text; the vote's buttons share one row, each count a
+   badge on its button's corner rather than beside its name; and the notification switch's label is shorter
+   (its full name is its aria-label) */
+@media (max-width:480px){
+  .dock{width:calc(100vw - 16px);bottom:max(8px,env(safe-area-inset-bottom));gap:6px}
+  .dk-vote{gap:10px 8px;padding:6px 4px 10px 12px;border-radius:14px}
+  .dk-head{font-size:13px;line-height:1.3}
+  .dk-head b{font-size:15px}
+  .dk-opts{gap:6px}
+  .dk-opts .dk-opt{position:relative;flex:1 1 auto;padding:6px 8px;font-size:14px}
+  .dk-n,.dk-opt[aria-pressed=true] .dk-n{position:absolute;top:-8px;right:-6px;min-width:20px;padding:0 5px;border-radius:99px;background:var(--ink);color:var(--bg);font-size:12px;line-height:18px;box-shadow:0 0 0 2px var(--panel)}
+  .dk-row .btn{padding:6px 10px;font-size:14px}
+  .dk-long{display:none}
+}
 @media (prefers-reduced-motion:no-preference){.dk-vote.in{animation:dkin .3s ease-out both}}
 @keyframes dkin{from{opacity:0;transform:translateY(14px)}}
 /* tonight's standings, opened from the dock: a dialog like the symbol picker, its table like the games'

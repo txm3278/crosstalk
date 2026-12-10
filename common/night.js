@@ -3,14 +3,18 @@
 // The host's page keeps it with the game it runs (net.js, as S.night), adds each finished game as the
 // page notes its result (records.js), sends it to everyone, and takes it along when the room moves to
 // another game (setup.js). Games against the practice bot stay out, as they do in the home page's
-// Tonight. Nothing here touches the page or the network, so the tests can use it as it is.
-/** @import { Night, Standings, NightRow } from './types.d.ts' */
+// Tonight. The table keeps each game it counted (who played, who won), and works its rows out from
+// them, so two tables of the same night can be merged without a game counted twice or lost: a room
+// reopened later in the evening has one of its own when the night's table comes back to it. Nothing
+// here touches the page or the network, so the tests can use it as it is.
+/** @import { Night, NightGame, Standings, NightRow } from './types.d.ts' */
 /** @import { Result } from './records.js' */
 import { NIGHT_GAP, isPractice } from './records.js';
 
 export const ROWS_MAX = 40; // people in the table at most
-const KEYS_MAX = 300; // the latest results counted, so none is counted twice
-const GAMES_MAX = 12;
+export const COUNTED_MAX = 300; // the night's latest games kept at most: far more than an evening holds
+const PLAYERS_MAX = 24; // names kept for each game: more than any game seats
+const KINDS_MAX = 12; // kinds of game in a table from elsewhere
 const COUNT_MAX = 9999;
 const GAME = /^[a-z]{1,30}\/$/; // a game's folder, as in GAMES (games.js)
 
@@ -19,44 +23,71 @@ const cleanName = (s) => (typeof s === 'string' ? s : '').replace(/\s+/g, ' ').t
 /** One row per person, told apart by name with case aside, as each game's scoreboard does (scoreboard.js). */
 export const nameKey = (s) => cleanName(s).toLowerCase();
 const count = (n) => (Number.isInteger(n) && n > 0 ? Math.min(n, COUNT_MAX) : 0);
-
-/** @returns {Night} */
-const emptyNight = (now) => ({ at: now, games: {}, rows: [], keys: [] });
+/** Names, cleaned, each person once (by nameKey), the empty ones left out. */
+const namesIn = (list) => [...new Map(list.map(cleanName).filter(Boolean).map((n) => [nameKey(n), n])).values()];
 
 /** Whether a table is tonight's: its last game ended less than NIGHT_GAP ago. A longer break starts another night. */
 const isTonight = (night, now) => !!night && now - night.at <= NIGHT_GAP;
 
 /**
+ * One counted game as the table keeps it, cleaned (it may come from a saved room, or from another host), or
+ * null if it isn't one: it needs its id, its game, someone who played it and the time it was counted.
+ * `winners` is null for a result from before games said who won.
+ * @returns {NightGame | null}
+ */
+function counted(x) {
+  if (!x || typeof x !== 'object' || typeof x.id !== 'string' || !x.id || !GAME.test(x.game) || !Array.isArray(x.players) || !Number.isFinite(x.at)) return null;
+  const players = namesIn(x.players).slice(0, PLAYERS_MAX);
+  if (!players.length) return null;
+  const winners = Array.isArray(x.winners) ? namesIn(x.winners).slice(0, PLAYERS_MAX) : null;
+  return { id: x.id.slice(0, 200), game: x.game, players, winners, at: x.at };
+}
+
+/**
+ * The table from the games it counted, in the order they were counted. Everyone who played a game gets
+ * a game; whoever won it gets a win, and when nobody won, everyone gets a draw. A result from before games
+ * said who won counts as played. A row goes by the name its person had in their latest game.
+ * @param {NightGame[]} games @param {number} at @returns {Night}
+ */
+function tableOf(games, at) {
+  /** @type {Record<string, number>} */
+  const kinds = {};
+  /** @type {NightRow[]} */
+  const rows = [];
+  for (const g of games) {
+    kinds[g.game] = Math.min((kinds[g.game] || 0) + 1, COUNT_MAX);
+    const winners = g.winners ? new Set(g.winners.map(nameKey)) : null;
+    for (const name of g.players) {
+      let row = rows.find((x) => nameKey(x.name) === nameKey(name));
+      if (!row) {
+        if (rows.length >= ROWS_MAX) continue;
+        row = { name, played: 0, won: 0, drawn: 0 };
+        rows.push(row);
+      }
+      row.name = name; // as they're called now
+      row.played = Math.min(row.played + 1, COUNT_MAX);
+      if (winners?.has(nameKey(name))) row.won = Math.min(row.won + 1, row.played);
+      else if (winners && !winners.size) row.drawn = Math.min(row.drawn + 1, row.played - row.won);
+    }
+  }
+  return { at, games: kinds, rows, counted: games };
+}
+
+/**
  * The table with one more finished game in it, or null if it isn't one to count: a game against the
- * practice bot, one counted already, or a result that isn't whole. A table from another night (see
- * isTonight) gives way to a new one. Everyone who played gets a game; whoever won it gets a win, and
- * when nobody won, everyone gets a draw. A result from before games said who won counts as played.
+ * practice bot, one counted already, a result that isn't whole, or one that finished more than NIGHT_GAP
+ * ago (a game from an earlier night, noted again: Crosstalk notes a result again when its best-clue vote
+ * changes). A table from another night (see isTonight) gives way to a new one.
  * @param {Night | null | undefined} night @param {Result} r @param {number} [now]
  * @returns {Night | null}
  */
 export function addToNight(night, r, now = Date.now()) {
   if (!r || typeof r !== 'object' || typeof r.key !== 'string' || !GAME.test(r.game) || !Array.isArray(r.players) || isPractice(r)) return null;
-  const base = isTonight(night, now) ? night : emptyNight(now);
-  const id = (r.game + r.key).slice(0, 200);
-  if (base.keys.includes(id)) return null;
-  const names = [...new Map(r.players.map(cleanName).filter(Boolean).map((n) => [nameKey(n), n])).values()];
-  if (!names.length) return null;
-  const winners = Array.isArray(r.winners) ? new Set(r.winners.map(nameKey).filter(Boolean)) : null;
-  const rows = base.rows.map((x) => ({ ...x }));
-  for (const name of names) {
-    let row = rows.find((x) => nameKey(x.name) === nameKey(name));
-    if (!row) {
-      if (rows.length >= ROWS_MAX) continue;
-      row = { name, played: 0, won: 0, drawn: 0 };
-      rows.push(row);
-    }
-    row.name = name; // as they're called now
-    row.played = Math.min(row.played + 1, COUNT_MAX);
-    if (winners?.has(nameKey(name))) row.won = Math.min(row.won + 1, row.played);
-    else if (winners && !winners.size) row.drawn = Math.min(row.drawn + 1, row.played - row.won);
-  }
-  const games = { ...base.games, [r.game]: Math.min((base.games[r.game] || 0) + 1, COUNT_MAX) };
-  return { at: now, games, rows, keys: [...base.keys, id].slice(-KEYS_MAX) };
+  if (Number.isFinite(r.at) && now - r.at > NIGHT_GAP) return null;
+  const before = isTonight(night, now) ? night.counted : [];
+  const game = counted({ id: r.game + r.key, game: r.game, players: r.players, winners: r.winners, at: now });
+  if (!game || before.some((g) => g.id === game.id)) return null;
+  return tableOf([...before, game].slice(-COUNTED_MAX), now);
 }
 
 /**
@@ -69,7 +100,7 @@ export function cleanStandings(x) {
   /** @type {Record<string, number>} */
   const games = {};
   if (x.games && typeof x.games === 'object') {
-    for (const [g, n] of Object.entries(x.games).slice(0, GAMES_MAX)) if (GAME.test(g) && count(n)) games[g] = count(n);
+    for (const [g, n] of Object.entries(x.games).slice(0, KINDS_MAX)) if (GAME.test(g) && count(n)) games[g] = count(n);
   }
   /** @type {NightRow[]} */
   const rows = [];
@@ -87,13 +118,31 @@ export function cleanStandings(x) {
 
 /**
  * A whole table as the host keeps it (saved with the room, handed over with it, or carried to the next
- * room), cleaned as cleanStandings does. Null if it isn't one, or if it's another night's.
+ * room): its games cleaned (each once), and its rows worked out from them again, so they can't disagree.
+ * Null if it isn't one, or if it's another night's.
  * @returns {Night | null}
  */
 export function cleanNight(x, now = Date.now()) {
   if (!x || typeof x !== 'object' || !Number.isFinite(x.at) || !isTonight(x, now)) return null;
-  const keys = Array.isArray(x.keys) ? x.keys.filter((k) => typeof k === 'string').map((k) => k.slice(0, 200)).slice(-KEYS_MAX) : [];
-  return { at: x.at, ...cleanStandings(x), keys };
+  const byId = new Map();
+  for (const g of Array.isArray(x.counted) ? x.counted.slice(-COUNTED_MAX).map(counted) : []) if (g && !byId.has(g.id)) byId.set(g.id, g);
+  return tableOf([...byId.values()], x.at);
+}
+
+/**
+ * Two tables of the same night as one (a room reopened has its own table when the night's comes back to
+ * it): every game in either, once, in the order they were counted. Either may be null, or another night's
+ * (it's left out then). Null if neither is tonight's.
+ * @returns {Night | null}
+ */
+export function mergeNights(a, b, now = Date.now()) {
+  const x = cleanNight(a, now);
+  const y = cleanNight(b, now);
+  if (!x || !y) return x || y;
+  const byId = new Map();
+  for (const g of [...x.counted, ...y.counted]) if (!byId.has(g.id)) byId.set(g.id, g);
+  const games = [...byId.values()].sort((p, q) => p.at - q.at); // the same time: as they came
+  return tableOf(games.slice(-COUNTED_MAX), Math.max(x.at, y.at));
 }
 
 /**
@@ -124,4 +173,3 @@ export function gamesLine(games, titleOf = (g) => g) {
   const total = list.reduce((n, [, k]) => n + k, 0);
   return `${plural(total, 'game')}: ${list.map(([g, k]) => `${titleOf(g)} ${k}`).join(', ')}`;
 }
-

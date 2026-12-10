@@ -25,7 +25,7 @@ import {
 } from './overlays.js';
 import { onNoted, playingAs } from './records.js';
 import { ranked, gamesLine, nameKey } from './night.js';
-import { notifySupported, notifyOn, notifyBlocked, switchNotify, notifyFrom, registerWorker } from './notify.js';
+import { notifySupported, notifyOn, notifyBlocked, switchNotify, notifyFrom, registerWorker, clearNotifications } from './notify.js';
 
 /** @type {(s: string) => any} */
 const $ = (s) => document.querySelector(s);
@@ -63,7 +63,7 @@ export function startPage(o) {
 
   // Between games (see the dock, below). Here, before anything can draw the page.
   let votes = {}; // the room's votes for the next game, by game's folder (net.js's 'votes')
-  let myVote = ''; // this player's vote
+  let myVote = ''; // this player's vote, as net.js has it (the host says it again after a reload)
   let standings = null; // the night's standings, as the host sent them (net.js's 'night'), while they have a game in them
   let seen = 0; // results this tab has seen arrive, so a vote put away on one result comes back for the next
   let shutFor = -1; // … the result whose vote this player put away
@@ -205,6 +205,9 @@ export function startPage(o) {
     remove(session, OTHERS_KEY);
     noteMovedOn(keys, load(session, keys.me)); // the room here is empty now: the home page stops offering it, until the room comes back
     net.stepOut(); // the others are going too; a reload of this page won't go back into the old room
+    // A notification from the room here would open a room that's gone: the next comes from the new one. This
+    // page may go before they're all closed, so the new one closes them again as it arrives (see arrive).
+    clearNotifications({ all: true });
     // in place of this page, so Back doesn't come back to an invite to the room that just left
     location.replace(new URL(`../${path}#${room}`, location.href).href);
   }
@@ -408,6 +411,7 @@ export function startPage(o) {
    */
   function arrive(go) {
     const name = o.clean(go.name, 20), mark = cleanMark(go.mark);
+    clearNotifications({ all: true }); // any left from the room before (see travel)
     if (go.host) {
       // The room moveTo picked, as the player it picked: not whatever this browser's last room is by now,
       // which another tab may have changed during the heads-up. Opening it afresh would wipe its saved game.
@@ -516,19 +520,22 @@ export function startPage(o) {
   const between = (V) => !!V && (V.phase === 'lobby' || V.phase === 'over');
   const nameIn = (V) => V?.players?.[V.me]?.name || '';
   const titleOf = (path) => GAMES.find((g) => g.path === path)?.title || path;
+  // People in the room, the practice bot aside: alone with the bot, there's nobody to agree with on what's next.
+  const people = (V) => Object.values(V?.players || {}).filter((p) => p && !p.bot).length;
 
   /** A new view (null on leaving): who this player is in it, for the results noted (records.js), and what it means for the vote. */
   function viewChanged(before, V) {
     playingAs(nameIn(V));
     if (V?.phase === 'over' && before && before.room === V.room && before.phase !== 'over') arrived = ++seen;
-    if (myVote && !between(V)) {
-      // a game started, or the page left the room: the vote is over, and the next starts afresh
+    if (V?.phase !== 'over' && (myVote || Object.keys(votes).length)) {
+      // The room left the result (a game started, back to the waiting room) or the page left the room: the
+      // vote is over, and the next starts afresh. The host clears the votes too (net.js); the host's box
+      // stops showing them now rather than when the count comes.
       myVote = '';
-      net.vote('');
+      votes = {};
+      noteVotes(votes);
     }
     if (V) return;
-    votes = {};
-    noteVotes(votes);
     standings = null;
     closeStandings();
   }
@@ -537,7 +544,7 @@ export function startPage(o) {
   function showDockNow() {
     const V = state.view;
     if (!between(V) || moving || soon) return hideDock();
-    const vote = V.phase === 'over' && here
+    const vote = V.phase === 'over' && here && people(V) > 1
       ? {
         options: [here, ...GAMES.filter((g) => g !== here)].map((g) => ({
           game: g.path, label: g === here ? 'Same again' : g.title, count: votesFor(votes, g.path), mine: myVote === g.path,
@@ -565,14 +572,17 @@ export function startPage(o) {
 
   /** This player taps a game in "What next?": their vote, or, tapped again, no vote. */
   function castVote(game) {
-    myVote = myVote === game ? '' : game;
-    net.vote(myVote);
+    const next = myVote === game ? '' : game;
+    // the host takes only so many votes at once from each player (net.js): past that, this one waits
+    if (net.vote(next)) return toast('Wait a moment before you vote again.');
+    myVote = next;
     showDockNow();
   }
 
-  /** The room's votes for the next game changed: the dock's buttons, and the host's "Play something else" box. */
-  function votesCame(v) {
+  /** The room's votes for the next game, or this player's own (as the host has it), changed: the dock's buttons, and the host's "Play something else" box. */
+  function votesCame(v, mine) {
     votes = v;
+    myVote = mine;
     noteVotes(v);
     if (state.view && state.view.host === state.view.me) render(); // only the host's screen has the box
     showDockNow();

@@ -1,7 +1,8 @@
 // A small stand-in for the page, richer than dom-stub.js, for testing the pieces that build their
 // own elements (common/overlays.js, the home page's cards, a game's first page in setup.js):
 // elements with children, text, attributes, classes and form values, events that bubble up to the
-// document (onclick and the like too), focus, simple selectors (a tag, #id, .class and [attr] or
+// document (onclick and the like too), focus (lost when its element is moved or taken out, as in a
+// browser), simple selectors (a tag, #id, .class and [attr] or
 // [attr=value], together, inside one another, or a list of them), and a <dialog> that opens and closes.
 // installDom() puts a fresh one in place as globalThis.document and returns it.
 
@@ -104,7 +105,10 @@ class Element {
   }
   adopt(n) {
     const node = n instanceof Element || n instanceof Text ? n : new Text(n);
-    node.parentNode?.nodes.splice(node.parentNode.nodes.indexOf(node), 1);
+    if (node.parentNode) {
+      loseFocus(node); // moved, as in a browser: taken out, then put back
+      node.parentNode.nodes.splice(node.parentNode.nodes.indexOf(node), 1);
+    }
     node.parentNode = this;
     return node;
   }
@@ -122,6 +126,7 @@ class Element {
   }
   remove() {
     if (!this.parentNode) return;
+    loseFocus(this);
     this.parentNode.nodes.splice(this.parentNode.nodes.indexOf(this), 1);
     this.parentNode = null;
   }
@@ -203,6 +208,20 @@ class Element {
   }
   querySelector(sel) {
     return this.querySelectorAll(sel)[0] || null;
+  }
+}
+
+/**
+ * A browser takes focus away from an element taken out of the page, or moved within it (it's taken out and
+ * put back): focus goes to the page's body, and doesn't come back by itself.
+ */
+function loseFocus(node) {
+  if (!(node instanceof Element)) return;
+  const doc = node.ownerDocument;
+  for (let el = doc.activeElement; el; el = el.parentNode) {
+    if (el !== node) continue;
+    doc.activeElement = doc.body;
+    return;
   }
 }
 

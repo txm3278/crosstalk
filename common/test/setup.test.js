@@ -436,8 +436,10 @@ describe('between games', () => {
     tick(500);
     assert.ok(!$('.dock .dk-vote').classList.contains('in'), 'once');
     ana.vote('crosstalk/');
+    voteFor('whereabouts/').click();
     tick(300);
-    // Pat's page, reloaded on the result screen
+    // Pat's page, reloaded on the result screen: everything it knew goes with it
+    hostNet.stepOut();
     setUp();
     wasIn('ROOMA', false);
     page = start();
@@ -447,6 +449,49 @@ describe('between games', () => {
     assert.ok(dockShown());
     assert.ok(!$('.dock .dk-vote').classList.contains('in'));
     assert.equal(voteFor('crosstalk/').getAttribute('aria-label'), 'Crosstalk: 1 vote', 'the count as it is');
+    assert.equal(voteFor('whereabouts/').getAttribute('aria-pressed'), 'true', 'Pat’s own vote, as the host has it');
+    voteFor('whereabouts/').click(); // taken back
+    tick(300);
+    assert.equal(voteFor('whereabouts/').getAttribute('aria-label'), 'Whereabouts: 0 votes');
+  });
+
+  test('a vote tapped too often waits a moment, and says so', async () => {
+    const { pat } = await hosting();
+    playOne(pat);
+    for (let i = 0; i < hostNet.VOTE_MAX; i++) voteFor('crosstalk/').click();
+    assert.equal(voteFor('crosstalk/').getAttribute('aria-pressed'), 'false', 'tapped an even number of times');
+    voteFor('crosstalk/').click();
+    assert.equal(voteFor('crosstalk/').getAttribute('aria-pressed'), 'false', 'not this time');
+    assert.match($('#toast').textContent, /Wait a moment before you vote again/);
+    tick(hostNet.VOTE_WINDOW);
+    voteFor('crosstalk/').click();
+    assert.equal(voteFor('crosstalk/').getAttribute('aria-pressed'), 'true');
+  });
+
+  test('alone with the practice bot, nobody is asked what next', async () => {
+    setUp();
+    wasIn('ROOMA', true);
+    const page = start();
+    await loaded();
+    tick(10);
+    hostNet.send({ type: 'bot', seat: 'B' });
+    startGame();
+    hostNet.send({ type: 'resign', n: starts });
+    tick(10);
+    assert.equal(page.state.view.phase, 'over');
+    assert.equal(dockShown(), false, 'no vote, and a practice game isn’t in the standings');
+  });
+
+  test('back in the waiting room after a result, the votes are gone: from the host’s box at once, and from everyone’s count', async () => {
+    const { pat } = await hosting();
+    playOne(pat);
+    pat.net.vote('crosstalk/');
+    tick(300);
+    assert.match(moveRoomBox('outrank/', null), /Votes for what’s next: Crosstalk 1/);
+    hostNet.send({ type: 'reset' });
+    assert.doesNotMatch(moveRoomBox('outrank/', null), /nextvotes/, 'the box drawn with the waiting room has none');
+    tick(300);
+    assert.deepEqual(pat.counts.at(-1), {});
   });
 
   test('the heads-up takes the dock’s place, and if the move is called off the dock is back', async () => {
@@ -546,6 +591,37 @@ describe('between games', () => {
     b.click();
     await settled();
     assert.equal(b.getAttribute('aria-pressed'), 'false', 'switched off from the dock');
+  });
+
+  test('the room moving to another game takes away a notification from the room it left', async () => {
+    const N = class {
+      static permission = 'granted';
+      static requestPermission = () => Promise.resolve('granted');
+      constructor(title) {
+        Object.assign(this, { title, closed: false });
+      }
+      close() {
+        this.closed = true;
+      }
+    };
+    /** @type {any} */ (globalThis).Notification = N;
+    window.localStorage.setItem('gn-notify', 'true');
+    const { pat } = await hosting();
+    playOne(pat);
+    const { notify } = await import('../notify.js');
+    await notify('● Rematch?', { hidden: true }); // shown while the host's page was out of sight
+    $('#game').append(h('button', { 'data-act': 'move-game', 'data-game': 'crosstalk/' }));
+    $('[data-act=move-game]').click();
+    tick(500);
+    $('[data-act=move-game]').click();
+    let shown = null;
+    N.prototype.close = function () {
+      shown = this;
+      this.closed = true;
+    };
+    tick(6500);
+    assert.equal(loc.went.length, 1, 'gone to the new room');
+    assert.equal(shown?.title, 'Rematch?', 'a tap on it would have opened the room that went');
   });
 
   test('a browser that refuses notifications says so, and one without them shows no switch', async () => {
