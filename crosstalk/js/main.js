@@ -4,7 +4,7 @@
 import * as net from '../../common/net.js';
 import * as rules from './rules.js';
 import { state, render, clockText, clueWarning, cleanView, recapText, chatTab, pageTitle, resultRecord, resultAgain, notedBefore, pickAction, guessKey, forgetOldClues,
-  cluesWritten, replayTo, cardContent } from './ui.js';
+  cluesWritten, replayTo, cardContent, backNote } from './ui.js';
 import { clean, clueProblem, TIMEOUT_CLUE, TEAMS } from './rules.js';
 import { makeCardFile, shareFile } from './card.js';
 import { toast, copyText, armed } from '../../common/page.js';
@@ -47,6 +47,7 @@ const { confirmThen } = startPage({
     soundsFor(before, v);
     readOutChat(before, v);
     nudged(before, v);
+    welcomeBack(before, v);
     yourPick(before, v);
     rememberSettings(v);
     keepResult(before, v);
@@ -87,15 +88,19 @@ function keepResult(before, v) {
  * The encryptor's page tells the host how many of the three clues are written (cluesWritten in ui.js), so
  * the people waiting see how it's going: only the count, as it changes, never the clues. `sent` notes the
  * last count sent and the code it was for, so a new code starts again from nothing.
+ * The host takes a count as the encryptor typing, which says they're back if they were away (rules.js); so
+ * while they're away, typing sends it even if it hasn't changed, and with `auto` (the page putting it right
+ * on its own, keepProgress) it says it wasn't them.
  */
-function sendProgress(V) {
+function sendProgress(V, auto = false) {
   const k = V?.myTeam;
   if (!k || V.phase !== 'clue' || V.teams[k].enc !== V.me || V.teams[k].sent) return;
   forgetOldClues(V, state.local); // only clues typed for this code
   const n = cluesWritten(state.local, V.teams[k].words);
-  if (sent.for === state.local.cluesFor && sent.n === n) return;
+  const back = !auto && !!V.players[V.me]?.away;
+  if (sent.for === state.local.cluesFor && sent.n === n && !back) return;
   sent = { for: state.local.cluesFor, n };
-  net.send({ type: 'progress', n }, { quiet: true });
+  net.send(auto ? { type: 'progress', n, auto: true } : { type: 'progress', n }, { quiet: true });
 }
 
 /**
@@ -107,7 +112,7 @@ function keepProgress(v) {
   if (!k || v.phase !== 'clue' || v.teams[k].enc !== v.me || v.teams[k].sent) return;
   forgetOldClues(v, state.local);
   if (sent.for === state.local.cluesFor) return;
-  if (cluesWritten(state.local, v.teams[k].words) !== v.teams[k].written) sendProgress(v);
+  if (cluesWritten(state.local, v.teams[k].words) !== v.teams[k].written) sendProgress(v, true);
 }
 
 // ---------------------------------------------------------------- the picture of the result
@@ -195,6 +200,12 @@ function nudged(before, after) {
   getAttention('● Everyone is waiting for your clues', { buzz: true });
 }
 
+/** Tells a player the host marked as back, because they picked a number, chatted or wrote a clue while away (backNote in ui.js). */
+function welcomeBack(before, after) {
+  const note = backNote(before, after);
+  if (note) toast(note);
+}
+
 /** Tells a captain when it's their turn to pick a player, with a sound, and the tab's title if they're elsewhere. */
 function yourPick(before, after) {
   const P = after?.picking;
@@ -243,7 +254,10 @@ setInterval(() => {
   if (left === 0) sendTypedCluesIfOutOfTime(V);
 }, 250);
 
-/** When the clock runs out on an encryptor, send whatever they've typed. Blanks, and clues the host would refuse, become dashes. */
+/**
+ * When the clock runs out on an encryptor, send whatever they've typed. Blanks, and clues the host would refuse, become
+ * dashes. Sent by the page, not the player (auto), so it doesn't say an encryptor who stepped away is back (rules.js).
+ */
 function sendTypedCluesIfOutOfTime(V) {
   const k = V.myTeam;
   if (V.phase !== 'clue' || !k || V.teams[k].enc !== V.me || V.teams[k].sent) return;
@@ -255,7 +269,7 @@ function sendTypedCluesIfOutOfTime(V) {
     const c = clean(state.local['clue' + i], 40);
     return c && !clueProblem(c, words)?.blocked ? c : TIMEOUT_CLUE;
   });
-  net.send({ type: 'clues', clues });
+  net.send({ type: 'clues', clues, auto: true });
 }
 
 // ---------------------------------------------------------------- team notes

@@ -1,5 +1,5 @@
 // Plays random games of Crosstalk, with players dropping out, joining mid-game,
-// stepping away, passing the encryptor role, running out the clock and sending
+// stepping away (and coming back by joining in), passing the encryptor role, running out the clock and sending
 // nonsense, while people watching guess the codes, captains pick teams in the
 // waiting room, and after each game the teams name each other's words and
 // everyone votes for the best clue.
@@ -109,8 +109,10 @@ function play(rng, check) {
       const k = pick(rng, TEAMS.filter((t) => !S.teams[t].clues));
       const T = S.teams[k];
       const r2 = rng();
-      if (r2 < 0.2) run(T.enc, { type: 'progress', n: Math.floor(rng() * 4) }); // how many clues are written so far
-      else if (r2 < 0.75) run(T.enc, { type: 'clues', clues: [say('zq'), say('zq'), say('zq')] });
+      // how many clues are written so far, and the clues; now and then sent by the page on its own (auto: after a
+      // reload, or as the clock runs out), which doesn't say an encryptor who's away is back
+      if (r2 < 0.2) run(T.enc, { type: 'progress', n: Math.floor(rng() * 4), auto: rng() < 0.2 });
+      else if (r2 < 0.75) run(T.enc, { type: 'clues', clues: [say('zq'), say('zq'), say('zq')], auto: rng() < 0.1 });
       else if (r2 < 0.85) run(T.enc, { type: 'pass' });
       else run(pick(rng, members(S, k)), { type: 'takeover' });
     } else if (S.phase === 'guess' && rng() < 0.15) {
@@ -259,10 +261,12 @@ describe('random games', () => {
     });
   }
 
-  test('between them, the games reach every kind of view: progress, away, naming, captains and the replay', () => {
+  test('between them, the games reach every kind of view: progress, away and back, naming, captains and the replay', () => {
     const has = (key, kind) => assert.ok(reached.get(key)?.has(kind), `no view held ${key} as ${kind}`);
     has('written', 'number');
     has('away', 'boolean');
+    has('myBack', 'object'); // someone away who picked a number, chatted or wrote clues
+    has('why', 's:chat');
     has('named', 'object');
     has('skip', 'boolean');
     has('missed', 'boolean');

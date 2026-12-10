@@ -1,5 +1,6 @@
 // The picture of a finished game, to save or post in a group chat: the final score, both teams' players
-// and words, how each team did at naming the other's, and the game's best clue. What it shows comes
+// and words, how each team did at naming the other's, a strip of the rounds showing where each team's
+// intercepts and fumbles fell, and the game's best clue. What it shows comes
 // from cardContent() in ui.js. cardLayout() works out where everything goes, as a list of shapes and
 // lines of text, without the page, so the tests can check it in Node; drawCard() paints that list on a
 // canvas, and makeCardFile() and shareFile() turn it into a picture and share or save it, in the browser.
@@ -8,11 +9,17 @@ export const CARD_WIDTH = 1080;
 const PAD = 64; // around the edge
 const GAP = 28; // between the blocks
 const INSET = 30; // inside a block
+// The strip of rounds: a mark for an intercept or a fumble, the lane each team's marks sit in, and the
+// width of a round, which goes no narrower than two marks side by side need (a round can bring both).
+export const MARK = 32;
+const LANE = 52;
+const ROUND_WIDTH = { least: 2 * MARK + 14, most: 128 };
 
 // The site's colours (base.css, styles.css), on the night-time background, which reads well in any chat app.
+// An intercept is marked in the yellow of the game's intercept pips, and a fumble in the red of its fumble pips.
 export const CARD_COLORS = {
   bg: '#141019', panel: '#1e1828', ink: '#f6f1ff', mute: '#aba1bd', sun: '#ffcf3f', window: '#120e19', dark: '#1b1526', draw: '#342a45',
-  A: '#ff5a44', B: '#3b63ff', Aink: '#2b0c07', Bink: '#ffffff',
+  bad: '#ff7a80', A: '#ff5a44', B: '#3b63ff', Aink: '#2b0c07', Bink: '#ffffff',
 };
 
 const DISPLAY = '"Saira Stencil One", Impact, "Arial Narrow Bold", sans-serif';
@@ -109,7 +116,7 @@ export function namesList(names, font, max, measure, most) {
 /**
  * Where everything on the card goes, from top to bottom: the name of the game and the room, the result in
  * the winners' colour, a column for each team (score, players, the four words, how they did at naming the
- * other team's), the best clue, and where to play. The height follows from what's on it.
+ * other team's), the strip of rounds, the best clue, and where to play. The height follows from what's on it.
  * @param {ReturnType<typeof import('./ui.js').cardContent>} c
  * @param {(text: string, font: string) => number} measure the width of a text in a font, in px
  * @returns {CardLayout}
@@ -184,6 +191,61 @@ export function cardLayout(c, measure) {
   const colH = colBottom - colTop;
   ops.splice(colOps, 0, ...c.teams.map((T, n) => /** @type {RectOp} */ ({ type: 'rect', x: PAD + n * (colW + GAP), y: colTop, w: colW, h: colH, r: 28, fill: C.panel })));
   y = colBottom + GAP;
+
+  // the rounds, in a strip: in each team's lane, a dot where it intercepted the other team's code and a ring where
+  // it fumbled its own, as the game's pips do, under the round's number. A long game goes on over more rows, so
+  // each round stays wide enough for its marks.
+  const rounds = [...new Set(c.teams.flatMap((T) => T.rounds.map((x) => x.r)))].sort((a, b) => a - b);
+  if (rounds.length) {
+    const top = y;
+    const at = ops.length;
+    const left = PAD + INSET, right = PAD + inner - INSET;
+    /** A mark `s` across, centred on (cx, cy): a dot for an intercept, or for a fumble a ring, the colour `hole` inside. */
+    const mark = (cx, cy, s, fumble, hole) => {
+      rect(cx - s / 2, cy - s / 2, s, s, s / 2, fumble ? C.bad : C.sun);
+      const d = Math.round(s * 0.55);
+      if (fumble) rect(cx - d / 2, cy - d / 2, d, d, d / 2, hole);
+    };
+    // the heading, and what the marks mean on the right
+    let cy = top + INSET + px(F.small);
+    const key = 24, legend = [{ s: 'Intercept', fumble: false }, { s: 'Fumble', fumble: true }];
+    const keyW = legend.reduce((sum, { s }) => sum + key + 10 + measure(s, F.small), 0) + 28;
+    let kx = right - keyW;
+    for (const { s, fumble } of legend) {
+      mark(kx + key / 2, cy - px(F.small) * 0.36, key, fumble, C.panel);
+      text(s, kx + key + 10, cy, measure(s, F.small) + 1, F.small, C.mute);
+      kx += key + 10 + measure(s, F.small) + 28;
+    }
+    text('ROUND BY ROUND', left, cy, right - keyW - 24 - left, F.small, C.mute);
+    // the rounds, as many to a row as fit, and the rows as even as can be
+    const label = Math.max(...c.teams.map((T) => measure(T.name, F.small))) + 20;
+    const x0 = left + label, room = right - x0;
+    const rows = Math.ceil(rounds.length / Math.max(1, Math.floor(room / ROUND_WIDTH.least)));
+    const per = Math.ceil(rounds.length / rows);
+    const w = Math.min(ROUND_WIDTH.most, room / per);
+    for (let i = 0; i < rounds.length; i += per) {
+      const row = rounds.slice(i, i + per);
+      cy += 22 + px(F.small);
+      row.forEach((r, j) => text(String(r), x0 + (j + 0.5) * w, cy, w - 4, F.small, C.mute, 'center'));
+      for (const T of c.teams) {
+        cy += 12;
+        const mid = cy + LANE / 2;
+        text(T.name, left, mid + px(F.small) * 0.36, label - 12, F.small, C[T.t]);
+        rect(x0, cy, row.length * w, LANE, LANE / 2, C.window);
+        row.forEach((r, j) => {
+          const cx = x0 + (j + 0.5) * w;
+          const got = T.rounds.find((x) => x.r === r);
+          const marks = [...(got?.intercept ? [false] : []), ...(got?.fumble ? [true] : [])]; // true for a fumble
+          if (!marks.length) rect(cx - 5, mid - 5, 10, 10, 5, C.draw); // a round with neither
+          marks.forEach((fumble, n) => mark(cx + (marks.length - 1) * (n - 0.5) * (MARK + 6), mid, MARK, fumble, C.window));
+        });
+        cy += LANE;
+      }
+    }
+    const h = cy + INSET - top;
+    ops.splice(at, 0, { type: 'rect', x: PAD, y: top, w: inner, h, r: 28, fill: C.panel });
+    y = top + h + GAP;
+  }
 
   // the game's best clue
   if (c.best) {

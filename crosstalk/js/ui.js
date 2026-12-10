@@ -31,13 +31,14 @@ export const VIEW_SHAPE = {
   numbers: ['round', 'maxRounds', 'deadlineIn', 'intercepts', 'fumbles', 'code', 'decode', 'intercept', 'r', 'n', 'ts',
     'timer', 'customCount', 'poolSize', 'games', 'draws', 'won', 'played', 'clued', 'decoded', 'intercepted', 'A', 'B', 'soloIn', 'nudges', 'pausedLeft',
     'stakes', 'unused', 'right', 'tried', 'gameNo', 'takeoverIn', 'awayIn', 'written'],
-  oneOf: { myTeam: TEAMS, team: TEAMS, myAsk: TEAMS, winner: TEAMS, turn: TEAMS, phase: ['lobby', 'clue', 'guess', 'reveal', 'tiebreak', 'over'], after: ['next', 'tiebreak', 'over'], clockFrom: CLOCK_FROM },
+  oneOf: { myTeam: TEAMS, team: TEAMS, myAsk: TEAMS, winner: TEAMS, turn: TEAMS, phase: ['lobby', 'clue', 'guess', 'reveal', 'tiebreak', 'over'], after: ['next', 'tiebreak', 'over'], clockFrom: CLOCK_FROM,
+    why: ['pick', 'chat', 'clue'] },
   text: ['room', 'host', 'me', 'id', 'name', 'spectators', 'seers', 'members', 'enc', 'words', 'clues', 'notes', 'guess', 'packs', 'custom', 'reason', 'from', 'text',
     'readyBy', 'nudgeBy', 'by', 'dec', 'icp', 'tbLast', 'mark', 'clue', 'myVote', 'capA', 'capB', 'pool'],
   flags: ['online', 'sent', 'locked', 'decOk', 'icpOk', 'late', 'tbIn', 'm', 'typo', 'ready', 'pause', 'okA', 'okB', 'held', 'away', 'skip', 'missed'],
   maps: ['players', 'teams', 'result', 'tbResult'],
   groups: ['settings', 'stats', 'wins', 'chat', 'history', 'draft', 'pickBy', 'myLock', 'tb', 'asks', 'myPred', 'predRound', 'predTally', 'votes', 'gone',
-    'named', 'picking'],
+    'named', 'picking', 'myBack'],
 };
 /** Cleans a view from the host before anything is drawn from it. */
 export const cleanView = (view) => coerceView(view, VIEW_SHAPE);
@@ -1126,12 +1127,13 @@ export function clueHighlight(/** @type {View} */ V) {
 
 /**
  * What the picture of a finished game shows (card.js draws it): the result and why, each team's score,
- * players and words, how each team did at naming the other's, and the game's clue worth retelling
- * (clueHighlight). Only what this player can see: words still hidden from them are left out (null), and
- * the card says they aren't revealed yet. Plain text: a canvas draws it as it is.
+ * players and words, how each team did at naming the other's, each round's intercepts and fumbles, and the
+ * game's clue worth retelling (clueHighlight). Only what this player can see: words still hidden from them
+ * are left out (null), and the card says they aren't revealed yet. Plain text: a canvas draws it as it is.
  */
 export function cardContent(/** @type {View} */ V) {
   const best = clueHighlight(V);
+  const rounds = playedRounds(V);
   return {
     room: V.room,
     gameNo: V.gameNo,
@@ -1145,6 +1147,10 @@ export function cardContent(/** @type {View} */ V) {
       return {
         t, name: TN[t], players: T.members.map((id) => nameOf(V, id)), words: T.words ? T.words.slice(0, 4) : null,
         intercepts: T.intercepts, fumbles: T.fumbles, named,
+        // round by round: whether the team intercepted the other team's code (it's in that team's history), and whether it fumbled its own
+        rounds: rounds.map((r) => ({
+          r, intercept: V.teams[o].history.some((h) => h.r === r && h.icpOk), fumble: T.history.some((h) => h.r === r && !h.decOk),
+        })),
       };
     }),
     best: best ? { label: best.size ? 'Best clue' : 'Trickiest clue', text: best.text } : null,
@@ -1264,8 +1270,23 @@ function awayBar(/** @type {View} */ V) {
     : T.takeoverIn != null ? ` ${esc(nameOf(V, T.enc))} ${V.players[T.enc]?.online ? 'is away' : 'is offline'}, so once you’re back you can take over this round’s clues.`
     : '';
   const what = k ? 'you won’t be picked to write clues until you’re back' : 'everyone sees an “away” badge by your name until you’re back';
-  return `<div class="watchbar awaybar"><span>You’re away: ${what}.${note}</span>
+  // what else says you're back (rules.js), so that a "back in five minutes" in chat doesn't come as a surprise (backNote)
+  const playing = V.phase !== 'lobby' && V.phase !== 'over';
+  const too = !playing || seesAll(V) ? 'Chatting' : k ? 'Picking a number, chatting or writing a clue' : 'Chatting or guessing a code';
+  return `<div class="watchbar awaybar"><span>You’re away: ${what}.${note} ${too} brings you back too.</span>
     <button class="btn sm" id="imback" data-act="away" data-to="0">I’m back</button></div>`;
+}
+
+/**
+ * What to tell a player whom the host has just marked as back (rules.js): they had said they'd be right back, then
+ * picked a number, sent a message or wrote a clue. As plain text, or null if that didn't just happen. Tapping
+ * "I’m back" isn't counted there, so it says nothing: they know. Nor does a first view, after a reload, say.
+ */
+export function backNote(/** @type {View | null} */ before, /** @type {View | null} */ after) {
+  const b = after?.myBack;
+  if (!before || !b || before.room !== after.room || before.me !== after.me || b.n <= (before.myBack?.n || 0)) return null;
+  const did = { pick: 'you picked a number', chat: 'you sent a message', clue: 'you wrote a clue' }[b.why] || 'you joined in';
+  return `You’re back: ${did}. Still away? Tap “Be right back” again.`;
 }
 
 /** For the host during a game: end it and go back to the waiting room (two clicks). */
@@ -1378,9 +1399,9 @@ const howToBody = (/** @type {View} */ V) => `<ol>
   <li>If the rounds run out, or both teams finish in the same round, the score is intercepts minus fumbles. Still tied? Each team names the other team’s four words. If everyone on a team has gone, the host can settle it without them.</li></ol>
   <p class="mute">While an encryptor writes, everyone waiting sees how many of the three clues they’ve written, never the clues themselves.</p>
   <p class="mute">On a keyboard, when guessing: click a clue and type its number, 1 to 4. The next clue is then ready for its number, so 3, 1, 4 puts in a whole code, and Enter locks in.</p>
-  <p class="mute">Stepping away? Tap “Be right back” by your name: anyone can, playing or watching. You won’t be picked to write clues until you tap “I’m back”, and if you’re writing this round’s, the job goes to a teammate who’s here. If nobody is, the clues stay yours until a teammate comes back and takes them over.</p>
+  <p class="mute">Stepping away? Tap “Be right back” by your name: anyone can, playing or watching. You won’t be picked to write clues until you’re back: tap “I’m back”, or just pick a number, send a message or write a clue. If you’re writing this round’s clues, the job goes to a teammate who’s here. If nobody is, they stay yours until a teammate comes back and takes them over.</p>
   <p class="mute">In the waiting room, the host can shuffle the teams, or name two captains who take turns picking the players.</p>
-  <p class="mute">People watching can guess both codes each round, just for fun. After the game come the awards: the trickiest clue (one its own team got and the other team put on the wrong number; if several did, the one whose word already had the most clues), the most intercepted encryptor, and everyone’s vote for the best clue. Each team also gets one go at naming the other team’s words, for bragging rights: it doesn’t change who won. A team with nobody here misses its go, so the other team’s words still come out. Then you can replay the game round by round, and share a picture of the result.</p>`;
+  <p class="mute">People watching can guess both codes each round, just for fun. After the game come the awards: the trickiest clue (one its own team got and the other team put on the wrong number; if several did, the one whose word already had the most clues), the most intercepted encryptor, and everyone’s vote for the best clue. Each team also gets one go at naming the other team’s words, for bragging rights: it doesn’t change who won. A team with nobody here misses its go, so the other team’s words still come out. Then you can replay the game round by round, and share a picture of the result, which shows the round each intercept and fumble came in.</p>`;
 
 /** The rules, in the waiting room. */
 const howTo = (/** @type {View} */ V) => `<section class="card howto"><h3 class="ct">How a round works</h3>${howToBody(V)}</section>`;
