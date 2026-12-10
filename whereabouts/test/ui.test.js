@@ -840,7 +840,10 @@ describe('showing your notes on the result', () => {
     assert.ok(html.includes(`<li><b>Sam</b> <span>${cap(S.R.roles.p3)}</span><div class="shown"><span><i>maybe</i> <b class="it">${cap(S.R.place)}</b></span>`
       + `<span><i>ruled out</i> ${cap(a)}</span><span><i>suspected</i> <b class="o">Pat</b></span><span><i>trusted</i> Alex</span></div></li>`));
     assert.doesNotMatch(html, /data-act="share"/, 'the host made no marks');
-    assert.match(draw(S, 'p3'), /<p class="note sharebar">Your notes are showing, by your name\.<\/p>/);
+    // the line saying so keeps the button's id, and can take focus, so pressing it doesn't drop focus to the page
+    html = draw(S, 'p3');
+    assert.match(html, /<p class="note sharebar" id="sharenotes" tabindex="-1">Your notes are showing, by your name\.<\/p>/);
+    assert.doesNotMatch(html, /data-act="share"/, 'they can’t be shown again');
     assert.doesNotMatch(draw(S, 'w'), /data-act="share"|Your notes/, 'someone watching has none to show');
   });
 
@@ -859,6 +862,42 @@ describe('showing your notes on the result', () => {
     state.viewAt = Date.now();
     render();
     assert.ok(!page().includes('<img'));
+    // nor folded, in a long list
+    v.round.shared = [{ id: 'p2', ruledOut: Array(12).fill(evil), maybe: [], suspect: [], trust: [] }];
+    v.round.result.place = evil;
+    state.view = cleanView(v);
+    render();
+    assert.match(page(), /<summary id="ruledsum-p2"><i>ruled out<\/i> 12 places, the <b class="it">&lt;img/);
+    assert.ok(!page().includes('<img'));
+  });
+
+  test('more than 8 places ruled out are folded under how many, with the place named by the fold if it’s there; maybes stay in sight', () => {
+    const S = started();
+    act(S, 'p2', { type: 'guess', place: S.R.list.find((p) => p !== S.R.place) }, { now: T0 });
+    const list = S.R.list;
+    // the outsider thought it could be one place, and ruled out every other, the place included
+    const maybe = list.find((p) => p !== S.R.place);
+    const ruledOut = list.filter((p) => p !== maybe);
+    assert.equal(act(S, 'p2', { type: 'share', ruledOut, maybe: [maybe] }, { now: T0 }), null);
+    // Sam ruled out 8, which are listed as they are
+    const eight = list.filter((p) => p !== S.R.place).slice(0, 8);
+    assert.equal(act(S, 'p3', { type: 'share', ruledOut: eight }, { now: T0 }), null);
+    const html = draw(S, 'h');
+    assert.ok(html.includes(`<li class="out"><b>Pat</b> <span>the outsider</span><div class="shown"><span><i>maybe</i> ${cap(maybe)}</span>`
+      + `<details class="ruled" id="ruled-p2"><summary id="ruledsum-p2"><i>ruled out</i> ${ruledOut.length} places, the <b class="it">${S.R.place}</b> among them</summary>`));
+    assert.ok(html.includes(`<span><i>ruled out</i> ${eight.map(cap).join(', ')}</span>`), 'eight aren’t folded');
+    assert.equal((html.match(/<details class="ruled"/g) || []).length, 1);
+    // the place isn't mentioned by a fold it isn't in
+    const T = started();
+    act(T, 'p2', { type: 'guess', place: T.R.place }, { now: T0 });
+    act(T, 'p2', { type: 'share', ruledOut: T.R.list.filter((p) => p !== T.R.place) }, { now: T0 });
+    assert.match(draw(T, 'h'), new RegExp(`<summary id="ruledsum-p2"><i>ruled out</i> ${T.R.list.length - 1} places</summary>`));
+    // opened, it stays open across redraws in this tab, for this round only
+    assert.ok(!html.includes('id="ruled-p2" open'));
+    state.local.ruled = { [`${S.R.deal - 1}:p2`]: true };
+    assert.ok(!draw(S, 'h').includes('id="ruled-p2" open'), 'opened in another round');
+    state.local.ruled = { [`${S.R.deal}:p2`]: true };
+    assert.ok(draw(S, 'h').includes('<details class="ruled" id="ruled-p2" open>'));
   });
 });
 
@@ -922,6 +961,64 @@ describe('close calls', () => {
     act(S, 'p2', { type: 'guess', place: S.R.place }, { now: T0 });
     assert.equal(S.R.end, 'stolen');
     assert.doesNotMatch(draw(S, 'h'), /Close calls/);
+  });
+
+  /** A started game with these players (h, then p2, p3, …): Pat (p2) is the outsider, and Host asks first. */
+  const playing = (...names) => {
+    const S = newGame('ABCDE', 'h');
+    names.forEach((name, i) => addPlayer(S, i ? `p${i + 1}` : 'h', name));
+    assert.equal(act(S, 'h', { type: 'start' }, { now: T0 }), null);
+    outsidersAre(S, 'p2');
+    S.R.q = { from: null, to: 'h', at: T0 };
+    return S;
+  };
+  /** Someone who has been gone long enough not to hold up a vote. */
+  const gone = (S, id) => Object.assign(S.players[id], { online: false, offlineAt: T0 - TAKEOVER_AFTER });
+
+  test('an accusation one yes short counts who held it up, not anyone away who didn’t vote', () => {
+    // Sam accuses Pat: Host yes, Alex no, and Jo, who has gone, doesn't vote
+    const S = playing('Host', 'Pat', 'Sam', 'Alex', 'Jo');
+    gone(S, 'p5');
+    act(S, 'p3', { type: 'accuse', id: 'p2' }, { now: T0 });
+    act(S, 'h', { type: 'vote', yes: true }, { now: T0 });
+    act(S, 'p4', { type: 'vote', yes: false }, { now: T0 });
+    assert.equal(S.phase, 'play');
+    act(S, 'p2', { type: 'guess', place: S.R.place }, { now: T0 });
+    assert.deepEqual(closeCalls(cleanView(viewFor(S, 'h', T0))), [{ kind: 'accusation', by: 'p3', target: 'p2', held: 'p4', voted: true, caught: true }]);
+    assert.ok(draw(S, 'h').includes('<li>Sam’s accusation of Pat was one yes short: Alex voted no. One more yes would have caught the outsider.</li>'));
+    // with Jo here, not voting held it up as well: two short, which is no close call
+    const T = playing('Host', 'Pat', 'Sam', 'Alex', 'Jo');
+    act(T, 'p3', { type: 'accuse', id: 'p2' }, { now: T0 });
+    act(T, 'h', { type: 'vote', yes: true }, { now: T0 });
+    act(T, 'p4', { type: 'vote', yes: false }, { now: T0 });
+    expire(T, T.deadline);
+    act(T, 'p2', { type: 'guess', place: T.R.place }, { now: T0 });
+    assert.deepEqual(closeCalls(cleanView(viewFor(T, 'h', T0))), []);
+  });
+
+  test('when time was up, only votes cast can have been cast differently, and never an outsider’s; failing that, one more vote for them', () => {
+    // Host, Pat (the outsider) and Sam, who has gone: Host votes for Pat and Pat for Host, a tie.
+    // Nobody's vote would have caught Pat; Sam's, had Sam been there, would have
+    const S = playing('Host', 'Pat', 'Sam');
+    expire(S, S.ends);
+    gone(S, 'p3');
+    act(S, 'h', { type: 'suspect', id: 'p2' }, { now: T0 });
+    act(S, 'p2', { type: 'suspect', id: 'h' }, { now: T0 });
+    assert.equal(S.R.end, 'escaped');
+    assert.deepEqual(closeCalls(cleanView(viewFor(S, 'h', T0))), [{ kind: 'vote', near: ['p2'], more: true }]);
+    const html = draw(S, 'h');
+    assert.ok(html.includes('<li>When time was up, one more vote for Pat, the outsider, would have caught them.</li>'));
+    assert.doesNotMatch(html, /cast differently/);
+    assert.match(draw(S, 'p2'), /one more vote for you, the outsider, would have caught you\./);
+    // Two outsiders: Host and Alex vote for Sam, Pat and Sam for Jo, and nobody else votes. Pat's vote,
+    // moved to Sam, would have caught Sam, but Pat is on Sam's side: only one more vote would have done it
+    const P = pairStarted();
+    expire(P, P.ends);
+    for (const [from, to] of Object.entries({ h: 'p3', p4: 'p3', p2: 'p5', p3: 'p5' })) act(P, from, { type: 'suspect', id: to }, { now: T0 });
+    expire(P, P.deadline);
+    assert.equal(P.R.end, 'escaped');
+    assert.deepEqual(closeCalls(cleanView(viewFor(P, 'h', T0))), [{ kind: 'vote', near: ['p3'], more: true }]);
+    assert.ok(draw(P, 'h').includes('<li>When time was up, one more vote for Sam, an outsider, would have caught them.</li>'));
   });
 
   test('with two outsiders, and not for a round called off', () => {

@@ -490,7 +490,7 @@ describe('accusing', () => {
     assert.equal(S.phase, 'play');
     assert.equal(S.ends, T0 + 120000 + left, 'and carries on from where it was');
     assert.equal(S.deadline, S.ends);
-    assert.deepEqual(S.R.accusations, [{ by: 'h', target: 'p3', yes: ['h', 'p2'], no: ['p4'], none: [], passed: false }]);
+    assert.deepEqual(S.R.accusations, [{ by: 'h', target: 'p3', yes: ['h', 'p2'], no: ['p4'], none: [], held: ['p4'], passed: false }]);
     assert.match(run(S, 'h', { type: 'accuse', id: 'p2' }), /made your accusation/);
     assert.equal(run(S, 'p4', { type: 'accuse', id: 'p2' }), null);
     assert.match(run(S, 'p3', { type: 'accuse', id: 'h' }), /already/);
@@ -562,6 +562,40 @@ describe('accusing', () => {
     expire(A, A.deadline);
     assert.equal(A.phase, 'play');
     assert.equal(A.R.accusations[0].passed, false);
+  });
+
+  test('a counted accusation keeps who held it up: anyone who voted no, or didn’t vote and wasn’t away', () => {
+    const S = started(5);
+    Object.assign(S.players.p5, { online: false, offlineAt: T0 - TAKEOVER_AFTER });
+    // Sam accuses Pat: Host yes, Alex no, and Jo, away, doesn't vote. Jo doesn't hold it up
+    run(S, 'p3', { type: 'accuse', id: 'p2' });
+    run(S, 'h', { type: 'vote', yes: true });
+    run(S, 'p4', { type: 'vote', yes: false });
+    assert.equal(S.phase, 'play', 'counted at once: Jo is away');
+    assert.deepEqual(S.R.accusations[0], { by: 'p3', target: 'p2', yes: ['h', 'p3'], no: ['p4'], none: ['p5'], held: ['p4'], passed: false });
+    // Jo is back, and Host accuses Alex: Sam yes, Pat no, and Jo doesn't vote in time, so holds it up too
+    S.players.p5.online = true;
+    run(S, 'h', { type: 'accuse', id: 'p4' });
+    run(S, 'p3', { type: 'vote', yes: true });
+    run(S, 'p2', { type: 'vote', yes: false });
+    expire(S, S.deadline);
+    assert.deepEqual(S.R.accusations[1].held, ['p2', 'p5']);
+    // one that passes was held up by nobody
+    run(S, 'p4', { type: 'accuse', id: 'p2' });
+    for (const id of ['h', 'p3', 'p5']) run(S, id, { type: 'vote', yes: true });
+    assert.equal(S.R.end, 'caught');
+    assert.deepEqual(S.R.accusations[2].held, []);
+    // everyone sees the same, outsider or not, whatever the place: it says who was away, as the players list does, and no more
+    const views = ['h', 'p2', 'p3'].map((id) => viewFor(S, id, T0).round.accusations);
+    for (const v of views) assert.deepEqual(v, views[0]);
+    // an accusation saved before they kept it: everyone who voted no or didn't vote, as before
+    const O = started(4);
+    run(O, 'h', { type: 'accuse', id: 'p3' });
+    run(O, 'p2', { type: 'vote', yes: false });
+    expire(O, O.deadline);
+    delete O.R.accusations[0].held;
+    normalizeState(O);
+    assert.deepEqual(O.R.accusations[0].held, ['p2', 'p4']);
   });
 
   test('one yes alone never catches anyone, even with everyone else away', () => {
@@ -925,11 +959,11 @@ describe('showing your notes after a round', () => {
     for (const id of ['h', 'p2', 'w']) {
       assert.deepEqual(viewFor(S, id, T0).round.shared, [{ id: 'p3', ruledOut: [a, c], maybe: [b], suspect: ['p2', 'p4'], trust: ['h'] }], `${id} sees them, in the list’s order and the round’s`);
     }
-    // any of the lists can be left out; showing them again replaces them
-    assert.equal(run(S, 'p3', { type: 'share', suspect: ['p2'] }), null);
-    assert.deepEqual(S.R.shared.p3, { ruledOut: [], maybe: [], suspect: ['p2'], trust: [] });
+    // any of the lists can be left out
+    assert.equal(run(S, 'p4', { type: 'share', suspect: ['p2'] }), null);
+    assert.deepEqual(S.R.shared.p4, { ruledOut: [], maybe: [], suspect: ['p2'], trust: [] });
     assert.equal(run(S, 'p2', { type: 'share', maybe: [S.R.place] }), null, 'the outsider too');
-    assert.deepEqual(viewFor(S, 'h', T0).round.shared.map((x) => x.id), ['p2', 'p3'], 'in the round’s order');
+    assert.deepEqual(viewFor(S, 'h', T0).round.shared.map((x) => x.id), ['p2', 'p3', 'p4'], 'in the round’s order');
     assert.match(run(S, 'w', { type: 'share', maybe: [a] }), /Only players in the round/);
   });
 
@@ -968,6 +1002,56 @@ describe('showing your notes after a round', () => {
     assert.deepEqual(S.R.shared, {});
     assert.deepEqual(viewFor(S, 'h', T0).round.shared, []);
     assert.equal(run(S, 'h', { type: 'share', trust: ['p3'] }), null);
+  });
+
+  test('a player’s notes can be shown once a round: the first they send stays, so they can’t be changed after seeing the result', () => {
+    const S = started(4);
+    run(S, 'p2', { type: 'guess', place: S.R.list.find((p) => p !== S.R.place) });
+    const [a, b] = S.R.list.filter((p) => p !== S.R.place);
+    assert.equal(run(S, 'p2', { type: 'share', ruledOut: [a], suspect: ['p3'] }), null);
+    const first = structuredClone(S.R.shared.p2);
+    // the outsider sees the place, and Sam's notes, and would like to have known it all along
+    assert.equal(run(S, 'p3', { type: 'share', maybe: [b] }), null);
+    assert.match(run(S, 'p2', { type: 'share', maybe: [S.R.place], suspect: ['p4'] }), /You’ve shown your notes for this round/);
+    assert.match(run(S, 'p2', { type: 'share', ruledOut: [a], suspect: ['p3'] }), /You’ve shown your notes/, 'even the same again');
+    assert.deepEqual(S.R.shared.p2, first);
+    assert.deepEqual(viewFor(S, 'h', T0).round.shared, [{ id: 'p2', ...first }, { id: 'p3', ruledOut: [], maybe: [b], suspect: [], trust: [] }]);
+    // a refused first try doesn't use it up
+    assert.match(run(S, 'p4', { type: 'share', maybe: ['nowhere'] }), /places on this round’s list/);
+    assert.equal(run(S, 'p4', { type: 'share', maybe: [a] }), null);
+    // and the next round, everyone can show theirs again
+    run(S, 'h', { type: 'next' });
+    run(S, S.R.outs[0], { type: 'guess', place: S.R.place });
+    assert.equal(S.phase, 'reveal');
+    assert.equal(run(S, 'p2', { type: 'share', maybe: [S.R.list[0]] }), null);
+  });
+
+  test('normalizeState checks a saved round’s shown notes again, as the share action does, and drops anything else', () => {
+    const S = started(4);
+    run(S, 'p2', { type: 'guess', place: S.R.place });
+    const [a, b] = S.R.list;
+    const off = Object.values(PACKS).flatMap((p) => p.places.map((x) => x.name)).find((p) => !S.R.list.includes(p));
+    S.R.shared = {
+      p3: { ruledOut: [b, a], maybe: [], suspect: ['p4', 'p2'], trust: [] }, // fine, but out of order
+      p4: 'junk',
+      h: [{ ruledOut: [a] }],
+      p2: { ruledOut: [off] }, // not on the list
+      w: { maybe: [a] }, // not in the round
+    };
+    normalizeState(S);
+    assert.deepEqual(S.R.shared, { p3: { ruledOut: [a, b], maybe: [], suspect: ['p2', 'p4'], trust: [] } });
+    // an array, or anything but an object, for the whole lot: none
+    for (const junk of [[{ ruledOut: [a] }], 'x', 7, null]) {
+      S.R.shared = junk;
+      normalizeState(S);
+      assert.deepEqual(S.R.shared, {}, JSON.stringify(junk));
+    }
+    // during a round, nobody can have shown any: a save that says otherwise is wrong
+    const L = started(4);
+    L.R.shared = { p3: { maybe: [L.R.list[0]] } };
+    normalizeState(L);
+    assert.deepEqual(L.R.shared, {});
+    assert.equal(viewFor(L, 'h', T0).round.shared, null);
   });
 });
 
