@@ -17,7 +17,7 @@
 import * as net from './net.js';
 import { session, load, save, remove, savedName, recentRoom, noteMovedOn } from './storage.js';
 import { setSound, soundOn, unlockAudio } from './sound.js';
-import { toast, showError, setHash, showRejoin, armed, justArmed, inviteLink, canShare, takePastedCodes } from './page.js';
+import { toast, showError, setHash, showRejoin, armed, justArmed, inviteLink, canShare, canCopyPicture, copyPicture, takePastedCodes } from './page.js';
 import { MARKS, MARK_NAMES, cleanMark, savedMark, saveMark } from './profile.js';
 import { GAMES, roomToReopen, reopenable, tokenFor, noteVotes, votesFor, votedPick, mostVoted } from './games.js';
 import { keepAwake } from './awake.js';
@@ -624,6 +624,7 @@ export function startPage(o) {
       tables: standingsTables(standings, titleOf).map((t) => ({ ...t, rows: t.rows.map((r) => ({ ...r, you: !!me && nameKey(r.name) === me })) })),
       note: 'The host’s page keeps this for the whole room, from game to game. Games against the practice bot aren’t in it.',
       onPicture: shareStandings,
+      onCopy: canCopyPicture() ? copyStandings : undefined,
       // only the host can join two names into one person; everyone else sees the standings that come of it
       joins: standingsHost
         ? {
@@ -674,6 +675,20 @@ export function startPage(o) {
     } catch {
       picture.key = ''; // to try again next time
       say('Your browser couldn’t make the picture.');
+    }
+  }
+
+  /** Puts the picture of the standings on the clipboard, to paste into a chat such as Discord. */
+  async function copyStandings() {
+    if (!standings) return;
+    preparePicture();
+    const say = (text) => sayInStandings(text) || toast(text);
+    try {
+      await copyPicture(picture.file);
+      say('Copied the picture. Paste it into your group chat.');
+    } catch {
+      picture.key = ''; // to try again next time
+      say('Your browser couldn’t copy the picture. Share it or save it instead.');
     }
   }
 

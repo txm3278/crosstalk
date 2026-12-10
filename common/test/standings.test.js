@@ -145,6 +145,12 @@ describe('the standings window', () => {
     showStandings({ line: '1 game: Outrank 1', tables: standingsTables(standingsOf(addToNight(null, result(1), 1000))).map((t) => ({ ...t, rows: t.rows })), note: '' }, { open: false });
     assert.equal(doc.querySelectorAll('.nightdlg table').length, 1);
     assert.equal(doc.querySelector('.nightdlg [data-night=picture]').hidden, true, 'no picture without a way to make it');
+    assert.equal(doc.querySelector('.nightdlg [data-night=copy]').hidden, true, 'nor a copy of it');
+    let copied = 0;
+    showStandings({ line: '1 game: Outrank 1', tables: [], note: '', onPicture: () => {}, onCopy: () => copied++ }, { open: false });
+    assert.equal(doc.querySelector('.nightdlg [data-night=copy]').hidden, false);
+    doc.querySelector('.nightdlg [data-night=copy]').click();
+    assert.equal(copied, 1);
   });
 
   /** The host's way to join names, working on a list of joins it keeps here as the host's page would. */

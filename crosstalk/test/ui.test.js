@@ -257,6 +257,23 @@ describe('Crosstalk screens', () => {
     assert.match(draw(S, 'p4'), /elphant <span class="mute">\(Elephant\)<\/span> <small class="near">close enough<\/small>/);
   });
 
+  test('at the end, the picture of the result can be copied too, where the browser can put a picture on the clipboard', () => {
+    const S = started();
+    playThrough(S);
+    Object.assign(S, { phase: 'over', winner: 'A', reason: 'Coral intercepted two codes.' });
+    assert.match(draw(S, 'p2'), /data-act="card">Share a picture of the result<\/button>\s*<span/, 'no copy button without a clipboard for pictures');
+    const real = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { write: async () => {} } } });
+    /** @type {any} */ (globalThis).ClipboardItem = class {};
+    try {
+      assert.match(draw(S, 'p2'), /data-act="card">Share a picture of the result<\/button><button class="btn ghost" data-act="cardcopy">Copy the picture<\/button>/);
+    } finally {
+      if (real) Object.defineProperty(globalThis, 'navigator', real);
+      else delete /** @type {any} */ (globalThis).navigator;
+      delete /** @type {any} */ (globalThis).ClipboardItem;
+    }
+  });
+
   test('at the end, the game recap lists each team’s words with their clues, ready to copy', () => {
     const S = started();
     playThrough(S);

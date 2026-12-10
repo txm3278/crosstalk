@@ -383,6 +383,7 @@ let night = null;
  *   (night.js) gives them: the night as a whole, then game by game; the player's own rows marked
  * @property {string} note a line under the tables
  * @property {() => void} [onPicture] shares a picture of the standings (the button for it shows only with this)
+ * @property {() => void} [onCopy] puts that picture on the clipboard (likewise)
  * @property {JoinsModel | null} [joins] for the host only: the names joined, and a way to join two more
  */
 
@@ -411,6 +412,8 @@ export function showStandings(m, { open = true, returnTo = '[data-dock=standings
   night.returnTo = returnTo;
   night.onPicture = m.onPicture || null;
   night.picture.hidden = !m.onPicture;
+  night.onCopy = m.onCopy || null;
+  night.copy.hidden = !m.onCopy;
   night.line.textContent = m.line;
   night.pair.textContent = m.pair || '';
   night.pair.hidden = !m.pair;
@@ -606,11 +609,16 @@ function buildStandings() {
   picture.type = 'button';
   picture.setAttribute('data-night', 'picture');
   picture.title = 'A picture of tonight’s standings, to post in your group chat';
+  // or the same picture on the clipboard, to paste into a chat such as Discord (where the browser can)
+  const copy = make('button', 'btn ghost sm', 'Copy the picture');
+  copy.type = 'button';
+  copy.setAttribute('data-night', 'copy');
+  copy.title = 'Copy a picture of tonight’s standings, to paste into your group chat';
   const close = make('button', 'btn sm', 'Close');
   close.type = 'button';
   close.setAttribute('data-night', 'close');
   const actions = make('div', 'actions');
-  actions.append(picture, close);
+  actions.append(picture, copy, close);
   // what became of the picture (sayInStandings), read out as it changes
   const said = make('p', 'mute dk-said');
   said.setAttribute('role', 'status');
@@ -619,11 +627,12 @@ function buildStandings() {
   box.append(h, line, pair, tables, note, same.box, actions, said);
   dlg.append(box);
   picture.addEventListener('click', () => night?.onPicture?.());
+  copy.addEventListener('click', () => night?.onCopy?.());
   close.addEventListener('click', () => closeStandings());
   // the dialog has no padding of its own, so a click that lands on it, not on the box, is outside the box
   dlg.addEventListener('click', (e) => e.target === dlg && closeStandings());
   dlg.addEventListener('close', () => refocusOn(night?.returnTo));
   keepKeys(dlg);
   document.body.append(dlg);
-  return { dlg, line, pair, tables, note, same, picture, close, said, onPicture: null, returnTo: '' };
+  return { dlg, line, pair, tables, note, same, picture, copy, close, said, onPicture: null, onCopy: null, returnTo: '' };
 }

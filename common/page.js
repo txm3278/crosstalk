@@ -141,6 +141,26 @@ export const inviteLink = (room) => `${location.origin}${location.pathname}#${ro
 /** Whether this device has a share sheet (most phones, some desktop browsers). */
 export const canShare = () => typeof navigator !== 'undefined' && typeof navigator.share === 'function';
 
+/** Whether this browser can put a picture on the clipboard, to paste into a chat such as Discord. */
+export const canCopyPicture = () => typeof navigator !== 'undefined' && typeof navigator.clipboard?.write === 'function' && typeof ClipboardItem === 'function';
+
+/**
+ * Puts a PNG picture on the clipboard. `file` is the picture or a promise of it. The clipboard is
+ * asked at once, still inside the tap, with the picture to follow, since Safari refuses a request
+ * made after waiting on anything. A browser that won't take a picture still to come gets it once
+ * it's ready. Rejects if the browser won't copy it.
+ * @param {Blob | Promise<Blob>} file
+ */
+export async function copyPicture(file) {
+  const png = Promise.resolve(file).then((f) => (f.type === 'image/png' ? f : new Blob([f], { type: 'image/png' })));
+  try {
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+  } catch (e) {
+    if (e?.name === 'NotAllowedError') throw e;
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': await png })]);
+  }
+}
+
 /**
  * The signal shown while waiting on someone: four pulsing bars. Each rebuild
  * of the screen makes new bars, so they start a little way into the pulse,

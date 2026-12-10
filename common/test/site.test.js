@@ -15,6 +15,7 @@ import { findRoom, PEER_SCRIPT } from '../probe.js';
 import { keepAwake, holdingWakeLock } from '../awake.js';
 import { tallyText, showResults, showTonight, showHeadToHead } from '../home.js';
 import { installDom, h as make } from '../testing/fake-dom.js';
+import { canCopyPicture, copyPicture } from '../page.js';
 
 const tick = (ms) => {
   for (let i = 0; i < ms; i++) mock.timers.tick(1);
@@ -693,5 +694,71 @@ describe('keeping the host’s screen on', () => {
     keepAwake(true, nav, visible);
     await settle();
     assert.equal(nav.requests, 2, 'it can ask again later');
+  });
+});
+
+describe('copying a picture, to paste into a chat', () => {
+  const real = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  /**
+   * A stand-in clipboard: keeps what each write was given, and can refuse the first one.
+   * @param {{ refuse?: string }} [o]
+   */
+  function fakeClipboard({ refuse = '' } = {}) {
+    const writes = [];
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        clipboard: {
+          write: async (items) => {
+            writes.push(items);
+            if (refuse && writes.length === 1) throw Object.assign(new Error('no'), { name: refuse });
+          },
+        },
+      },
+    });
+    /** @type {any} */ (globalThis).ClipboardItem = class {
+      constructor(parts) {
+        this.parts = parts;
+      }
+    };
+    return writes;
+  }
+  afterEach(() => {
+    if (real) Object.defineProperty(globalThis, 'navigator', real);
+    else delete /** @type {any} */ (globalThis).navigator;
+    delete /** @type {any} */ (globalThis).ClipboardItem;
+  });
+
+  test('only where the browser has a clipboard that takes pictures', () => {
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {} });
+    assert.equal(canCopyPicture(), false);
+    fakeClipboard();
+    assert.equal(canCopyPicture(), true);
+  });
+
+  test('the clipboard is asked at once with a PNG to follow, and gets the picture', async () => {
+    const writes = fakeClipboard();
+    const file = new Blob(['picture'], { type: 'image/png' });
+    let ready;
+    const coming = new Promise((r) => {
+      ready = r;
+    });
+    const copied = copyPicture(coming);
+    assert.equal(writes.length, 1, 'asked before the picture is ready, still inside the tap');
+    ready(file);
+    await copied;
+    const png = writes[0][0].parts['image/png'];
+    assert.equal(await png, file);
+  });
+
+  test('a browser that won’t wait for the picture gets it once it’s ready; one that says no is left alone', async () => {
+    let writes = fakeClipboard({ refuse: 'TypeError' });
+    const file = new Blob(['picture'], { type: 'image/png' });
+    await copyPicture(file);
+    assert.equal(writes.length, 2);
+    assert.equal(writes[1][0].parts['image/png'], file);
+    writes = fakeClipboard({ refuse: 'NotAllowedError' });
+    await assert.rejects(copyPicture(file), { name: 'NotAllowedError' });
+    assert.equal(writes.length, 1);
   });
 });

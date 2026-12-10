@@ -9,7 +9,7 @@ import { TEAMS, OPP, TEAM_NAMES as TN, WIN_TOKENS, STAKES_CHOICES, NUMBER_WORDS,
 import { PACKS } from './words.js';
 import { soundOn } from '../../common/sound.js';
 import { rememberFocus, restoreFocus, announce, holdWhileBusy, coerceView, esc, fresh } from '../../common/dom.js';
-import { armed, inviteBox, signal, confetti } from '../../common/page.js';
+import { armed, inviteBox, signal, confetti, canCopyPicture } from '../../common/page.js';
 import { reactionsBar } from '../../common/chat.js';
 import { markHtml, myMarkButton } from '../../common/profile.js';
 import { lookHtml } from '../../common/looking.js';
@@ -1114,7 +1114,7 @@ function overPhase(/** @type {View} */ V, next = '') {
     ${replay(V, state.local)}
     <p class="mute" style="margin-top:14px">${allOut ? 'Both teams’ words are revealed on the boards below.' : 'The boards below show each team’s words once the other team has had its go at naming them.'}</p>
     <details class="recap" id="recap"${state.local.recapOpen === V.gameNo ? ' open' : ''}><summary id="recapsum">The whole game as text</summary><pre>${esc(recapText(V))}</pre></details>
-    <div class="actions"><button class="btn ghost" data-act="recap">Copy the game recap</button><button class="btn ghost" data-act="card">Share a picture of the result</button>
+    <div class="actions"><button class="btn ghost" data-act="recap">Copy the game recap</button><button class="btn ghost" data-act="card">Share a picture of the result</button>${canCopyPicture() ? '<button class="btn ghost" data-act="cardcopy">Copy the picture</button>' : ''}
       <span class="mute">For your group chat.</span></div>
     ${next}${picked ? `<p class="mute">${picked}</p>` : ''}<div class="actions">${isHost(V)
     ? `<button class="btn" data-act="again">Play again</button><button class="btn ghost" data-act="again" data-shuffle="1">Shuffle teams and play again</button>

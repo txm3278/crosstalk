@@ -7,7 +7,7 @@ import { state, render, clockText, clueWarning, cleanView, recapText, chatTab, p
   cluesWritten, replayTo, cardContent, backNote, nextChanges } from './ui.js';
 import { clean, clueProblem, TIMEOUT_CLUE, TEAMS } from './rules.js';
 import { makeCardFile, shareFile } from './card.js';
-import { toast, copyText, armed } from '../../common/page.js';
+import { toast, copyText, armed, copyPicture } from '../../common/page.js';
 import { startPage } from '../../common/setup.js';
 import { announceMessage } from '../../common/dom.js';
 import { getAttention, setTitle } from '../../common/attention.js';
@@ -145,6 +145,20 @@ async function shareCard() {
   } catch {
     card.key = ''; // to try again next time
     toast('Your browser couldn’t make the picture. Copy the game recap instead.');
+  }
+}
+
+/** Puts the picture of the result on the clipboard, to paste into a chat such as Discord. */
+async function copyCard() {
+  const V = state.view;
+  if (V?.phase !== 'over') return;
+  prepareCard(V);
+  try {
+    await copyPicture(card.file);
+    toast('Copied the picture. Paste it into your group chat.');
+  } catch {
+    card.key = ''; // to try again next time
+    toast('Your browser couldn’t copy the picture. Share it or save it instead.');
   }
 }
 
@@ -346,6 +360,7 @@ document.addEventListener('click', (e) => {
     replayTo(state.view, state.local, { op: b.dataset.op, i: +b.dataset.i || 0 });
     render();
   } else if (a === 'card') shareCard();
+  else if (a === 'cardcopy') copyCard();
 });
 
 // Folding sections stay open or shut across redraws: the game as text (for this game), and the rules during a game.
