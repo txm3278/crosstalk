@@ -3,8 +3,11 @@ export type Phase = 'lobby' | 'play' | 'accuse' | 'final' | 'last' | 'reveal' | 
 /** How a round ended: see ENDS in rules.js. */
 export type End = 'caught' | 'framed' | 'named' | 'wrong' | 'escaped' | 'stolen' | 'cornered' | 'void';
 export interface Message { from: string; text: string; ts: number; n?: number }
-/** An accusation once its votes are counted: who said yes, no, or nothing. */
-export interface Accusation { by: string; target: string; yes: string[]; no: string[]; none: string[]; passed: boolean }
+/**
+ * An accusation once its votes are counted: who said yes, no, or nothing, and who held it up (everyone
+ * who voted no, or didn't vote and wasn't away then).
+ */
+export interface Accusation { by: string; target: string; yes: string[]; no: string[]; none: string[]; held: string[]; passed: boolean }
 /** One of the game's finished rounds (not one the host called off). */
 export interface PastRound {
   r: number;

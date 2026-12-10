@@ -49,12 +49,14 @@ const some = (rng, list, p = 0.2) => list.filter(() => rng() < p);
 
 /**
  * Someone tries to show their notes on the round (the share action): made-up notes they could have
- * made, or now and then nonsense. The host must refuse them unless the round's result is up and they
- * played it; then it must take any they could have made.
+ * made, or now and then nonsense. The host must refuse them unless the round's result is up, they
+ * played it, and they haven't shown any yet (only the first counts, and then stays as it was); then it
+ * must take any they could have made.
  */
 function tryShare(S, rng, now) {
   const by = pick(rng, Object.keys(S.players));
   const R = S.R;
+  const before = R && Object.hasOwn(R.shared, by) ? structuredClone(R.shared[by]) : null;
   const list = R ? R.list : ['bakery', 'ferry'];
   const others = (R ? R.ids : Object.keys(S.players)).filter((x) => x !== by);
   const ruledOut = some(rng, list);
@@ -64,8 +66,9 @@ function tryShare(S, rng, now) {
   if (nonsense) notes[pick(rng, ['ruledOut', 'maybe', 'suspect', 'trust'])] = pick(rng, [['nowhere'], [by], 'x', {}, [7], [...list, ...list], [list[0], list[0]], [...others, by]]);
   const said = act(S, by, { type: 'share', ...notes }, { now });
   const where = `${by} showing notes in phase ${S.phase}`;
-  if (S.phase !== 'reveal' || !R.ids.includes(by) || nonsense) assert.equal(typeof said, 'string', `${where}: should be refused`);
+  if (S.phase !== 'reveal' || !R.ids.includes(by) || nonsense || before) assert.equal(typeof said, 'string', `${where}: should be refused`);
   else if (Object.values(notes).some((x) => x.length)) assert.equal(said, null, `${where}: should be taken`);
+  if (before) assert.deepEqual(R.shared[by], before, `${where}: notes already shown were changed`);
 }
 
 /**

@@ -204,14 +204,16 @@ document.addEventListener('click', (e) => {
 });
 
 // Folding sections stay open or shut across redraws: the questions so far, the list of places (from round
-// to round too), the rules during a game, and each pack's places in the waiting room. The toggle event
-// doesn't bubble, so it's caught on its way down.
+// to round too), the rules during a game, each pack's places in the waiting room, and on a round's result,
+// the places each player showed they'd ruled out (under the round's number, so the next starts shut). The
+// toggle event doesn't bubble, so it's caught on its way down.
 document.addEventListener('toggle', (e) => {
   const el = /** @type {HTMLDetailsElement} */ (e.target);
   if (el.id === 'qlog') state.local.logOpen = el.open;
   else if (el.id === 'placelist') state.local.placesOpen = el.open;
   else if (el.id === 'gamehelp') state.local.helpOpen = el.open;
   else if (el.id.startsWith('peek-')) state.local.peek = { ...state.local.peek, [el.id.slice(5)]: el.open };
+  else if (el.id.startsWith('ruled-') && state.view?.round) state.local.ruled = { ...state.local.ruled, [`${state.view.round.deal}:${el.id.slice(6)}`]: el.open };
 }, true);
 
 document.addEventListener('submit', (e) => {

@@ -164,6 +164,9 @@ button.plmark:hover,button.plname:hover{background:color-mix(in srgb,var(--ink) 
 .rolelist .shown i{font-style:normal;font-weight:700;color:var(--mute)}
 .rolelist .shown .it{text-decoration:underline;text-decoration-thickness:2px}
 .rolelist .shown .o{color:var(--Otext)}
+/* a long list of places ruled out, folded under how many (its summary keeps the arrow that says it opens) */
+.rolelist .shown summary{cursor:pointer;min-height:32px;padding:5px 0;line-height:22px}
+.rolelist .shown details>span{display:block;padding:0 0 4px 14px}
 .sharebar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:10px 0 0!important}
 .sharebar .note{margin:0}
 .gains{display:flex;flex-wrap:wrap;gap:6px;margin:14px 0 0!important}

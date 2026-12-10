@@ -33,7 +33,7 @@ export const VIEW_SHAPE = {
     'passIn', 'awayIn', 'pts', 'r', 'left', 'nextIn', 'games', 'played', 'won', 'total', 'asOut', 'outWon', 'catches'],
   oneOf: { phase: PHASES, end: ENDS, winner: ['outsider', 'group'], turn: ['taken', 'passed'] },
   text: ['room', 'host', 'me', 'id', 'name', 'mark', 'packs', 'upNext', 'place', 'role', 'ids', 'list', 'asker', 'from', 'to', 'nudgeBy', 'accused',
-    'by', 'target', 'voted', 'yes', 'no', 'none', 'myPick', 'caught', 'outsider', 'others', 'guess', 'winners', 'text', 'ruledOut', 'maybe', 'suspect', 'trust'],
+    'by', 'target', 'voted', 'yes', 'no', 'none', 'held', 'myPick', 'caught', 'outsider', 'others', 'guess', 'winners', 'text', 'ruledOut', 'maybe', 'suspect', 'trust'],
   flags: ['withRoles', 'online', 'plays', 'ticking', 'paused', 'outside', 'mine', 'passed', 'elsewhere'],
   maps: ['players'],
   groups: ['settings', 'card', 'round', 'who', 'log', 'vote', 'accusations', 'suspects', 'shared', 'result', 'cards', 'gains', 'score', 'history', 'chat', 'stats'],
@@ -58,6 +58,8 @@ const namesHtml = (list) => (list.length < 2 ? list.join('') : `${list.slice(0, 
 /** Seconds as m:ss. */
 export const clockText = (secs) => `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
 const inRound = (/** @type {View} */ V) => !!V.round && V.round.ids.includes(V.me);
+/** A list from a view, or [] if a doctored view left it out. */
+const listOf = (x) => (Array.isArray(x) ? x : []);
 /** Whether the round in view has two outsiders. */
 const pair = (/** @type {View} */ V) => (V.round?.outsiders || 1) > 1;
 /** A finished round's outsiders, from its result or a past round: the one its story is about first. */
@@ -646,11 +648,14 @@ function questionChain(/** @type {View} */ V) {
 
 /**
  * The round's close calls, once it's over, worked out from the votes everyone sees then: each accusation
- * that failed with every vote but one a yes (so one more yes would have carried it), and a vote when time
- * was up that caught nobody, where one vote cast differently would have caught an outsider (counted as
- * the host counts it: caughtBy in rules.js). `voted`: the one who held the accusation up voted no, rather
- * than not voting. `caught`: it accused an outsider. Nothing for a round called off.
- * @returns {({ kind: 'accusation', by: string, target: string, held: string, voted: boolean, caught: boolean } | { kind: 'vote', near: string[] })[]}
+ * that failed with one player holding it up (`held`: everyone else voted yes, or was away), so one more
+ * yes would have carried it; and a vote when time was up that caught nobody, where one vote would have
+ * caught an outsider (counted as the host counts it: caughtBy in rules.js). That's a vote someone in the
+ * group cast differently, or failing that (`more`), one more from someone in the group who didn't vote.
+ * An outsider's own vote never counts for it: they'd hardly have voted to catch their own side.
+ * `voted`: the one who held the accusation up voted no, rather than not voting. `caught`: it accused an
+ * outsider. Nothing for a round called off.
+ * @returns {({ kind: 'accusation', by: string, target: string, held: string, voted: boolean, caught: boolean } | { kind: 'vote', near: string[], more: boolean })[]}
  */
 export function closeCalls(/** @type {View} */ V) {
   const R = V.round;
@@ -660,19 +665,26 @@ export function closeCalls(/** @type {View} */ V) {
   /** @type {ReturnType<typeof closeCalls>} */
   const calls = [];
   for (const x of R.accusations) {
-    const against = [...x.no, ...x.none];
-    if (!x.passed && against.length === 1) calls.push({ kind: 'accusation', by: x.by, target: x.target, held: against[0], voted: x.no.length === 1, caught: outs.includes(x.target) });
+    const held = listOf(x.held);
+    if (!x.passed && held.length === 1) calls.push({ kind: 'accusation', by: x.by, target: x.target, held: held[0], voted: listOf(x.no).includes(held[0]), caught: outs.includes(x.target) });
   }
   if (r.end === 'escaped' && R.suspects?.length) {
     const votes = Object.fromEntries(R.suspects.map((s) => [s.from, s.to]));
-    const near = new Set();
-    for (const v of R.ids) {
-      for (const t of R.ids) {
-        if (t === v || votes[v] === t) continue;
-        for (const id of caughtBy(R.ids, outs, { ...votes, [v]: t })) near.add(id);
+    const voted = (id) => Object.hasOwn(votes, id);
+    // the outsiders one vote from someone in the group (who voted, or who didn't) would have caught
+    const near = (/** @type {boolean} */ cast) => {
+      const found = new Set();
+      for (const v of R.ids.filter((id) => !outs.includes(id) && voted(id) === cast)) {
+        for (const t of R.ids) {
+          if (t === v || votes[v] === t) continue;
+          for (const id of caughtBy(R.ids, outs, { ...votes, [v]: t })) found.add(id);
+        }
       }
-    }
-    if (near.size) calls.push({ kind: 'vote', near: outs.filter((id) => near.has(id)) });
+      return outs.filter((id) => found.has(id));
+    };
+    const changed = near(true);
+    const more = changed.length ? [] : near(false);
+    if (changed.length || more.length) calls.push({ kind: 'vote', near: changed.length ? changed : more, more: !changed.length });
   }
   return calls;
 }
@@ -684,8 +696,15 @@ function closeCallsBox(/** @type {View} */ V) {
   const two = (V.round.result.others || []).length > 0;
   const items = calls.map((c) => {
     if (c.kind === 'vote') {
-      const who = c.near.length > 1 ? c.near.map((id) => youOr(V, id)).join(' or ') : `${youOr(V, c.near[0])}, ${two ? 'an' : 'the'} outsider`;
-      return `<li>When time was up, one vote cast differently would have caught ${who}.</li>`;
+      const either = c.near.map((id) => youOr(V, id)).join(' or ');
+      const one = `${youOr(V, c.near[0])}, ${two ? 'an' : 'the'} outsider`;
+      // one more vote, from someone who didn't vote: it says who for, as no vote cast would have done it
+      if (c.more) {
+        return c.near.length > 1
+          ? `<li>When time was up, one more vote for ${either} would have caught an outsider.</li>`
+          : `<li>When time was up, one more vote for ${one}, would have caught ${c.near[0] === V.me ? 'you' : 'them'}.</li>`;
+      }
+      return `<li>When time was up, one vote cast differently would have caught ${c.near.length > 1 ? either : one}.</li>`;
     }
     const whose = c.by === V.me ? 'Your' : `${nameHtml(V, c.by)}’s`;
     const then = c.caught ? `caught ${two ? 'an' : 'the'} outsider` : `won the round for ${two ? 'the outsiders' : 'the outsider'}`;
@@ -694,15 +713,18 @@ function closeCallsBox(/** @type {View} */ V) {
   return `<div class="accused close"><h3>Close calls</h3><ul>${items}</ul></div>`;
 }
 
-/** A list from a view, or [] if a doctored view left it out. */
-const listOf = (x) => (Array.isArray(x) ? x : []);
+// More places than this ruled out, and they're folded under how many, so one player's notes (an outsider
+// can rule out all but one of a hundred) don't fill the result.
+const FOLD_RULED_OUT = 8;
 
 /**
  * The notes a player chose to show once the round was over (see share in rules.js), by their name in
  * "Who was who": the places they thought maybe or ruled out, and who they suspected or trusted. The place
- * and the outsiders stand out, so everyone can see who was on the right track. '' if they showed none.
+ * and the outsiders stand out, so everyone can see who was on the right track; a long list ruled out is
+ * folded, and names the place by the fold if it's in there. Each fold stays open or shut across redraws
+ * (main.js). '' if they showed none.
  */
-function shownNotes(/** @type {View} */ V, id) {
+function shownNotes(/** @type {View} */ V, /** @type {Local} */ L, id) {
   const R = V.round, r = R.result;
   const s = listOf(R.shared).find((x) => x.id === id);
   if (!s) return '';
@@ -710,17 +732,27 @@ function shownNotes(/** @type {View} */ V, id) {
   const places = (list) => list.map((p) => (p === r.place ? `<b class="it">${esc(cap(p))}</b>` : esc(cap(p)))).join(', ');
   const people = (list) => namesHtml(list.map((x) => (outs.includes(x) ? `<b class="o">${youOr(V, x)}</b>` : youOr(V, x))));
   const row = (what, list, show) => (listOf(list).length ? `<span><i>${what}</i> ${show(listOf(list))}</span>` : '');
-  const parts = row('maybe', s.maybe, places) + row('ruled out', s.ruledOut, places) + row('suspected', s.suspect, people) + row('trusted', s.trust, people);
+  const out = listOf(s.ruledOut);
+  let ruled = row('ruled out', out, places);
+  if (out.length > FOLD_RULED_OUT) {
+    const open = L.ruled?.[`${R.deal}:${id}`] ? ' open' : '';
+    const it = out.includes(r.place) ? `, the <b class="it">${esc(r.place)}</b> among them` : '';
+    ruled = `<details class="ruled" id="ruled-${esc(id)}"${open}><summary id="ruledsum-${esc(id)}"><i>ruled out</i> ${esc(out.length)} places${it}</summary>
+      <span>${places(out)}</span></details>`;
+  }
+  const parts = row('maybe', s.maybe, places) + ruled + row('suspected', s.suspect, people) + row('trusted', s.trust, people);
   return parts ? `<div class="shown">${parts}</div>` : '';
 }
 
 /**
  * For a player in the round, once it's over: a button to show everyone the notes they made during it
  * (notes.js), by their name. Nothing is sent until they press it, and nothing can be while a round is on.
+ * The host takes only the first they send. Once they're showing, the line saying so keeps the button's id,
+ * so focus stays there rather than dropping to the page.
  */
 function shareBar(/** @type {View} */ V, /** @type {Local} */ L) {
   if (!inRound(V)) return '';
-  if (listOf(V.round.shared).some((x) => x.id === V.me)) return '<p class="note sharebar">Your notes are showing, by your name.</p>';
+  if (listOf(V.round.shared).some((x) => x.id === V.me)) return '<p class="note sharebar" id="sharenotes" tabindex="-1">Your notes are showing, by your name.</p>';
   const notes = sharedNotes(L, V);
   if (!notes) return '';
   const places = notes.ruledOut.length + notes.maybe.length;
@@ -734,8 +766,8 @@ function revealPhase(/** @type {View} */ V, /** @type {Local} */ L) {
   const R = V.round, r = R.result;
   const an = (r.others || []).length ? 'an outsider' : 'the outsider';
   const roles = [
-    ...outsidersOf(r).map((id) => `<li class="out"><b>${youOr(V, id, 'You')}</b> <span>${an}</span>${shownNotes(V, id)}</li>`),
-    ...r.cards.map((c) => `<li><b>${youOr(V, c.id, 'You')}</b> <span>${c.role ? esc(cap(c.role)) : 'knew the place'}</span>${shownNotes(V, c.id)}</li>`),
+    ...outsidersOf(r).map((id) => `<li class="out"><b>${youOr(V, id, 'You')}</b> <span>${an}</span>${shownNotes(V, L, id)}</li>`),
+    ...r.cards.map((c) => `<li><b>${youOr(V, c.id, 'You')}</b> <span>${c.role ? esc(cap(c.role)) : 'knew the place'}</span>${shownNotes(V, L, c.id)}</li>`),
   ].join('');
   const gains = r.gains.length
     ? `<p class="gains">${r.gains.map((g) => `<span>${youOr(V, g.id, 'You')} <b>+${esc(g.pts)}</b></span>`).join('')}</p>`
@@ -906,7 +938,7 @@ const howToBody = (/** @type {View} */ V) => `<ol>
   <li>When time’s up, everyone votes. If the outsider alone gets the most votes, they’re caught, but one last right guess at the place steals the round.</li>
   <li>An outsider’s win scores ${POINTS.outsider}; a group win, ${POINTS.group} each, and ${POINTS.accuser} more for whoever made the accusation that caught them. Most points after the last round wins.</li></ol>
   ${V.settings.outsiders === 2 ? `<p><b>Two outsiders</b> (in a round of ${PAIR_FROM} players or more): neither knows who the other is, and they win or lose together. Catch either one with an accusation and the group wins. Either can name the place: right, and both win; wrong, and both lose. When time’s up, if the most votes go to an outsider (or to both, tied), they’re caught, and either caught outsider can make the last guess: the first counts. A win scores ${POINTS.outsider} for each outsider, and only someone in the group scores for catching one.</p>` : ''}
-  <p>Tap the circle by a place on the list to mark it for yourself: ruled out, then maybe. Tap a name in the players list to mark them: suspect, then trust. Everyone has these notes, and only you see yours. If someone’s looking over your shoulder, Cover hides them along with your card. Once the round is over, you can show yours to everyone.</p>
+  <p>Tap the circle by a place on the list to mark it for yourself: ruled out, then maybe. Tap a name in the players list to mark them: suspect, then trust. Everyone has these notes, and only you see yours. If someone’s looking over your shoulder, Cover hides them along with your card. Once the round is over, you can show yours to everyone, once: what you show then stays as it is.</p>
   <p class="mute">Votes take ${VOTE_SECS} seconds at most for an accusation and ${FINAL_SECS} when time’s up, and a caught outsider has ${LAST_SECS} seconds for their last guess. Nobody sees how anyone voted until the votes are in. The round’s result says when a vote came within one of going the other way.</p>`;
 
 /** The rules, in the waiting room. */
