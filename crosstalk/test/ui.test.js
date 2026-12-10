@@ -354,7 +354,7 @@ describe('Crosstalk screens', () => {
     assert.equal(act(S, g, { type: 'pick', k: 'decode', i: 0, v: S.teams.A.code[0] }), null);
     assert.match(draw(S, g), /1 of 3 picked/);
     S.teams.A.code.forEach((v, i) => act(S, g, { type: 'pick', k: 'decode', i, v }));
-    assert.match(draw(S, g), /3 of 3 picked<\/span><button class="btn team tA" data-act="lock">Lock in<span class="wide"> our answers<\/span>/);
+    assert.match(draw(S, g), /3 of 3 picked<\/span><button class="btn team tA" data-act="lock">Lock in<span class="wide">&nbsp;our answers<\/span>/);
     assert.equal(act(S, g, { type: 'lock' }), null);
     assert.match(draw(S, g), /<span class="prog" id="lockprog" tabindex="-1">Locked in<\/span><button class="btn ghost" data-act="unlock">/);
     // the encryptor leaves locking in to their teammates, so has no bar

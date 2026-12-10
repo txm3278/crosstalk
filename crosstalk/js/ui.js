@@ -679,7 +679,7 @@ function guessPhase(/** @type {View} */ V, /** @type {Local} */ L) {
   const { needed, missing } = picksLeft(V);
   const lockButton = missing
     ? `<button class="btn team t${k}" data-act="lock" disabled>Lock in</button>`
-    : `<button class="btn team t${k}" data-act="lock">Lock in<span class="wide"> our answers</span></button>`;
+    : `<button class="btn team t${k}" data-act="lock">Lock in<span class="wide">&nbsp;our answers</span></button>`;
   // On phones this row sticks to the bottom of the screen (styles.css), with a way to team chat.
   const unread = teamUnread(V, L);
   const toChat = `<button class="btn ghost sm tochat" data-act="tochat" aria-label="Team chat${unread ? `, ${unread} unread` : ''}">💬${unread ? `<span class="badge">${unread}</span>` : ''}</button>`;
