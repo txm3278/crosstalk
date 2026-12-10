@@ -3,8 +3,10 @@
 import { test, describe, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { page } from '../../common/testing/dom-stub.js';
-import { newGame, addPlayer, act, viewFor, cellAt, rankName, rankOf, suitOf, expire, legalCells, openingCols, boardAfterMoves, SUIT_SYMBOLS, HOME, BOT_ID, BOT2_ID, NUDGE_AFTER, SIZE } from '../js/rules.js';
-import { state, render, cleanView, moveText, pageTitle, hintFor, keyTargets, keysLive, pickLive, resultFor } from '../js/ui.js';
+import { newGame, addPlayer, act, viewFor, cellAt, rankName, rankOf, suitOf, expire, legalCells, openingCols, boardAfterMoves, cardLabel, SUIT_SYMBOLS, HOME, BOT_ID, BOT2_ID, NUDGE_AFTER, SIZE } from '../js/rules.js';
+import {
+  state, render, cleanView, moveText, pageTitle, hintFor, keyTargets, keysLive, pickLive, resultFor, dailyText, recapText, leadsOf, turningPoints, bankShown, boardSquares, leadAt, dailyLine,
+} from '../js/ui.js';
 
 /** Draws the screen as player `id` sees it, through the same cleaning as a view from the network. */
 function draw(S, id, now = Date.now(), doctor = (v) => v) {
@@ -306,6 +308,28 @@ describe('Outrank screens', () => {
     S.turn = 'R';
     S.board[cellAt(2, 2)] = { card: '9h', seat: 'R', depth: 1, under: [] };
     assert.match(draw(S, 'w'), /cut off from home, so it doesn’t count/);
+  });
+
+  test('after a game against several bots, Play again speaks of them all', () => {
+    const S = newGame('ABCDE', 'h');
+    addPlayer(S, 'h', 'Host');
+    addPlayer(S, 'p', 'Pat');
+    assert.equal(act(S, 'h', { type: 'settings', partners: true }), null);
+    assert.equal(act(S, 'h', { type: 'seat', seat: null }), null);
+    assert.equal(act(S, 'p', { type: 'seat', seat: 'R' }), null);
+    for (const seat of ['B', 'R2', 'B2']) assert.equal(act(S, 'h', { type: 'bot', seat }), null);
+    Object.assign(S, { phase: 'over', winner: 'B', reason: 'Black holds 9 spaces to Red’s 7.', final: { R: 'p', B: BOT_ID, R2: BOT2_ID, B2: 'bot3', names: { R: 'Pat', B: 'Practice bot', R2: 'Practice bot 2', B2: 'Practice bot 3' } } });
+    assert.match(draw(S, 'p'), /data-act="rematch" data-want="1">Play again<\/button><span class="mute">The practice bots are always up for another game\.<\/span>/);
+  });
+
+  test('a player out of cards in a two-player game is told their turns are skipped', () => {
+    const S = playing();
+    const off = S.turn === 'R' ? 'B' : 'R';
+    S.hands[off] = [];
+    S.decks[off] = [];
+    const html = draw(S, off === 'R' ? 'h' : 'b');
+    assert.match(html, new RegExp(`You’re out of cards, so your turns are skipped\\. Waiting for ${off === 'R' ? 'Black' : 'Red'} to play\\.`));
+    assert.ok(!html.includes('Pick a card'));
   });
 
   test('the bot’s moves stay its own after someone takes its seat', () => {
@@ -946,5 +970,447 @@ describe('Outrank screens: matches, the tally, and steadier controls', () => {
     const S = playing();
     const on = S.turn === 'R' ? 'h' : 'b';
     assert.match(draw(S, on), /<button class="btn ghost steady" data-act="discard" disabled><span>Discard a card<\/span><span class="sizer" aria-hidden="true">Discard the 10♦<\/span><\/button>/);
+  });
+});
+
+/** Ana hosting against the practice bot (on Black), played on to her first turn; `daily` deals today's daily deal. */
+function againstBot(daily = false) {
+  const S = newGame('ABCDE', 'h');
+  addPlayer(S, 'h', 'Ana');
+  let now = Date.now();
+  if (daily) assert.equal(act(S, 'h', { type: 'daily' }, { now }), null);
+  else {
+    assert.equal(act(S, 'h', { type: 'bot', seat: 'B' }), null);
+    assert.equal(act(S, 'h', { type: 'start' }, { now }), null);
+  }
+  for (let i = 0; i < 60 && !(S.phase === 'play' && S.turn === 'R'); i++) {
+    now += 1300;
+    if (S.phase === 'opening' && !S.opening.picks.R) act(S, 'h', { type: 'open', card: S.hands.R[0], col: openingCols(S.board, 'R', S.opening.round)[0] }, { now });
+    else expire(S, now);
+  }
+  return { S, now };
+}
+
+/**
+ * A short finished game, Host on Red against Bo, for the replay's turning points and the recap: the middle
+ * column changes hands three times. Red's 6♥ is a Mistake and its K♥ a Blunder; Black's 9♠ is Good.
+ */
+function turnedGame() {
+  const S = lobby();
+  assert.equal(act(S, 'h', { type: 'start' }), null);
+  const rate = (g, loss, by) => ({ g, loss, by });
+  /** @type {any[]} */
+  const moves = [
+    { seat: null, kind: 'open', cards: { R: '5h', B: '5s' }, cells: [22, 2] },
+    { seat: 'B', kind: 'play', card: '6s', cell: 7, took: null, rate: rate('best', 0, 'b') },
+    { seat: 'R', kind: 'play', card: '6h', cell: 17, took: null, rate: rate('mistake', 4, 'h') },
+    { seat: 'B', kind: 'play', card: '7s', cell: 12, took: null, rate: rate('best', 0, 'b') },
+    { seat: 'R', kind: 'play', card: '8h', cell: 12, took: '7s', rate: rate('best', 0, 'h') },
+    { seat: 'B', kind: 'play', card: '9s', cell: 12, took: '8h', rate: rate('good', 1.5, 'b') },
+    { seat: 'R', kind: 'play', card: '13h', cell: 12, took: '9s', rate: rate('blunder', 6, 'h') },
+  ];
+  S.history = moves.map((m, i) => ({ n: i + 1, ...m }));
+  Object.assign(S, { phase: 'over', turn: null, board: boardAfterMoves(S.history), winner: 'R', reason: 'Red holds 3 spaces to Black’s 2.', final: { R: 'h', B: 'b', names: { R: 'Host', B: 'Bo' } } });
+  return S;
+}
+
+describe('Outrank screens: winner stays on, the daily deal, plans, time banks, Undo and sharing', () => {
+  test('winner stays on: the host turns it on, people watching get in line, and the next in line comes on', () => {
+    const S = lobby();
+    assert.match(draw(S, 'h'), /<select id="stayOn"><option value="0" selected>Off<\/option>/);
+    assert.ok(!draw(S, 'w').includes('data-act="line"'), 'no line while it’s off');
+    assert.equal(act(S, 'h', { type: 'settings', stayOn: true }), null);
+    assert.match(draw(S, 'b'), /<b>Winner stays on:<\/b> on: after each game, the loser’s seat goes to the next person in line\./);
+    assert.match(draw(S, 'b'), /When both run out of cards, most spaces wins\. A tie is a draw\. Then the loser’s seat goes to the next in line\./);
+    assert.match(draw(S, 'w'), /<button class="btn team sm" id="linebtn" data-act="line" data-v="join">Get in line to play<\/button>/);
+    assert.equal(act(S, 'w', { type: 'line', join: true }), null);
+    let html = draw(S, 'w');
+    assert.match(html, /In line: <span class="pn">You<\/span> first\./);
+    assert.match(html, /id="linebtn" data-act="line" data-v="leave">Leave the line/, 'the same id, so the keyboard stays on it');
+    assert.match(draw(S, 'h'), /<span class="pn">Cy<\/span>[^]*?<em>next in line<\/em>/);
+    assert.equal(act(S, 'h', { type: 'start' }), null);
+    assert.match(draw(S, 'w'), /You’re watching\.[^]*<b>Winner stays on\.<\/b>/);
+    assert.equal(act(S, 'b', { type: 'resign' }), null);
+    html = draw(S, 'b');
+    assert.match(html, /<h2>Host wins!<\/h2><p class="lost">You lost\.<\/p>/, 'the result is still Bo’s');
+    assert.match(html, /<b>Winner stays on\.<\/b> Host has won the last game\. Cy takes Black’s seat for the next game\. In line: <span class="pn">You<\/span> first\./);
+  });
+
+  test('the daily deal: a button for the host, no Hint, and a result to compare that names no cards', () => {
+    const L = newGame('ABCDE', 'h');
+    addPlayer(L, 'h', 'Ana');
+    assert.match(draw(L, 'h'), /<button class="btn ghost" data-act="daily">Play today’s daily deal<\/button>/);
+    assert.ok(!draw(lobby(), 'b').includes('data-act="daily"'), 'only the host starts it');
+    const { S } = againstBot(true);
+    let html = draw(S, 'h');
+    assert.ok(!html.includes('data-act="hint"') && !html.includes('id="undo"'), 'no Hint, no Undo');
+    let now = Date.now();
+    for (let i = 0; i < 400 && S.phase !== 'over'; i++) {
+      now += 1300;
+      if (S.phase === 'play' && S.turn === 'R') act(S, 'h', { type: 'discard', card: S.hands.R[0] }, { now });
+      else if (S.phase === 'opening' && !S.opening.picks.R) act(S, 'h', { type: 'open', card: S.hands.R[0], col: openingCols(S.board, 'R', S.opening.round)[0] }, { now });
+      else expire(S, now);
+    }
+    assert.equal(S.phase, 'over');
+    html = draw(S, 'h');
+    assert.match(html, /The daily deal for [^<]+: everyone who plays it today gets these same cards\./);
+    // looked at on a later day, it's that day's deal: it says which day, not "today"
+    const day = new Date(2026, 11, 9, 12).getTime();
+    assert.match(dailyLine('2026-12-09', day), /^The daily deal for [^:]+: everyone who plays it today gets these same cards\.$/);
+    assert.match(dailyLine('2026-12-09', day + 86400000), /^The daily deal from [^:]*9[^:]*: everyone who played it that day got these same cards\.$/);
+    S.daily = '2020-01-02';
+    assert.match(draw(S, 'h'), /<p class="dailytag">The daily deal from [^<]+: everyone who played it that day got these same cards\.<\/p>/, 'a deal from an earlier day');
+    assert.match(html, /data-act="recap">Copy your result<\/button>/);
+    const text = dailyText(viewOf(S, 'h'));
+    const lines = text.split('\n');
+    assert.match(lines[0], /^Outrank daily deal, \S/);
+    assert.match(lines[1], /^(Beat|Lost to|Drew with) the Hard bot, \d+ spaces to \d+\. Accuracy \d+%\.$/);
+    assert.equal(lines.length, 7);
+    assert.ok(lines.slice(2).every((l) => /^[🟥⬛⬜]{5}$/u.test(l)), 'the final board');
+    assert.ok(!/[♥♦♠♣]|\b(?:[2-9]|10|[JQKA])\b(?! spaces)/.test(lines.slice(1).join(' ').replace(/\d+ spaces to \d+|\d+%/g, '')), 'no cards');
+    const r = resultFor(viewOf(S, 'h'));
+    assert.match(r.summary, /^Daily deal \d{4}-\d{2}-\d{2}: Red \d+, Black \d+.* \(practice\)$/);
+    assert.equal(r.practice, true);
+  });
+
+  test('waiting for your turn, a tap on an outlined space plans a card there, and only you see it', () => {
+    const S = playing();
+    const on = S.turn === 'R' ? 'h' : 'b', off = on === 'h' ? 'b' : 'h', seat = S.turn === 'R' ? 'B' : 'R';
+    const card = S.hands[seat].find((c) => legalCells(S.board, seat, rankOf(c)).length);
+    const cell = legalCells(S.board, seat, rankOf(card))[0];
+    state.local.selected = card;
+    let html = draw(S, off);
+    assert.match(html, /Tap an outlined space to plan the [^ ]+ there: it’s played the moment your turn starts/);
+    assert.match(html, new RegExp(`<button class="cell[^"]* plan" data-act="plan" data-spot="${cell}"[^>]*aria-label="Plan to play [^"]+ here as your turn starts`));
+    assert.equal(act(S, off, { type: 'plan', card, cell }), null);
+    html = draw(S, off);
+    // the space by row and column, counted as the board's own labels count them for this player (turned for Black)
+    const n = seat === 'B' ? SIZE * SIZE - 1 - cell : cell;
+    const where = `row ${Math.floor(n / SIZE) + 1}, column ${(n % SIZE) + 1}`;
+    assert.match(html, new RegExp(`<p class="planline"><span><b>Planned:</b> the ${cardLabel(card)} on ${where}, played the moment your turn starts if it still can be\\.`));
+    assert.match(html, new RegExp(`data-spot="${cell}" aria-label="The [^"]+ is planned for here: tap to drop the plan\\. ${where[0].toUpperCase() + where.slice(1)}:`), 'the board’s label for that space says the same');
+    assert.match(html, /data-act="plan" data-v="off">Drop the plan<\/button>/);
+    assert.match(html, /class="pc [rk] ghost planned"/);
+    assert.match(html, new RegExp(`class="hcard[^"]* planned"[^>]*data-card="${card}"`));
+    assert.match(html, /The [^"]+ is planned for here: tap to drop the plan/);
+    for (const id of [on, 'w']) {
+      const theirs = draw(S, id);
+      assert.ok(!theirs.includes('Planned:') && !theirs.includes('ghost planned'), id);
+    }
+    assert.match(moveText(viewOf(S, 'w'), { seat: 'R', kind: 'play', card: '7h', cell: 12, took: null, planned: true }), /^Host played the 7♥, planned ahead\.$/);
+  });
+
+  test('on your turn, a plan waits for your answer to a draw offer, and says so', () => {
+    const S = playing();
+    const on = S.turn === 'R' ? 'h' : 'b', off = on === 'h' ? 'b' : 'h', seat = S.turn === 'R' ? 'B' : 'R';
+    const card = S.hands[seat].find((c) => legalCells(S.board, seat, rankOf(c)).length);
+    const cell = legalCells(S.board, seat, rankOf(card))[0];
+    assert.equal(act(S, off, { type: 'plan', card, cell }), null);
+    assert.equal(act(S, on, { type: 'draw' }), null);
+    assert.equal(act(S, on, { type: 'discard', card: S.hands[S.turn][0] }), null);
+    const html = draw(S, off);
+    assert.match(html, /<h2[^>]*>Your turn<\/h2>/);
+    assert.match(html, new RegExp(`<p class="planline"><span><b>Planned:</b> the ${cardLabel(card)} on row \\d, column \\d\\. It waits for your answer to the draw offer: play on and it’s played, if it still can be\\.`));
+    assert.match(html, /data-act="plan" data-v="off">Drop the plan<\/button>/);
+    assert.match(html, /class="pc [rk] ghost planned"/, 'the planned card shows faintly on its space');
+    assert.match(html, /data-act="draw" data-v="no">Play on<\/button>/);
+  });
+
+  test('with partners, a plan dropped because your partner played there first says so', () => {
+    const S = partnersPlaying();
+    S.turn = 'R';
+    S.board[17] = { card: '7h', seat: 'R', depth: 1, under: [] };
+    S.planGone = { h: { card: '13h', cell: 17 } };
+    assert.match(draw(S, 'h'), /Your planned K♥ wasn’t played: your partner’s 7♥ is on that space now\. Choose again\./);
+    S.board[17] = { card: '14h', seat: 'R', depth: 1, under: [] };
+    assert.match(draw(S, 'h'), /Your planned K♥ wasn’t played: your partner’s A♥ is on that space now\./, 'one it can’t beat');
+    S.board[17] = null;
+    S.board[12] = { card: '7h', seat: 'R', depth: 1, under: [] };
+    S.planGone = { h: { card: '13h', cell: 12 } };
+    assert.match(draw(S, 'h'), /Your planned K♥ wasn’t played: that space doesn’t link back to your home row any more\./);
+  });
+
+  test('a plan that couldn’t be made is explained when your turn comes', () => {
+    const S = playing();
+    S.turn = 'R';
+    const card = S.hands.R[0];
+    S.board[12] = { card: '14s', seat: 'B', depth: 1, under: [] };
+    S.planGone = { h: { card, cell: 12 } };
+    assert.match(draw(S, 'h'), new RegExp(`<p class="planline gone" role="status">Your planned ${cardLabel(card)} wasn’t played: Black’s A♠ is on that space now\\. Choose again\\.</p>`));
+    assert.ok(!draw(S, 'b').includes('planline'));
+  });
+
+  test('the time bank: picked from the clock, and each player’s bank shown, the one on the clock counting down', () => {
+    const S = lobby();
+    assert.equal(act(S, 'h', { type: 'settings', bank: 300 }), null);
+    assert.match(draw(S, 'h'), /<select id="turnTimer">[^]*<option value="b300" selected>Time bank: 5 minutes each<\/option>/);
+    assert.match(draw(S, 'b'), /<b>Time bank:<\/b> 5 minutes each for the whole game, used only while it’s your move\. Once yours is empty, you have 10 seconds a move/);
+    const t0 = Date.now();
+    assert.equal(act(S, 'h', { type: 'start' }, { now: t0 }), null);
+    assert.match(draw(S, 'h', t0), /<span class="bank sR run" data-bank="R"><span class="sw"><\/span>You <b>5:00<\/b><i><\/i><\/span><span class="bank sB run" data-bank="B">/, 'both choose opening cards at once');
+    assert.equal(act(S, 'h', { type: 'open', card: S.hands.R[0] }, { now: t0 }), null);
+    assert.equal(act(S, 'b', { type: 'open', card: S.hands.B[0] }, { now: t0 }), null);
+    if (S.phase !== 'play') return; // a tie on the opening cards: covered by the rules tests
+    const on = S.turn === 'R' ? 'h' : 'b';
+    const html = draw(S, on, S.bankFrom[S.turn] + S.bank[S.turn] + 3000);
+    assert.match(html, new RegExp(`<span class="bank s${S.turn} run grace urgent" data-bank="${S.turn}"><span class="sw"></span>You <b>0:07</b><i> to move</i>`), 'an empty bank: the grace for the move');
+    assert.match(html, /Once it’s empty, you have 10 seconds a move, then your lowest card is discarded\./);
+    const B = { R: { ms: 5000, due: 15000 }, B: { ms: 60000, due: null } };
+    assert.deepEqual(bankShown(B, 'R', 6000), { text: '0:09', running: true, grace: true, urgent: true, due: 9000 });
+    assert.deepEqual(bankShown(B, 'B', 6000), { text: '1:00', running: false, grace: false, urgent: false, due: null });
+  });
+
+  test('against the bot, Undo shows once you’ve moved; not between people', () => {
+    const { S, now } = againstBot();
+    assert.ok(!draw(S, 'h').includes('id="undo"'));
+    assert.equal(act(S, 'h', { type: 'discard', card: S.hands.R[0] }, { now }), null);
+    assert.match(draw(S, 'h'), /<button class="btn ghost" id="undo" data-act="undo" title="Take back your last move, and the bot’s reply">Undo<\/button>/);
+    const P = playing();
+    const on = P.turn === 'R' ? 'h' : 'b';
+    assert.equal(act(P, on, { type: 'discard', card: P.hands[P.turn][0] }), null);
+    assert.ok(!draw(P, on).includes('id="undo"'));
+  });
+
+  test('after a game, the replay jumps to your weakest moves and the biggest swing', () => {
+    const S = turnedGame();
+    const V = viewOf(S, 'h');
+    const leads = leadsOf(V);
+    assert.deepEqual(leads, [0, -1, 0, -1, 1, -1, 1]);
+    const tp = turningPoints(V, leads);
+    assert.deepEqual(tp.weak.map((m) => [m.n, m.grade]), [[7, 'blunder'], [3, 'mistake']]);
+    assert.deepEqual(tp.swing, { n: 5, seat: 'R', by: 2 });
+    assert.deepEqual(turningPoints(viewOf(S, 'b'), leads).weak, [], 'Bo’s worst was Good');
+    assert.equal(turningPoints(viewOf(S, 'w'), leads).weak, null, 'nothing of their own for someone watching');
+    let html = draw(S, 'h');
+    assert.match(html, /<div class="turns" role="group" aria-label="Turning points"><span class="mute">Your weakest moves:<\/span><button class="btn ghost sm" type="button" data-act="jump" data-v="7" aria-label="Move 7, Blunder"><b class="gm g-blunder" aria-hidden="true">\?\?<\/b> Move 7<\/button>/);
+    assert.match(html, /data-act="swing" data-v="5"[^>]*>Biggest swing: move 5<\/button>/);
+    assert.match(draw(S, 'b'), /None of your moves was below Good\./);
+    html = draw(S, 'w');
+    assert.ok(!html.includes('Your weakest') && html.includes('data-act="swing"'));
+  });
+
+  test('a lead chart under the replay: a point for every move to tap, turned over for Black, and said in words', () => {
+    const S = turnedGame();
+    state.local.replay = 3;
+    const html = draw(S, 'h');
+    assert.equal((html.match(/<rect class="hit" data-v="\d+"/g) || []).length, 7, 'a strip for each move, lit under the pointer');
+    assert.match(html, /<rect class="hit" data-v="5"[^>]*><title>Move 5: Red ahead by 1<\/title><\/rect>/);
+    assert.match(html, /<svg viewBox="0 0 300 64" role="img" aria-label="Who was ahead after each move\. Red’s biggest lead: 1 after move 5\. Black’s biggest lead: 1 after move 2\. At the end: Red ahead by 1\. Now showing move 3\." data-act="lead" data-n="7">/, 'the whole chart takes the tap');
+    // a tap goes to the move nearest where it landed, however thin the strips: 7 moves, 48⅓ units apart from x = 5 to 295
+    assert.deepEqual([0, 0.02, 0.09, 0.1, 0.5, 0.85, 0.99, 1].map((f) => leadAt(7, f)), [1, 1, 1, 2, 4, 6, 7, 7]);
+    assert.deepEqual([leadAt(40, 0.49), leadAt(40, 0.51), leadAt(1, 0.5), leadAt(7, NaN)], [20, 21, 1, 1]);
+    assert.match(html, /<div class="leadkey"><span class="sR"><span class="sw"><\/span>Red ahead<\/span><span class="sB">/);
+    const x3 = 5 + (2 * 290) / 6; // the third move, of seven
+    assert.match(html, new RegExp(`<line class="now" x1="${Math.round(x3 * 10) / 10}"`));
+    assert.match(draw(S, 'b'), /<div class="leadkey"><span class="sB"><span class="sw"><\/span>Black ahead<\/span>/, 'Black’s lead goes up for Black');
+    assert.ok(!draw(playing(), 'h').includes('leadchart'), 'not during a game');
+  });
+
+  test('Copy makes a recap for the group chat: the score, accuracy, the final board, and the best and worst moves', () => {
+    const S = turnedGame();
+    const text = recapText(viewOf(S, 'h'));
+    const lines = text.split('\n');
+    assert.equal(lines[0], 'Outrank: Host (Red) beat Bo (Black), 3 spaces to 2.');
+    assert.match(lines[1], /^Accuracy: Host \d+%, Bo \d+%\.$/);
+    assert.equal(lines[3], 'The final board, Black’s home row at the top:');
+    assert.deepEqual(lines.slice(4, 9), ['⬜⬜⬛⬜⬜', '⬜⬜⬛⬜⬜', '⬜⬜🟥⬜⬜', '⬜⬜🟥⬜⬜', '⬜⬜🟥⬜⬜']);
+    assert.equal(lines[10], 'Best move: Host’s 8♥ at move 5, taking Bo’s 7♠, a swing of 2 spaces.');
+    assert.equal(lines[11], 'Worst move: Host’s K♥ at move 7, rated Blunder.');
+    assert.deepEqual(boardSquares(S.board), lines.slice(4, 9));
+    const html = draw(S, 'h');
+    assert.match(html, /<button class="btn ghost" data-act="recap">Copy the game recap<\/button>/);
+    assert.match(html, /<details class="recap" id="recap"><summary id="recapsum">The recap as text<\/summary><pre>Outrank: Host \(Red\) beat Bo \(Black\), 3 spaces to 2\./);
+    state.local.recapOpen = S.gameId;
+    assert.match(draw(S, 'h'), /<details class="recap" id="recap" open>/);
+  });
+
+  test('the help card tells of planning a move, Undo, the daily deal and the replay’s turning points', () => {
+    const html = draw(lobby(), 'b');
+    assert.match(html, /Waiting for your turn\? Pick a card and tap an outlined space to plan it/);
+    assert.match(html, /Undo takes back your last move and the bot’s reply\. The daily deal gives everyone the same cards each day/);
+    assert.match(html, /the replay jumps to your weakest moves and the biggest swing, a chart shows who was ahead/);
+  });
+});
+
+/** Four at the table with partners on: Host and Cy on Red, Bo and Di on Black, Ed watching. */
+function foursome() {
+  const S = newGame('ABCDE', 'h');
+  for (const [id, name] of [['h', 'Host'], ['b', 'Bo'], ['c', 'Cy'], ['d', 'Di'], ['e', 'Ed']]) addPlayer(S, id, name);
+  assert.equal(act(S, 'h', { type: 'settings', partners: true }), null);
+  return S;
+}
+
+/** Partners in play: Red 1 opens with the 5♥ and Black 1 with the 9♠, so Red 2 (Cy) moves first. */
+function partnersPlaying(S = foursome()) {
+  assert.equal(act(S, 'h', { type: 'start' }), null);
+  for (const [c, card] of [['R', '5h'], ['B', '9s']]) {
+    const all = S.decks[c].concat(S.hands[c], S.hands[c + '2']).filter((x) => x !== card);
+    S.hands[c] = [card, all.pop(), all.pop()];
+    S.hands[c + '2'] = [all.pop(), all.pop(), all.pop()];
+    S.decks[c] = all;
+  }
+  for (const [id, card] of [[S.players.h.seat === 'R' ? 'h' : 'b', '5h'], [S.players.b.seat === 'B' ? 'b' : 'h', '9s']]) assert.equal(act(S, id, { type: 'open', card }), null);
+  assert.equal(S.turn, 'R2');
+  return S;
+}
+
+/** A partners game played out: Red plays its first card that can go anywhere, Black only discards. */
+function partnersFinished() {
+  const S = partnersPlaying();
+  for (let i = 0; i < 300 && S.phase !== 'over'; i++) {
+    const spot = S.turn, c = spot[0], id = Object.keys(S.players).find((k) => S.players[k].seat === c && !!S.players[k].slot === spot.length > 1);
+    const card = c === 'R' && S.hands[spot].find((x) => legalCells(S.board, c, rankOf(x)).length);
+    assert.equal(act(S, id, card ? { type: 'play', card, cell: legalCells(S.board, c, rankOf(card))[0] } : { type: 'discard', card: S.hands[spot][0] }), null);
+  }
+  assert.equal(S.phase, 'over');
+  return S;
+}
+
+describe('Outrank screens: partners', () => {
+  test('the waiting room has four seats, what each does, and the host’s Players setting and Change partners', () => {
+    const S = foursome();
+    const html = draw(S, 'h');
+    assert.match(html, /<select id="players"><option value="2">2<\/option><option value="4" selected>4, as partners<\/option><\/select>/);
+    const seats = [...html.matchAll(/<div class="seat s([RB])"><h3><span class="sw"><\/span>([^<]+)<\/h3><p class="mute role">([^<]+)<\/p>/g)].map((m) => m.slice(1));
+    assert.deepEqual(seats, [['R', 'Red 1', 'Places the opening card'], ['B', 'Black 1', 'Places the opening card'], ['R', 'Red 2', 'Moves first if the color starts'], ['B', 'Black 2', 'Moves first if the color starts']]);
+    assert.match(html, /<div class="seats four">/);
+    assert.match(html, /data-act="partners"[^>]*>Change partners<\/button>/);
+    assert.match(html, /The first four people play, two to a color; anyone else can watch\./);
+    assert.match(draw(S, 'e'), /<b>Players:<\/b> four, as partners: two to a color, each with their own three cards/);
+    assert.equal(act(S, 'd', { type: 'seat', seat: null }), null);
+    const open = draw(S, 'e');
+    assert.match(open, /data-act="seat" data-seat="B2">Play Black 2<\/button>/);
+    assert.match(draw(S, 'h'), /All four seats need a player online\./);
+    assert.ok(!draw(S, 'h').includes('data-act="daily"'), 'the daily deal is for two players');
+  });
+
+  test('during play, the header names both partners and marks whose turn it is, and the order of turns says who’s next', () => {
+    const S = partnersPlaying();
+    const html = draw(S, 'e');
+    // each name a span of its own, so on a phone each goes on its own line (see styles.css) and neither is cut short
+    assert.match(html, /<div class="score sR turn">[\s\S]*?<span class="sname two"><b>Red<\/b> <small><span>Host<\/span><span class="sep"> · <\/span><span class="on" title="Red 2, to play">Cy<\/span><\/small><\/span>/);
+    assert.match(html, /<div class="score sB">[\s\S]*?<small><span>Bo<\/span><span class="sep"> · <\/span><span>Di<\/span><\/small>/);
+    assert.match(draw(lobby(), 'w'), /<span class="sname"><b>Red<\/b> <small>Host<\/small><\/span>/, 'one name: as it was');
+    // the order of turns, each with how many cards they hold
+    const order = [...html.matchAll(/<li class="s([RB])[^"]*" title="([^"]+)"><span class="sw"><\/span><span class="pn">([^<]+)<\/span><small class="held" title="(\d) cards? in hand">[^]*?<\/small>(?:<em>([^<]+)<\/em>)?<\/li>/g)].map((m) => m.slice(1).filter(Boolean));
+    assert.deepEqual(order, [['R', 'Red 2', 'Cy', '3', 'to play'], ['B', 'Black 2', 'Di', '3', 'next'], ['R', 'Red 1', 'Host', '3'], ['B', 'Black 1', 'Bo', '3']]);
+    assert.match(html, /<small class="held" title="3 cards in hand"><span class="or-sr">holding <\/span>3<span class="or-sr"> cards,<\/span><\/small>/);
+    assert.match(html, /<span class="pn">Bo<\/span><small class="held" title="3 cards in hand"><span class="or-sr">holding <\/span>3<span class="or-sr"> cards<\/span><\/small><\/li>/, 'no comma when nothing follows');
+    assert.ok(!html.includes('class="otime'), 'no time bank, no times');
+    assert.match(html, /<h2>Red to play<\/h2><p class="mute">Cy \(Red 2\) is choosing a card\.<\/p>/);
+    assert.match(draw(S, 'c'), /<h2[^>]*>Your turn<\/h2>/);
+    assert.match(draw(S, 'h'), /Waiting for your partner Cy to play\./);
+    assert.match(draw(S, 'b'), /<h2>Cy’s turn<\/h2><p class="mute">.*Waiting for Cy to play\./);
+    const side = draw(S, 'e');
+    assert.match(side, /<span class="pn">Cy<\/span>\s*<em class="hl">to play<\/em>/);
+    assert.match(side, /<span class="pn">Di<\/span>\s*<em>next<\/em>/);
+  });
+
+  test('a second partner waits through the opening, holding their own hand', () => {
+    const S = foursome();
+    assert.equal(act(S, 'h', { type: 'start' }), null);
+    const html = draw(S, 'c');
+    assert.match(html, /Host places Red’s opening card\. If Red’s is the lower card, you make the first move, from your own hand: nobody else sees it, your partner included\./);
+    assert.equal((html.match(/<button class="hcard[^"]*"[^>]* disabled/g) || []).length, 3, 'their cards, not to be picked yet');
+    assert.ok(!html.includes('data-act="hint"') && !html.includes('data-act="open"'));
+    assert.equal(keysLive(viewOf(S, 'c')), false);
+    assert.equal(pickLive(viewOf(S, 'c')), false);
+  });
+
+  test('a draw offer is for both partners: the other side sees who offered it, and either can answer', () => {
+    const S = partnersPlaying();
+    assert.equal(act(S, 'c', { type: 'draw' }), null);
+    assert.match(draw(S, 'b'), /<b>Cy \(Red\) offers a draw, for their side\.<\/b> Accept it and the game ends level; play on and it’s turned down\. Either of you can answer\./);
+    assert.match(draw(S, 'h'), /Your partner Cy offered a draw, for you both\. Waiting for Bo and Di to answer\./);
+    assert.match(draw(S, 'h'), /title="Give up this game for you and your partner: the other side wins"/);
+  });
+
+  test('a player out of cards is told their turns are skipped, and the others see it', () => {
+    const S = partnersPlaying();
+    S.decks.R = [];
+    S.hands.R = [];
+    assert.equal(act(S, 'c', { type: 'discard', card: S.hands.R2[0] }), null);
+    assert.match(draw(S, 'h'), /You’re out of cards, so your turns are skipped\. Waiting for Di to play\./);
+    const html = draw(S, 'e');
+    assert.match(html, /<li class="sR out" title="Red 1"><span class="sw"><\/span><span class="pn">Host<\/span><small class="held" title="0 cards in hand">[^]*?<\/small><em>out of cards<\/em><\/li>/);
+    assert.match(html, /<span class="pn">Host<\/span>[^<]*(?:<em>[^<]*<\/em>\s*)*<em>out of cards<\/em>/);
+  });
+
+  test('each of the four has a time bank, shown in their pill in the order of turns, not in a row of its own', () => {
+    const S = foursome();
+    assert.equal(act(S, 'h', { type: 'settings', bank: 300 }), null);
+    partnersPlaying(S);
+    let html = draw(S, 'd');
+    const banks = [...html.matchAll(/data-bank="(\w+)"/g)].map((m) => m[1]);
+    assert.deepEqual(banks, ['R2', 'B2', 'R', 'B'], 'once each, from the player on turn');
+    assert.match(html, /<li class="sR now" title="Red 2"><span class="sw"><\/span><span class="pn">Cy<\/span><small class="held"[^>]*>[^]*?<\/small><span class="otime" data-bank="R2" title="Time bank"><b>5:00<\/b><i class="or-sr"><\/i><\/span><em>to play<\/em><\/li>/);
+    assert.ok(!html.includes('class="bank ') && !html.includes('class="clock banks"'), 'no row of banks, and no note for someone not on the clock');
+    html = draw(S, 'c');
+    assert.match(html, /<p class="clock banks"><small>Your time bank runs only while it’s your move\./, 'the note, for the player on the clock');
+    // in grace: red, and "to move" for screen readers
+    const due = S.bankFrom.R2 + S.bank.R2 + 3000;
+    assert.match(draw(S, 'e', due), /<span class="otime grace urgent" data-bank="R2" title="Time bank"><b>0:07<\/b><i class="or-sr"> to move<\/i><\/span>/);
+    // looking back through the game, the order of turns isn't shown: the banks have their row there
+    assert.equal(act(S, 'c', { type: 'discard', card: S.hands.R2[0] }), null);
+    state.local.catchup = 1;
+    html = draw(S, 'd');
+    assert.match(html, /<h2>The game so far<\/h2>/);
+    assert.deepEqual([...html.matchAll(/class="bank [^"]*" data-bank="(\w+)"/g)].map((m) => m[1]), ['B2', 'R', 'B', 'R2'], 'your own first');
+  });
+
+  test('after the game: the winning pair, a row of grades for each player, and a recap naming both sides', () => {
+    const S = partnersFinished();
+    assert.match(draw(S, 'e'), /<h2>Host and Cy win!<\/h2>/);
+    assert.match(draw(S, 'c'), /<h2>You win!<\/h2>/);
+    assert.match(draw(S, 'd'), /<p class="lost">You lost\.<\/p>/);
+    // a row for each player with rated moves, named with their place
+    const rows = [...draw(S, 'e').matchAll(/<li class="s([RB])"><span class="sw"><\/span><span class="pn">(\w+)<\/span> <small class="mute">([^<]+)<\/small>/g)].map((m) => m.slice(1).join(' '));
+    assert.ok(rows.includes('R Host Red 1') && rows.includes('R Cy Red 2'), rows.join(', '));
+    const text = recapText(viewOf(S, 'e'));
+    assert.match(text, /^Outrank: Host & Cy \(Red\) beat Bo & Di \(Black\), \d+ spaces to \d+\./);
+    assert.match(text, /\nAccuracy: (Host|Cy) \d+%/);
+    const r = resultFor(viewOf(S, 'c'));
+    assert.deepEqual([r.outcome, r.players, r.winners], ['won', ['Host', 'Cy', 'Bo', 'Di'], ['Host', 'Cy']]);
+    assert.equal(resultFor(viewOf(S, 'b')).outcome, 'lost');
+  });
+
+  test('a partners match shows each side’s two names, and Hint works for a player with a bot partner', () => {
+    const S = foursome();
+    assert.equal(act(S, 'h', { type: 'settings', bestOf: 3 }), null);
+    partnersPlaying(S);
+    assert.match(draw(S, 'e'), /<span class="pips"/);
+    assert.equal(act(S, 'h', { type: 'resign' }), null);
+    assert.match(draw(S, 'e'), /<b>Best of 3:<\/b> <span class="pn">Host and Cy<\/span> <b>0<\/b> · <span class="pn">Bo and Di<\/span> <b>1<\/b>\./);
+    assert.match(draw(S, 'c'), /<span class="pn">Host and You<\/span>/);
+    // a bot partner: the game is practice, and Hint is what the bot would do in your seat, from your own hand
+    const T = foursome();
+    assert.equal(act(T, 'c', { type: 'seat', seat: null }), null);
+    assert.equal(act(T, 'h', { type: 'bot', seat: 'R2' }), null);
+    assert.equal(act(T, 'h', { type: 'start' }), null);
+    for (let i = 0; i < 40 && !(T.phase === 'play' && T.turn === 'R'); i++) {
+      if (T.phase === 'opening') {
+        for (const [c, id] of [['R', 'h'], ['B', 'b']]) if (T.phase === 'opening' && !T.opening.picks[c]) act(T, id, { type: 'open', card: T.hands[c][0], col: openingCols(T.board, c, T.opening.round)[0] });
+      } else if (T.turn === 'R2') expire(T, T.deadline);
+      else act(T, T.turn === 'B' ? 'b' : 'd', { type: 'discard', card: T.hands[T.turn][0] });
+    }
+    assert.deepEqual([T.phase, T.turn, T.practice], ['play', 'R', true]);
+    const h = hintFor(viewOf(T, 'h'));
+    assert.ok(h && T.hands.R.includes(h.card), 'the hint is a card from your own hand');
+    assert.match(draw(T, 'h'), /data-act="hint"/);
+    assert.ok(!draw(T, 'h').includes('id="undo"'), 'no Undo with partners');
+  });
+
+  test('a doctored view can’t put a bad count, order of turns or offerer on the page', () => {
+    const S = partnersPlaying();
+    assert.equal(act(S, 'c', { type: 'draw' }), null);
+    const v = cleanView({ ...JSON.parse(JSON.stringify(viewFor(S, 'b'))), holds: { R: '<b>', R2: 99, X: 1 }, order: ['R', 'R', 'B', 'B2'], drawOffer: { seat: 'R', declined: false, by: 'nobody' } });
+    assert.deepEqual([v.holds, v.order, 'by' in v.drawOffer], [{ R: 0, R2: 3 }, null, false]);
+    assert.doesNotThrow(() => draw(S, 'b', Date.now(), (w) => ({ ...w, holds: 'x', order: 'x', turnAt: 'Q', upNext: '<i>' })));
+  });
+
+  test('the help card tells of partners', () => {
+    assert.match(draw(lobby(), 'b'), /With four players, partners share a color: each has their own three cards, drawn from the color’s half deck, and nobody sees their partner’s\./);
+    assert.match(draw(foursome(), 'b'), /With partners, the lower opening card’s Red 2 or Black 2 moves first, then the other color’s, then the two who placed the opening cards, and round again\./);
+    assert.match(draw(foursome(), 'b'), /When both colors run out of cards, most spaces wins\./);
   });
 });

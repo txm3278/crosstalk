@@ -1,0 +1,275 @@
+// The picture of a finished game, to save or post in a group chat: the final score, both teams' players
+// and words, how each team did at naming the other's, and the game's best clue. What it shows comes
+// from cardContent() in ui.js. cardLayout() works out where everything goes, as a list of shapes and
+// lines of text, without the page, so the tests can check it in Node; drawCard() paints that list on a
+// canvas, and makeCardFile() and shareFile() turn it into a picture and share or save it, in the browser.
+
+export const CARD_WIDTH = 1080;
+const PAD = 64; // around the edge
+const GAP = 28; // between the blocks
+const INSET = 30; // inside a block
+
+// The site's colours (base.css, styles.css), on the night-time background, which reads well in any chat app.
+export const CARD_COLORS = {
+  bg: '#141019', panel: '#1e1828', ink: '#f6f1ff', mute: '#aba1bd', sun: '#ffcf3f', window: '#120e19', dark: '#1b1526', draw: '#342a45',
+  A: '#ff5a44', B: '#3b63ff', Aink: '#2b0c07', Bink: '#ffffff',
+};
+
+const DISPLAY = '"Saira Stencil One", Impact, "Arial Narrow Bold", sans-serif';
+const BODY = '"Instrument Sans", system-ui, -apple-system, "Segoe UI", sans-serif';
+export const CARD_FONTS = {
+  brand: `400 56px ${DISPLAY}`,
+  headline: `400 92px ${DISPLAY}`,
+  team: `400 50px ${DISPLAY}`,
+  digit: `400 40px ${DISPLAY}`,
+  body: `500 30px ${BODY}`,
+  word: `700 30px ${BODY}`,
+  clue: `700 36px ${BODY}`,
+  small: `600 26px ${BODY}`,
+};
+/** The size of a font in px, from its description. */
+const px = (font) => +/(\d+)px/.exec(font)[1];
+/** The distance from one line of text to the next. */
+const lineHeight = (font) => Math.round(px(font) * 1.3);
+
+/**
+ * `text` cut short with an ellipsis, if it's wider than `max` in `font`. `measure(text, font)` is its width in px.
+ * @param {(text: string, font: string) => number} measure
+ */
+export function fitText(text, font, max, measure) {
+  if (measure(text, font) <= max) return text;
+  const chars = [...text];
+  while (chars.length && measure(chars.join('').trimEnd() + '…', font) > max) chars.pop();
+  return chars.join('').trimEnd() + '…';
+}
+
+/**
+ * `text` broken into lines no wider than `max`, at most `most` of them (the last cut short if it must be).
+ * A word too long for a line on its own is cut short too.
+ * @param {(text: string, font: string) => number} measure
+ */
+export function wrapText(text, font, max, measure, most = 4) {
+  const lines = [];
+  let line = '';
+  for (const word of String(text).split(/\s+/).filter(Boolean)) {
+    const next = line ? `${line} ${word}` : word;
+    if (measure(next, font) <= max || !line) line = next;
+    else {
+      lines.push(line);
+      line = word;
+    }
+  }
+  if (line) lines.push(line);
+  if (lines.length > most) {
+    lines.length = most;
+    lines[most - 1] += ' …';
+  }
+  return lines.map((l) => fitText(l, font, max, measure));
+}
+
+/**
+ * `font` made smaller, down to `least` px, until `text` fits in `max`: a long word stays whole rather than
+ * being cut short, as far as it can. `measure(text, font)` is its width in px.
+ * @param {(text: string, font: string) => number} measure
+ */
+export function shrinkFont(text, font, max, measure, least) {
+  const size = px(font);
+  const wide = measure(text, font);
+  if (wide <= max) return font;
+  // text gets narrower in step with its size, near enough: start there, and go down a pixel at a time
+  let n = Math.max(least, Math.min(size - 1, Math.floor((size * max) / wide)));
+  let f = font.replace(/\d+px/, `${n}px`);
+  while (n > least && measure(text, f) > max) f = font.replace(/\d+px/, `${--n}px`);
+  return f;
+}
+
+/**
+ * Names as one list, "Pat, Sam, Jo", in at most `most` lines of `max` px; a list too long for that ends
+ * "and 3 more", rather than being cut short part way through a name.
+ * @param {(text: string, font: string) => number} measure
+ */
+export function namesList(names, font, max, measure, most) {
+  const fits = (s) => wrapText(s, font, max, measure, Infinity).length <= most;
+  const all = names.join(', ');
+  if (fits(all)) return all;
+  for (let n = names.length - 1; n > 0; n--) {
+    const s = `${names.slice(0, n).join(', ')} and ${names.length - n} more`;
+    if (fits(s)) return s;
+  }
+  return `${names.length} players`;
+}
+
+/**
+ * @typedef {{ type: 'rect', x: number, y: number, w: number, h: number, r: number, fill: string }} RectOp
+ * @typedef {{ type: 'text', text: string, x: number, y: number, max: number, font: string, fill: string, align: 'left' | 'right' | 'center' }} TextOp
+ *   (y is the text's baseline; max is the width it was fitted to)
+ * @typedef {{ width: number, height: number, ops: (RectOp | TextOp)[] }} CardLayout
+ */
+
+/**
+ * Where everything on the card goes, from top to bottom: the name of the game and the room, the result in
+ * the winners' colour, a column for each team (score, players, the four words, how they did at naming the
+ * other team's), the best clue, and where to play. The height follows from what's on it.
+ * @param {ReturnType<typeof import('./ui.js').cardContent>} c
+ * @param {(text: string, font: string) => number} measure the width of a text in a font, in px
+ * @returns {CardLayout}
+ */
+export function cardLayout(c, measure) {
+  const C = CARD_COLORS, F = CARD_FONTS;
+  /** @type {(RectOp | TextOp)[]} */
+  const ops = [];
+  const inner = CARD_WIDTH - 2 * PAD;
+  const rect = (x, y, w, h, r, fill) => ops.push({ type: 'rect', x, y, w, h, r, fill });
+  const text = (s, x, y, max, font, fill, align = /** @type {'left' | 'right' | 'center'} */ ('left')) =>
+    ops.push({ type: 'text', text: fitText(s, font, max, measure), x, y, max, font, fill, align });
+  /** Lines of wrapped text from y (the top of the first line); returns the y below them. */
+  const lines = (s, x, y, max, font, fill, most = 4) => {
+    for (const l of wrapText(s, font, max, measure, most)) {
+      y += lineHeight(font);
+      text(l, x, y - Math.round(lineHeight(font) * 0.25), max, font, fill);
+    }
+    return y;
+  };
+
+  // the name of the game, in the two teams' colours, and which room and game this was
+  let y = PAD;
+  const half = measure('CROSS', F.brand);
+  text('CROSS', PAD, y + px(F.brand), half + 1, F.brand, C.A);
+  text('TALK', PAD + half, y + px(F.brand), measure('TALK', F.brand) + 1, F.brand, C.B);
+  const brandEnd = PAD + half + measure('TALK', F.brand) + 24;
+  text(`Room ${c.room} · game ${c.gameNo}`, CARD_WIDTH - PAD, y + px(F.brand) - 6, CARD_WIDTH - PAD - brandEnd, F.small, C.mute, 'right');
+  y += px(F.brand) + GAP + 8;
+
+  // the result, in the winners' colour
+  const bannerTop = y;
+  const ink = c.winner ? C[c.winner + 'ink'] : C.ink;
+  const bannerOps = ops.length;
+  let by = bannerTop + INSET + px(F.headline);
+  text(c.headline, PAD + INSET, by, inner - 2 * INSET, F.headline, ink);
+  by += 12;
+  if (c.reason) by = lines(c.reason, PAD + INSET, by, inner - 2 * INSET, F.body, ink, 3);
+  const bannerH = by + INSET - bannerTop;
+  ops.splice(bannerOps, 0, { type: 'rect', x: PAD, y: bannerTop, w: inner, h: bannerH, r: 28, fill: c.winner ? C[c.winner] : C.draw });
+  y = bannerTop + bannerH + GAP;
+
+  // a column for each team; both as tall as the taller one
+  const colW = (inner - GAP) / 2;
+  const colTop = y;
+  const colOps = ops.length;
+  let colBottom = colTop;
+  c.teams.forEach((T, n) => {
+    const x = PAD + n * (colW + GAP) + INSET;
+    const w = colW - 2 * INSET;
+    let cy = colTop + INSET + px(F.team);
+    text(T.name, x, cy, w, F.team, C[T.t]);
+    cy += 14;
+    cy = lines(`${T.intercepts} intercept${T.intercepts === 1 ? '' : 's'} · ${T.fumbles} fumble${T.fumbles === 1 ? '' : 's'}`, x, cy, w, F.small, C.mute, 1);
+    cy = lines(T.players.length ? namesList(T.players, F.small, w, measure, 3) : 'Nobody', x, cy + 4, w, F.small, C.ink, 3);
+    cy += 18;
+    const key = 60;
+    (T.words || ['?', '?', '?', '?']).forEach((word, i) => {
+      rect(x, cy, key, key, 14, C[T.t]);
+      text(String(i + 1), x + key / 2, cy + key / 2 + px(F.digit) * 0.36, key - 8, F.digit, C[T.t + 'ink'], 'center');
+      rect(x + key + 12, cy, w - key - 12, key, 12, C.window);
+      // a long word (a team's own, up to 24 letters) in a smaller size, so it fits whole
+      const shown = String(word).toUpperCase(), room = w - key - 12 - 20;
+      const font = shrinkFont(shown, F.word, room, measure, 16);
+      text(shown, x + key + 12 + (w - key - 12) / 2, cy + key / 2 + px(font) * 0.36, room, font, T.words ? C.ink : C.mute, 'center');
+      cy += key + 12;
+    });
+    if (!T.words) cy = lines('Not revealed yet', x, cy, w, F.small, C.mute, 2);
+    if (T.named) cy = lines(T.named, x, cy + 4, w, F.small, C.sun, 2);
+    colBottom = Math.max(colBottom, cy + INSET - 12);
+  });
+  const colH = colBottom - colTop;
+  ops.splice(colOps, 0, ...c.teams.map((T, n) => /** @type {RectOp} */ ({ type: 'rect', x: PAD + n * (colW + GAP), y: colTop, w: colW, h: colH, r: 28, fill: C.panel })));
+  y = colBottom + GAP;
+
+  // the game's best clue
+  if (c.best) {
+    const top = y;
+    const at = ops.length;
+    let cy = top + INSET + px(F.small);
+    text(c.best.label.toUpperCase(), PAD + INSET, cy, inner - 2 * INSET, F.small, C.dark);
+    cy = lines(c.best.text, PAD + INSET, cy + 8, inner - 2 * INSET, F.clue, C.dark, 3);
+    const h = cy + INSET - top;
+    ops.splice(at, 0, { type: 'rect', x: PAD, y: top, w: inner, h, r: 24, fill: C.sun });
+    y = top + h + GAP;
+  }
+
+  // where to play
+  text('Game Night · txm3278.github.io/game-night', CARD_WIDTH / 2, y + px(F.small), inner, F.small, C.mute, 'center');
+  y += px(F.small) + PAD;
+  ops.unshift({ type: 'rect', x: 0, y: 0, w: CARD_WIDTH, h: y, r: 0, fill: C.bg });
+  return { width: CARD_WIDTH, height: Math.ceil(y), ops };
+}
+
+/** Paints a card's layout on a canvas's 2D context, the size of the layout. @param {CanvasRenderingContext2D} ctx @param {CardLayout} layout */
+export function drawCard(ctx, layout) {
+  ctx.textBaseline = 'alphabetic';
+  for (const op of layout.ops) {
+    ctx.fillStyle = op.fill;
+    if (op.type === 'rect') {
+      ctx.beginPath();
+      if (op.r && typeof ctx.roundRect === 'function') ctx.roundRect(op.x, op.y, op.w, op.h, op.r);
+      else ctx.rect(op.x, op.y, op.w, op.h);
+      ctx.fill();
+    } else {
+      ctx.font = op.font;
+      ctx.textAlign = op.align;
+      ctx.fillText(op.text, op.x, op.y);
+    }
+  }
+}
+
+/**
+ * The card as a PNG file called `name`, in the browser. The page's fonts are loaded first, so the card
+ * looks like the game (a font that won't load falls back to the next in its list).
+ * @param {ReturnType<typeof import('./ui.js').cardContent>} content @returns {Promise<File>}
+ */
+export async function makeCardFile(content, name) {
+  if (document.fonts?.load) await Promise.all(Object.values(CARD_FONTS).map((f) => document.fonts.load(f).catch(() => null)));
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  const measure = (s, font) => {
+    ctx.font = font;
+    return ctx.measureText(s).width;
+  };
+  const layout = cardLayout(content, measure);
+  canvas.width = layout.width; // resizing a canvas clears it, and its settings: so before drawing
+  canvas.height = layout.height;
+  drawCard(ctx, layout);
+  const blob = await new Promise((done) => {
+    canvas.toBlob(done, 'image/png');
+  });
+  if (!blob) throw new Error('The picture couldn’t be made.');
+  return new File([blob], name, { type: 'image/png' });
+}
+
+/**
+ * Shares a picture through the device's share sheet (the Web Share API with files: most phones, some
+ * computers), or else saves it as a download. Returns 'shared', 'cancelled' (the share sheet was shut)
+ * or 'saved'. A browser that won't share it (say, because preparing it took too long after the tap)
+ * saves it instead.
+ * @param {File} file
+ */
+export async function shareFile(file, title) {
+  if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title });
+      return 'shared';
+    } catch (e) {
+      if (e?.name === 'AbortError') return 'cancelled';
+    }
+  }
+  const url = URL.createObjectURL(file);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = file.name;
+  a.hidden = true;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+  return 'saved';
+}

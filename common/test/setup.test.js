@@ -1,12 +1,17 @@
 // Tests for a game's page as setup.js runs it (startPage: the first page, joining, the heads-up before
-// the room moves, staying behind, reactions), and for dom.js's rules about redrawing it. They run on a
-// small stand-in for the page (common/testing/fake-dom.js), connected through the stand-in for PeerJS.
+// the room moves, staying behind, reactions, and between games the dock: the vote for what's next,
+// tonight's standings going from room to room, and the switch for notifications), and for dom.js's rules
+// about redrawing it. They run on a small stand-in for the page (common/testing/fake-dom.js), connected
+// through the stand-in for PeerJS.
 import { resetNetwork, Peer, switchTab } from '../testing/fake-peer.js'; // also a stand-in for the browser's storage
 import { test, describe, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { installDom, event, h } from '../testing/fake-dom.js';
 import { startPage } from '../setup.js';
-import { hideHeadsUp, headsUpShown } from '../overlays.js';
+import { hideHeadsUp, headsUpShown, dockShown, standingsOpen } from '../overlays.js';
+import * as hostNet from '../net.js'; // the copy setup.js runs
+import { noteResult, sawItEnd } from '../records.js';
+import { moveRoomBox } from '../games.js';
 import { keysFor, noteMovedOn } from '../storage.js';
 import { codeIn } from '../page.js';
 import { holdWhileBusy, rememberFocus, restoreFocus, PRESS_MAX } from '../dom.js';
@@ -20,6 +25,11 @@ const tick = (ms) => {
 };
 /** Lets the page's start-up (it waits for the rest of the game's main.js) run. */
 const loaded = () => Promise.resolve();
+/** Lets what a click started without waiting (asking the browser about notifications) finish. */
+const settled = () =>
+  new Promise((r) => {
+    setImmediate(r);
+  });
 const ORIGIN = 'https://example.test';
 
 let win = {}; // the window's own listeners: hashchange, pagehide
@@ -311,6 +321,327 @@ describe('reactions', () => {
     assert.equal(doc.body.classList.contains('reactrest'), false);
     tap();
     assert.equal(doc.body.classList.contains('reactrest'), false);
+  });
+});
+
+describe('between games', () => {
+  /** The finished game in a view, as a game's page notes it (Outrank's own does the same, from its view). @returns {import('../records.js').Result} */
+  const resultIn = (v) => ({
+    game: 'outrank/', key: `${v.room}:${v.gameId}`, room: v.room, outcome: 'won', summary: '',
+    players: [v.final.names.R, v.final.names.B], winners: v.winner === 'draw' ? [] : [v.final.names[v.winner]],
+  });
+  /** This tab hosting room ROOMA as Ana, its page noting each game it sees end, and Pat playing in another browser. */
+  async function hosting() {
+    setUp();
+    wasIn('ROOMA', true);
+    const page = start({
+      onView(before, after) {
+        page.views.push(after);
+        if (sawItEnd(before, after)) noteResult(resultIn(after));
+      },
+    });
+    await loaded();
+    tick(10);
+    const pat = { net: await import(`../net.js?copy=${++copies}`), view: null, nights: [], counts: [] };
+    pat.net.init({
+      game: outrank, idPrefix: 'outrank-v1-', keys: keysFor('pat-'),
+      onUpdate(p) {
+        if ('view' in p) pat.view = p.view;
+      },
+      onNight: (n) => pat.nights.push(n),
+      onVotes: (v) => pat.counts.push(v),
+    });
+    pat.net.join({ cid: 'pattoken0001', name: 'Pat', room: null, host: false }, 'ROOMA');
+    tick(30);
+    return { page, pat };
+  }
+  let starts = 0;
+  /** The host starts a game. Each start is told apart, so net.js doesn't take one as the second click of a double click. */
+  const startGame = () => {
+    hostNet.send({ type: 'start', n: ++starts });
+    tick(10);
+  };
+  /** A game in the room, which Pat resigns. */
+  function playOne(pat) {
+    startGame();
+    pat.net.send({ type: 'resign', n: starts });
+    tick(10);
+  }
+  const voteFor = (game) => $(`.dock [data-vote="${game}"]`);
+  afterEach(() => {
+    delete /** @type {any} */ (globalThis).Notification;
+  });
+
+  test('after a game, “What next?” asks everyone, and the host sees the count beside the buttons to move', async () => {
+    const { page, pat } = await hosting();
+    assert.equal(dockShown(), false, 'nothing in the waiting room before a game');
+    playOne(pat);
+    assert.equal(page.state.view.phase, 'over');
+    assert.ok(dockShown());
+    assert.equal(voteFor('outrank/').textContent, 'Same again', 'this game first');
+    assert.equal(voteFor('crosstalk/').textContent, 'Crosstalk');
+    pat.net.vote('crosstalk/');
+    tick(300);
+    assert.equal(voteFor('crosstalk/').getAttribute('aria-label'), 'Crosstalk: 1 vote');
+    assert.match(voteFor('crosstalk/').textContent, /^Crosstalk1$/, 'its count by its name');
+    assert.match(moveRoomBox('outrank/', null), /Votes for what’s next: Crosstalk 1/);
+    voteFor('outrank/').click();
+    assert.equal(voteFor('outrank/').getAttribute('aria-pressed'), 'true');
+    tick(300);
+    assert.deepEqual(pat.counts.at(-1), { 'crosstalk/': 1, 'outrank/': 1 });
+    voteFor('outrank/').click(); // again: taken back
+    tick(300);
+    assert.equal(voteFor('outrank/').getAttribute('aria-pressed'), 'false');
+    assert.deepEqual(pat.counts.at(-1), { 'crosstalk/': 1 });
+    // the next game starts: the dock goes, and the vote is over
+    startGame();
+    tick(300);
+    assert.equal(dockShown(), false);
+    assert.deepEqual(pat.counts.at(-1), {});
+  });
+
+  test('the vote can be put away, its button keeping focus close by, and it’s back for the next result', async () => {
+    const { pat } = await hosting();
+    playOne(pat);
+    $('.dock .dk-shut').click();
+    assert.equal($('.dock .dk-vote').hidden, true);
+    const again = $('.dock [data-dock=vote]');
+    assert.equal(again.hidden, false);
+    assert.equal(doc.activeElement, again, 'focus on the button that brings it back');
+    again.click();
+    assert.equal($('.dock .dk-vote').hidden, false);
+    assert.equal(doc.activeElement, voteFor('outrank/'));
+    $('.dock .dk-shut').click();
+    playOne(pat);
+    assert.equal($('.dock .dk-vote').hidden, false, 'a new result asks again');
+  });
+
+  test('the vote slides in as a result arrives, but not for someone who arrives on the result', async () => {
+    // Ana hosts in another browser; this tab is Pat's
+    const ana = await import(`../net.js?copy=${++copies}`);
+    ana.init({ game: outrank, idPrefix: 'outrank-v1-', keys: keysFor('ana-') });
+    ana.host({ cid: 'anatoken0001', name: 'Ana', room: null, host: true }, 'ROOMA', false);
+    tick(10);
+    setUp();
+    wasIn('ROOMA', false);
+    let page = start();
+    await loaded();
+    tick(30);
+    ana.send({ type: 'start', n: ++starts });
+    tick(10);
+    hostNet.send({ type: 'resign', n: starts });
+    tick(10);
+    assert.equal(page.state.view.phase, 'over');
+    assert.ok($('.dock .dk-vote').classList.contains('in'));
+    tick(500);
+    assert.ok(!$('.dock .dk-vote').classList.contains('in'), 'once');
+    ana.vote('crosstalk/');
+    voteFor('whereabouts/').click();
+    tick(300);
+    // Pat's page, reloaded on the result screen: everything it knew goes with it
+    hostNet.stepOut();
+    setUp();
+    wasIn('ROOMA', false);
+    page = start();
+    await loaded();
+    tick(50);
+    assert.equal(page.state.view.phase, 'over');
+    assert.ok(dockShown());
+    assert.ok(!$('.dock .dk-vote').classList.contains('in'));
+    assert.equal(voteFor('crosstalk/').getAttribute('aria-label'), 'Crosstalk: 1 vote', 'the count as it is');
+    assert.equal(voteFor('whereabouts/').getAttribute('aria-pressed'), 'true', 'Pat’s own vote, as the host has it');
+    voteFor('whereabouts/').click(); // taken back
+    tick(300);
+    assert.equal(voteFor('whereabouts/').getAttribute('aria-label'), 'Whereabouts: 0 votes');
+  });
+
+  test('a vote tapped too often waits a moment, and says so', async () => {
+    const { pat } = await hosting();
+    playOne(pat);
+    for (let i = 0; i < hostNet.VOTE_MAX; i++) voteFor('crosstalk/').click();
+    assert.equal(voteFor('crosstalk/').getAttribute('aria-pressed'), 'false', 'tapped an even number of times');
+    voteFor('crosstalk/').click();
+    assert.equal(voteFor('crosstalk/').getAttribute('aria-pressed'), 'false', 'not this time');
+    assert.match($('#toast').textContent, /Wait a moment before you vote again/);
+    tick(hostNet.VOTE_WINDOW);
+    voteFor('crosstalk/').click();
+    assert.equal(voteFor('crosstalk/').getAttribute('aria-pressed'), 'true');
+  });
+
+  test('alone with the practice bot, nobody is asked what next', async () => {
+    setUp();
+    wasIn('ROOMA', true);
+    const page = start();
+    await loaded();
+    tick(10);
+    hostNet.send({ type: 'bot', seat: 'B' });
+    startGame();
+    hostNet.send({ type: 'resign', n: starts });
+    tick(10);
+    assert.equal(page.state.view.phase, 'over');
+    assert.equal(dockShown(), false, 'no vote, and a practice game isn’t in the standings');
+  });
+
+  test('back in the waiting room after a result, the votes are gone: from the host’s box at once, and from everyone’s count', async () => {
+    const { pat } = await hosting();
+    playOne(pat);
+    pat.net.vote('crosstalk/');
+    tick(300);
+    assert.match(moveRoomBox('outrank/', null), /Votes for what’s next: Crosstalk 1/);
+    hostNet.send({ type: 'reset' });
+    assert.doesNotMatch(moveRoomBox('outrank/', null), /nextvotes/, 'the box drawn with the waiting room has none');
+    tick(300);
+    assert.deepEqual(pat.counts.at(-1), {});
+  });
+
+  test('the heads-up takes the dock’s place, and if the move is called off the dock is back', async () => {
+    const { pat } = await hosting();
+    playOne(pat);
+    $('#game').append(h('button', { 'data-act': 'move-game', 'data-game': 'crosstalk/' }));
+    $('[data-act=move-game]').click();
+    tick(500);
+    $('[data-act=move-game]').click();
+    assert.ok(headsUpShown());
+    assert.equal(dockShown(), false);
+    $('.headsup button').click(); // Call it off
+    assert.ok(dockShown());
+  });
+
+  test('tonight’s standings: the host’s page adds each game, everyone sees them, and they go along to the next game', async () => {
+    const { pat } = await hosting();
+    assert.equal(pat.nights.at(-1) ?? null, null);
+    playOne(pat);
+    assert.deepEqual(pat.nights.at(-1), {
+      games: { 'outrank/': 1 }, rows: [{ name: 'Ana', played: 1, won: 1, drawn: 0 }, { name: 'Pat', played: 1, won: 0, drawn: 0 }],
+    });
+    const button = $('.dock [data-dock=standings]');
+    assert.equal(button.hidden, false);
+    button.click();
+    assert.ok(standingsOpen());
+    const rows = doc.querySelectorAll('.nightdlg tbody tr').map((tr) => tr.textContent);
+    assert.deepEqual(rows, ['Ana (you)11', 'Pat01']);
+    assert.equal($('.nightdlg p').textContent, '1 game: Outrank 1');
+    $('.nightdlg .btn').click();
+    assert.equal(standingsOpen(), false);
+    assert.equal(doc.activeElement, $('.dock [data-dock=standings]'), 'focus back on its button');
+    // the host takes everyone to Crosstalk, where a new room opens with the night so far
+    $('#game').append(h('button', { 'data-act': 'move-game', 'data-game': 'crosstalk/' }));
+    $('[data-act=move-game]').click();
+    tick(500);
+    $('[data-act=move-game]').click();
+    tick(6500);
+    const go = JSON.parse(window.sessionStorage.getItem('gn-go'));
+    assert.deepEqual(go.night.games, { 'outrank/': 1 });
+    setUp({ path: '/game-night/crosstalk/', hash: '#' + go.room });
+    start(asCrosstalk);
+    await loaded();
+    tick(20);
+    assert.ok(dockShown(), 'in the new waiting room, with the standings');
+    $('.dock [data-dock=standings]').click();
+    assert.deepEqual(doc.querySelectorAll('.nightdlg tbody tr').map((tr) => tr.textContent), ['Ana (you)11', 'Pat01']);
+    const saved = JSON.parse(window.localStorage.getItem('ct-host-' + go.room));
+    assert.deepEqual(saved.night.games, { 'outrank/': 1 }, 'kept with the new room');
+  });
+
+  test('where the browser has notifications, the first page and the dock have a switch for them, which asks only when switched on', async () => {
+    let asked = 0;
+    /** @type {any} */ (globalThis).Notification = class {
+      static permission = 'default';
+      static requestPermission() {
+        asked++;
+        this.permission = 'granted';
+        return Promise.resolve('granted');
+      }
+    };
+    setUp();
+    start();
+    await loaded();
+    const b = $('#notifyme');
+    assert.ok(b, 'on the first page');
+    assert.equal(b.getAttribute('aria-pressed'), 'false');
+    assert.equal(asked, 0, 'not asked just for opening the page');
+    b.click();
+    await settled();
+    assert.equal(asked, 1);
+    assert.equal(b.getAttribute('aria-pressed'), 'true');
+    assert.match($('#toast').textContent, /notification when it’s your turn/);
+    assert.equal(window.localStorage.getItem('gn-notify'), 'true');
+    b.click();
+    await settled();
+    assert.equal(b.getAttribute('aria-pressed'), 'false');
+    assert.equal(asked, 1);
+  });
+
+  test('in a room, the switch for notifications is in the dock between games, and away during a game', async () => {
+    /** @type {any} */ (globalThis).Notification = class {
+      static permission = 'granted';
+      static requestPermission = () => Promise.resolve('granted');
+    };
+    window.localStorage.setItem('gn-notify', 'true');
+    const { pat } = await hosting();
+    const b = $('.dock [data-dock=notify]');
+    assert.ok(dockShown(), 'in the waiting room');
+    assert.equal(b.hidden, false);
+    assert.equal(b.getAttribute('aria-pressed'), 'true');
+    startGame();
+    assert.equal(dockShown(), false);
+    pat.net.send({ type: 'resign', n: starts });
+    tick(10);
+    assert.ok(dockShown());
+    b.click();
+    await settled();
+    assert.equal(b.getAttribute('aria-pressed'), 'false', 'switched off from the dock');
+  });
+
+  test('the room moving to another game takes away a notification from the room it left', async () => {
+    const N = class {
+      static permission = 'granted';
+      static requestPermission = () => Promise.resolve('granted');
+      constructor(title) {
+        Object.assign(this, { title, closed: false });
+      }
+      close() {
+        this.closed = true;
+      }
+    };
+    /** @type {any} */ (globalThis).Notification = N;
+    window.localStorage.setItem('gn-notify', 'true');
+    const { pat } = await hosting();
+    playOne(pat);
+    const { notify } = await import('../notify.js');
+    await notify('● Rematch?', { hidden: true }); // shown while the host's page was out of sight
+    $('#game').append(h('button', { 'data-act': 'move-game', 'data-game': 'crosstalk/' }));
+    $('[data-act=move-game]').click();
+    tick(500);
+    $('[data-act=move-game]').click();
+    let shown = null;
+    N.prototype.close = function () {
+      shown = this;
+      this.closed = true;
+    };
+    tick(6500);
+    assert.equal(loc.went.length, 1, 'gone to the new room');
+    assert.equal(shown?.title, 'Rematch?', 'a tap on it would have opened the room that went');
+  });
+
+  test('a browser that refuses notifications says so, and one without them shows no switch', async () => {
+    /** @type {any} */ (globalThis).Notification = class {
+      static permission = 'denied';
+      static requestPermission = () => Promise.resolve('denied');
+    };
+    setUp();
+    start();
+    await loaded();
+    assert.match($('.notifyme small').textContent, /blocks notifications/);
+    $('#notifyme').click();
+    await settled();
+    assert.match($('#toast').textContent, /allow them in its settings/);
+    assert.equal($('#notifyme').getAttribute('aria-pressed'), 'false');
+    delete /** @type {any} */ (globalThis).Notification;
+    setUp();
+    start();
+    await loaded();
+    assert.equal($('#notifyme'), null);
   });
 });
 

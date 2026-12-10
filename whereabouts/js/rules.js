@@ -1,0 +1,876 @@
+// Whereabouts game rules. Pure functions with no DOM or network access, so they
+// run the same way in the host's browser and in the Node tests.
+//
+// Each round the host's browser picks a place and secretly makes one player the
+// outsider. Everyone else sees the place and a role there; the outsider sees only
+// the list of places that could be in play. Players take turns asking each other
+// about the place, and either side can end the round early: the group by
+// accusing someone (every vote must be yes), the outsider by naming the place.
+// When the clock runs out, everyone votes for who they think it is.
+//
+// viewFor() keeps the round's secrets: it never tells the outsider the place,
+// never tells anyone else who the outsider is before the round's result (or the
+// moment a vote catches them), and never shows a vote before it's counted.
+//
+// To add a new action: add a handler to ACTIONS below (return an error string to
+// refuse it), send it from the page with net.send({ type: 'yourAction', ... }),
+// and cover it in test/rules.test.js.
+import { PACKS, DEFAULT_PACKS } from './places.js';
+import { claimStatsRow } from '../../common/scoreboard.js';
+
+export const MAX_PLAYERS = 16; // in the room, people watching included
+export const MIN_SEATS = 3; // players a round needs
+export const MAX_SEATS = 10; // players in a round: anyone else watches
+export const MINUTE_CHOICES = [3, 5, 8, 10]; // the round's clock
+export const ROUND_CHOICES = [3, 5, 8, 10]; // rounds in a game
+export const VOTE_SECS = 45; // to vote on an accusation
+export const FINAL_SECS = 60; // to vote when the round's time is up
+export const LAST_SECS = 45; // for a caught outsider's last guess at the place
+// A round's points: the outsider scores more for a win than each member of the group does, and
+// whoever made an accusation that caught the outsider scores a bonus on top.
+export const POINTS = { outsider: 3, group: 1, accuser: 1 };
+export const TAKEOVER_AFTER = 20000; // ms someone must be gone before others can do without them
+export const NUDGE_AFTER = 30000; // ms the asker has before anyone can nudge them
+export const NUDGE_EVERY = 20000; // ms between nudges
+export const PASS_AFTER = 90000; // ms the asker can hold the turn before the host can pass it on
+export const NEXT_AFTER = 10000; // ms a round's result is up before anyone who played it, not just the host, can move on
+export const MIN_LIST = 12; // the fewest places on the list: with fewer left that haven't come up tonight, all are back
+export const CHAT_MAX = 80; // messages kept
+export const LOG_MAX = 60; // questions kept for a round
+export const STATE_VERSION = 1; // bump if the saved state's shape changes incompatibly
+// The phases of a round, while it's on: questions, an accusation's vote, the vote when time's up,
+// and a caught outsider's last guess.
+export const LIVE = ['play', 'accuse', 'final', 'last'];
+export const PHASES = ['lobby', ...LIVE, 'reveal', 'over'];
+// How a round ended. The outsider wins after framed, named, escaped and stolen; the group after
+// caught, wrong and cornered; nobody scores a round the host called off (void).
+export const ENDS = ['caught', 'framed', 'named', 'wrong', 'escaped', 'stolen', 'cornered', 'void'];
+const OUTSIDER_WINS = ['framed', 'named', 'escaped', 'stolen'];
+
+export const rnd = (n) => Math.floor(Math.random() * n);
+
+/** A shuffled copy of a list. */
+export function shuffled(list) {
+  const a = list.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = rnd(i + 1);
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+/** Collapse whitespace, trim and cap the length. Applied to every string a player sends; anything else becomes ''. */
+export const clean = (s, max) => (typeof s === 'string' || typeof s === 'number' ? String(s) : '').replace(/\s+/g, ' ').trim().slice(0, max);
+const has = (o, k) => !!o && Object.hasOwn(o, k);
+const secs = (ms) => Math.ceil(ms / 1000);
+
+// ---------------------------------------------------------------- settings
+
+// withRoles: everyone but the outsider gets a role at the place as well as the place itself.
+export const defaultSettings = () => ({ packs: DEFAULT_PACKS.slice(), minutes: 8, rounds: 5, withRoles: true });
+
+/** Every place a game with these settings can pick from: [{ name, roles, pack }]. */
+export function placePool(settings) {
+  return settings.packs.flatMap((id) => (has(PACKS, id) ? PACKS[id].places.map((p) => ({ ...p, pack: id })) : []));
+}
+
+/**
+ * The settings `a` asks for ({ packs, minutes, rounds, withRoles }, any of them) on top of `current`:
+ * the new settings, or why they can't be used.
+ */
+export function changeSettings(current, a) {
+  const next = { ...current };
+  if (a.packs !== undefined) {
+    // a pack's id must be a string: has() would take ['town'] for 'town'
+    if (!Array.isArray(a.packs) || a.packs.some((id) => typeof id !== 'string' || !has(PACKS, id))) return 'Unknown place pack.';
+    if (!a.packs.length) return 'Pick at least one pack of places.';
+    next.packs = [...new Set(a.packs)];
+  }
+  if (a.minutes !== undefined) {
+    if (!MINUTE_CHOICES.includes(a.minutes)) return `Pick ${MINUTE_CHOICES.join(', ').replace(/, (\d+)$/, ' or $1')} minutes.`;
+    next.minutes = a.minutes;
+  }
+  if (a.rounds !== undefined) {
+    if (!ROUND_CHOICES.includes(a.rounds)) return `Pick ${ROUND_CHOICES.join(', ').replace(/, (\d+)$/, ' or $1')} rounds.`;
+    next.rounds = a.rounds;
+  }
+  if (a.withRoles !== undefined) {
+    if (typeof a.withRoles !== 'boolean') return 'Unknown setting.';
+    next.withRoles = a.withRoles;
+  }
+  return next;
+}
+
+/**
+ * Sets up a new room with the settings its host used last time, as saved in their browser:
+ * { packs, minutes, rounds, withRoles }. Anything that no longer works (a pack since removed, say)
+ * stays at the default.
+ */
+export function useSavedSettings(S, saved) {
+  if (!saved || typeof saved !== 'object') return S;
+  for (const f of ['packs', 'minutes', 'rounds', 'withRoles']) {
+    if (saved[f] === undefined) continue;
+    const next = changeSettings(S.settings, { [f]: f === 'packs' && Array.isArray(saved.packs) ? saved.packs.filter((id) => typeof id === 'string' && has(PACKS, id)) : saved[f] });
+    if (typeof next !== 'string') S.settings = next;
+  }
+  return S;
+}
+
+// ---------------------------------------------------------------- state
+
+// Tonight's scoreboard: kept across games in the same room until the host clears it.
+const newStats = () => ({ games: 0, players: {} });
+const noNudge = () => ({ n: 0, by: null, at: null });
+
+export function newGame(room, hostId) {
+  return {
+    v: STATE_VERSION,
+    room,
+    host: hostId,
+    phase: 'lobby', // lobby → play ⇄ accuse → (final → last) → reveal → play … → over
+    seq: 0, // orders players, and numbers chat messages and questions
+    players: {}, // id → { name, plays (wants to play, rather than watch), online, seq }
+    settings: defaultSettings(),
+    gameNo: 0, // games started in this room, so each has a number
+    round: 0, // this game's round, from 1; a round the host called off doesn't count
+    R: null, // the round in hand (see startRound), until the game ends
+    history: [], // this game's finished rounds: { r, place, outsider, name, end, by, target, guess, winner, left }
+    score: {}, // this game's points: id → { name, pts, asOut, outWon, catches }
+    used: [], // places dealt in this room tonight, so later rounds deal others (kept from game to game)
+    deadline: null, // whichever clock runs out next, for the network code (see expire)
+    ends: null, // when the round's clock runs out (host clock, ms), while it's running
+    left: null, // ms left on the round's clock while it's stopped (paused, or during a vote)
+    paused: false, // the host stopped the round's clock: it stays stopped until they start it again
+    voteEnds: null, // when the vote on (or a caught outsider's last guess) closes
+    revealAt: null, // when the round's result came up
+    winners: [], // after a game: who has the most points
+    chat: [],
+    stats: newStats(),
+    recorded: false, // this game is on the scoreboard
+  };
+}
+
+/** Fills in fields added since a saved game was written, so older saves still load. */
+export function normalizeState(S) {
+  S.settings = { ...defaultSettings(), ...(S.settings || {}) };
+  S.stats = S.stats || newStats();
+  if (!S.stats.players) S.stats.players = {};
+  if (!Array.isArray(S.history)) S.history = [];
+  if (!S.score || typeof S.score !== 'object') S.score = {};
+  if (!Array.isArray(S.used)) S.used = [];
+  if (!Array.isArray(S.winners)) S.winners = [];
+  if (!Array.isArray(S.chat)) S.chat = [];
+  for (const k of ['deadline', 'ends', 'left', 'voteEnds', 'revealAt', 'R']) if (S[k] === undefined) S[k] = null;
+  if (typeof S.paused !== 'boolean') S.paused = false;
+  if (typeof S.recorded !== 'boolean') S.recorded = S.phase === 'over';
+  if (typeof S.seq !== 'number') S.seq = 0;
+  for (const p of Object.values(S.players || {})) if (typeof p.plays !== 'boolean') p.plays = true;
+  for (const m of S.chat) if (!m.n) m.n = ++S.seq;
+  if (S.R && (!S.R.sameAs || typeof S.R.sameAs !== 'object')) S.R.sameAs = {};
+  return S;
+}
+
+/** Moves the game's timestamps onto another browser's clock (after a host hand-off), or past the time the room was closed (a host reopening a saved room). */
+export function shiftClock(S, ms) {
+  for (const k of ['deadline', 'ends', 'voteEnds', 'revealAt']) if (S[k]) S[k] += ms;
+  const R = S.R;
+  if (R) {
+    if (R.q?.at) R.q.at += ms;
+    if (R.nudge?.at) R.nudge.at += ms;
+    if (R.vote?.at) R.vote.at += ms;
+  }
+  for (const m of S.chat) m.ts += ms;
+}
+
+/**
+ * Whether an offline player can be dropped to make room: anyone between rounds or games, or anyone not
+ * in the round being played. Someone in it keeps their place: they may come back to it.
+ */
+export const removable = (S, id) => !LIVE.includes(S.phase) || !S.R?.ids.includes(id);
+
+const bySeq = (S) => (a, b) => S.players[a].seq - S.players[b].seq;
+
+/** Who'd play if a round started now: up to MAX_SEATS online players who want to play, in the order they came. */
+export function lineUp(S) {
+  return Object.keys(S.players).filter((id) => S.players[id].plays && S.players[id].online).sort(bySeq(S)).slice(0, MAX_SEATS);
+}
+
+/** Adds a player. They play if there's room for them, otherwise they watch; mid-round, they join from the next one. */
+export function addPlayer(S, id, name) {
+  const playing = Object.keys(S.players).filter((x) => S.players[x].plays && S.players[x].online).length;
+  S.players[id] = { name: clean(name, 20) || 'Player', plays: playing < MAX_SEATS, online: true, seq: ++S.seq };
+  claimStatsRow(S.stats.players, S.players, id); // someone back as a new player keeps their row
+  const had = Object.keys(S.score);
+  claimStatsRow(S.score, S.players, id); // and their points in this game
+  // Mid-round, the row may have come from someone still in the round under their old id. What they
+  // score in it goes to the same row (see scoreRow), so nobody ends up with two.
+  const from = had.find((k) => !has(S.score, k));
+  if (from && LIVE.includes(S.phase) && S.R) S.R.sameAs[from] = id;
+}
+
+/** A player's name, or for someone in the round who has since left the room, the name they had in it. */
+const nameOf = (S, id) => (has(S.players, id) ? S.players[id].name : S.R?.names[id] || 'Someone');
+
+// ---------------------------------------------------------------- the clocks
+
+/** Ms left on the round's clock. */
+export const roundLeft = (S, now) => (S.ends != null ? Math.max(0, S.ends - now) : (S.left ?? 0));
+
+/** Stops the round's clock (a pause, or a vote), keeping the time that's left. */
+function stopClock(S, now) {
+  if (S.ends == null) return;
+  S.left = Math.max(0, S.ends - now);
+  S.ends = null;
+}
+
+/** Starts the round's clock again, unless the host has it paused. */
+function runClock(S, now) {
+  if (S.paused || S.ends != null || S.left == null) return;
+  S.ends = now + S.left;
+  S.left = null;
+}
+
+/** The clock the network code waits for: the round's during questions, otherwise the vote's (or last guess's). */
+function setDeadline(S) {
+  S.deadline = S.phase === 'play' ? S.ends : LIVE.includes(S.phase) ? S.voteEnds : null;
+}
+
+// ---------------------------------------------------------------- flow
+
+/** Why a round can't be dealt now, or null. */
+function cantDeal(S) {
+  if (lineUp(S).length < MIN_SEATS) return `A round needs ${MIN_SEATS} players online. Wait for someone to join or come back.`;
+  if (!placePool(S.settings).length) return 'Pick a pack of places first.';
+  return null;
+}
+
+/** Starts a new game, or changes nothing if a round can't be dealt (so a finished game's result stays up). */
+function startGame(S, now) {
+  const why = cantDeal(S);
+  if (why) return why;
+  S.gameNo++;
+  Object.assign(S, { round: 0, history: [], score: {}, winners: [], recorded: false });
+  return startRound(S, now, 1);
+}
+
+/**
+ * Deals a new round, numbered `number`: the players (see lineUp), a place none of tonight's rounds
+ * had (while at least MIN_LIST are left that way), the outsider, and everyone else's role. A random
+ * player asks first. Returns why it can't start, or null.
+ */
+function startRound(S, now, number) {
+  const why = cantDeal(S);
+  if (why) return why;
+  const ids = lineUp(S);
+  const pool = placePool(S.settings);
+  let fresh = pool.filter((p) => !S.used.includes(p.name));
+  if (fresh.length < MIN_LIST) {
+    // the list starts again, but without last round's place, so it can't come straight back
+    const last = S.used[S.used.length - 1];
+    S.used = last ? [last] : [];
+    fresh = pool.filter((p) => p.name !== last);
+    if (!fresh.length) fresh = pool;
+  }
+  const spot = fresh[rnd(fresh.length)];
+  S.used.push(spot.name);
+  const outsider = ids[rnd(ids.length)];
+  const roles = {};
+  const deck = shuffled(spot.roles);
+  shuffled(ids.filter((id) => id !== outsider)).forEach((id, i) => {
+    roles[id] = S.settings.withRoles ? deck[i % deck.length] : '';
+  });
+  S.round = number;
+  S.R = {
+    ids, // the players in this round, in the order they came
+    names: Object.fromEntries(ids.map((id) => [id, S.players[id].name])), // for the result, if someone leaves
+    place: spot.name,
+    list: fresh.map((p) => p.name).sort((a, b) => a.localeCompare(b)), // every place that could be in play
+    outsider,
+    roles, // everyone but the outsider: id → role ('' with roles off)
+    q: { from: null, to: ids[rnd(ids.length)], at: now }, // to: who asks next; from: who just asked them, so can't be asked back
+    log: [], // the round's questions: { n, from, to }
+    nudge: noNudge(), // nudges for the asker: { n, by (who sent the latest), at }
+    accused: {}, // who has made their accusation this round: id → true
+    vote: null, // the accusation being voted on: { by, target, votes: id → true | false, at }
+    accusations: [], // accusations voted on so far: { by, target, yes, no, none, passed }
+    final: null, // the vote when time's up: { votes: id → id, counted }
+    end: null, // how the round ended (ENDS), and then:
+    by: null, // who made the accusation that ended it
+    target: null, // … and who it accused
+    guess: null, // the place the outsider named
+    winner: null, // 'outsider' | 'group' | null (called off)
+    gains: {}, // points this round: id → points
+    left: 0, // ms left on the round's clock as it ended
+    sameAs: {}, // someone in the round whose points row a newcomer under the same name took: id → their id
+  };
+  for (const id of ids) scoreRow(S, id);
+  Object.assign(S, { phase: 'play', paused: false, ends: now + S.settings.minutes * 60000, left: null, voteEnds: null, revealAt: null });
+  setDeadline(S);
+  return null;
+}
+
+/**
+ * A player's points in this game, created on first use. Keeps the name they had. For someone in the
+ * round whose row went to a newcomer under the same name (addPlayer), it's that row.
+ */
+function scoreRow(S, id) {
+  for (let i = 0; i < 20 && S.R && has(S.R.sameAs, id); i++) id = S.R.sameAs[id];
+  if (!has(S.score, id)) S.score[id] = { name: '', pts: 0, asOut: 0, outWon: 0, catches: 0 };
+  const row = S.score[id];
+  row.name = nameOf(S, id);
+  return row;
+}
+
+/**
+ * Ends the round: how (one of ENDS), and who scores what. `by` and `target`: who made the accusation
+ * that ended it, and who it accused; `guess`: the place the outsider named.
+ */
+function endRound(S, end, now, { by = null, target = null, guess = null } = {}) {
+  const R = S.R;
+  R.end = end;
+  R.by = by;
+  R.target = target;
+  R.guess = guess;
+  R.left = roundLeft(S, now);
+  R.vote = null;
+  R.winner = end === 'void' ? null : OUTSIDER_WINS.includes(end) ? 'outsider' : 'group';
+  R.gains = {};
+  if (R.winner === 'outsider') R.gains[R.outsider] = POINTS.outsider;
+  else if (R.winner === 'group') {
+    for (const id of R.ids) if (id !== R.outsider) R.gains[id] = POINTS.group;
+    if (end === 'caught' && by) R.gains[by] += POINTS.accuser;
+  }
+  if (end !== 'void') {
+    for (const id of R.ids) scoreRow(S, id).pts += R.gains[id] || 0;
+    const out = scoreRow(S, R.outsider);
+    out.asOut++;
+    if (R.winner === 'outsider') out.outWon++;
+    if (end === 'caught' && by) scoreRow(S, by).catches++;
+    // a round called off isn't one of the game's rounds: the next takes its number
+    S.history.push({ r: S.round, place: R.place, outsider: R.outsider, name: nameOf(S, R.outsider), end, by, target, guess, winner: R.winner, left: R.left });
+  }
+  Object.assign(S, { phase: 'reveal', ends: null, left: null, voteEnds: null, paused: false, revealAt: now });
+  setDeadline(S);
+}
+
+/** The round's time is up: everyone votes for who they think the outsider is. */
+function timeUp(S, now) {
+  S.ends = null;
+  S.left = 0;
+  S.R.final = { votes: {}, counted: false };
+  S.phase = 'final';
+  S.voteEnds = now + FINAL_SECS * 1000;
+  setDeadline(S);
+}
+
+/**
+ * Whether a player is away: gone TAKEOVER_AFTER at least, or left on purpose (net.js marks that
+ * offlineAt 0), or no longer in the room. A blip, or the few seconds after a host reloads, doesn't count.
+ */
+const away = (S, id, now) => {
+  const p = S.players[id];
+  return !p || (!p.online && now - (p.offlineAt ?? 0) >= TAKEOVER_AFTER);
+};
+
+/** Whether everyone who can vote has: each of `voters` voted, or is away. The vote's clock settles the rest. */
+const allIn = (S, voters, votes, now) => voters.every((id) => has(votes, id) || away(S, id, now));
+
+/** Who votes on an accusation: everyone in the round but the accused. */
+const votersOn = (R) => R.ids.filter((id) => id !== R.vote.target);
+
+/**
+ * Counts an accusation's votes. It takes every vote: any no, or anyone who didn't vote and isn't away
+ * (see away), and play carries on. Someone away doesn't hold it up, but it takes two yeses at least
+ * (with two voters or more), so one player can't catch someone alone while the others are gone.
+ */
+function countAccusation(S, now) {
+  const R = S.R;
+  const V = R.vote;
+  const voters = votersOn(R);
+  const yes = voters.filter((id) => V.votes[id] === true);
+  const no = voters.filter((id) => V.votes[id] === false);
+  const none = voters.filter((id) => !has(V.votes, id));
+  const passed = !no.length && none.every((id) => away(S, id, now)) && yes.length >= Math.min(2, voters.length);
+  R.accusations.push({ by: V.by, target: V.target, yes, no, none, passed });
+  R.vote = null;
+  S.voteEnds = null;
+  if (passed) return endRound(S, V.target === R.outsider ? 'caught' : 'framed', now, { by: V.by, target: V.target });
+  S.phase = 'play';
+  runClock(S, now);
+  setDeadline(S);
+}
+
+/**
+ * Counts the vote when time's up. If the outsider alone has the most votes, they're caught, but get one
+ * last guess at the place; anything else (a tie at the top, someone else on top, no votes) and they win.
+ */
+function countFinal(S, now) {
+  const R = S.R;
+  const n = {};
+  for (const id of R.ids) {
+    const t = R.final.votes[id];
+    if (t) n[t] = (n[t] || 0) + 1;
+  }
+  const top = Math.max(0, ...Object.values(n));
+  const leaders = Object.keys(n).filter((t) => n[t] === top);
+  R.final.counted = true;
+  if (top > 0 && leaders.length === 1 && leaders[0] === R.outsider) {
+    if (away(S, R.outsider, now)) return endRound(S, 'cornered', now); // nobody to make the last guess
+    S.phase = 'last';
+    S.voteEnds = now + LAST_SECS * 1000;
+    S.deadline = lastLook(S, now);
+    return;
+  }
+  endRound(S, 'escaped', now);
+}
+
+/**
+ * During a caught outsider's last guess, when the host looks again: when their time runs out, or once
+ * they've been gone TAKEOVER_AFTER (then the group wins, rather than everyone waiting out the clock).
+ * Nothing tells the rules when someone drops out, so while the outsider is here it looks again every
+ * TAKEOVER_AFTER, which still ends it on time if they go in between.
+ */
+function lastLook(S, now) {
+  const p = S.players[S.R.outsider];
+  const gone = p && !p.online ? (p.offlineAt ?? 0) + TAKEOVER_AFTER : now + TAKEOVER_AFTER;
+  return Math.min(S.voteEnds, gone);
+}
+
+/**
+ * The host calls this once S.deadline has passed: the round's time is up, a vote closes, or a caught
+ * outsider has run out of time for their last guess, or gone (the group wins). Returns true if anything
+ * changed.
+ */
+export function expire(S, now = Date.now()) {
+  if (!S.deadline || now < S.deadline) return false;
+  if (S.phase === 'play') timeUp(S, now);
+  else if (S.phase === 'accuse') countAccusation(S, now);
+  else if (S.phase === 'final') countFinal(S, now);
+  else if (S.phase === 'last') {
+    if (now < S.voteEnds && !away(S, S.R.outsider, now)) {
+      S.deadline = lastLook(S, now); // still here, or only just gone: look again later
+      return false;
+    }
+    endRound(S, 'cornered', now);
+  } else S.deadline = null;
+  return true;
+}
+
+/** After the last round: the most points wins, and a tie shares the win. Goes on the scoreboard once. */
+function finishGame(S) {
+  S.phase = 'over';
+  S.R = null;
+  const ids = Object.keys(S.score);
+  const top = Math.max(0, ...ids.map((id) => S.score[id].pts));
+  S.winners = ids.filter((id) => S.score[id].pts === top);
+  recordGame(S);
+}
+
+/** A player's row on tonight's scoreboard, created on first use. */
+function statsFor(S, id) {
+  const all = S.stats.players;
+  if (!has(all, id)) all[id] = { name: '', played: 0, won: 0, total: 0, asOut: 0, outWon: 0, catches: 0 };
+  return all[id];
+}
+
+function recordGame(S) {
+  if (S.recorded) return;
+  S.recorded = true;
+  S.stats.games++;
+  for (const id of Object.keys(S.score)) {
+    const row = S.score[id];
+    const st = statsFor(S, id);
+    st.name = has(S.players, id) ? S.players[id].name : row.name;
+    st.played++;
+    if (S.winners.includes(id)) st.won++;
+    st.total += row.pts;
+    st.asOut += row.asOut;
+    st.outWon += row.outWon;
+    st.catches += row.catches;
+  }
+}
+
+/** Ends the game in hand, which then doesn't count, and goes back to the waiting room. */
+function clearGame(S) {
+  Object.assign(S, { phase: 'lobby', round: 0, R: null, history: [], score: {}, winners: [], deadline: null, ends: null, left: null, paused: false, voteEnds: null, revealAt: null });
+}
+
+// ---------------------------------------------------------------- waits
+
+/**
+ * Ms until anyone in the round can take the asker's turn (0 = now), or null while the asker is
+ * connected. They must have been gone TAKEOVER_AFTER, so a blip (or a host reload) doesn't count.
+ */
+export function takeWait(S, now) {
+  const p = S.players[S.R.q.to];
+  if (p?.online) return null;
+  return p ? Math.max(0, TAKEOVER_AFTER - (now - (p.offlineAt ?? 0))) : 0;
+}
+
+/**
+ * Ms until the host can call off the round (0 = now), or null while everyone in it is connected: once
+ * someone in it has been gone TAKEOVER_AFTER. It doesn't say whether that's the outsider: that would
+ * give them away.
+ */
+export function awayWait(S, now) {
+  let wait = null;
+  for (const id of S.R.ids) {
+    const p = S.players[id];
+    if (p?.online) continue;
+    const w = p ? Math.max(0, TAKEOVER_AFTER - (now - (p.offlineAt ?? 0))) : 0;
+    wait = wait === null ? w : Math.min(wait, w);
+  }
+  return wait;
+}
+
+/** Ms until the asker can be nudged (again): NUDGE_AFTER from their turn's start, NUDGE_EVERY from the last nudge. */
+const nudgeWait = (S, now) => Math.max(0, S.R.q.at + NUDGE_AFTER - now, S.R.nudge.at != null ? S.R.nudge.at + NUDGE_EVERY - now : 0);
+
+/** Ms until the host can pass the asker's turn on (0 = now): PASS_AFTER from their turn's start. */
+const passWait = (S, now) => Math.max(0, S.R.q.at + PASS_AFTER - now);
+
+/** Who a turn passed on goes to: the next player online after the asker, in the round's order, or null. */
+export function nextAsker(S) {
+  const R = S.R;
+  const at = R.ids.indexOf(R.q.to);
+  const after = [...R.ids.slice(at + 1), ...R.ids.slice(0, at + 1)];
+  return after.find((id) => id !== R.q.to && S.players[id]?.online) ?? null;
+}
+
+/**
+ * Who the asker `id` may ask: anyone else in the round who's online, except whoever just asked them,
+ * unless nobody else is there.
+ */
+export function askable(S, id) {
+  const R = S.R;
+  const here = R.ids.filter((x) => x !== id && S.players[x]?.online);
+  const others = here.filter((x) => x !== R.q.from);
+  return others.length ? others : here;
+}
+
+// ---------------------------------------------------------------- actions
+
+// Each handler gets (S, action, ctx) and returns an error string to refuse, or nothing to accept.
+// ctx = { id, p, R, phase, isHost, inRound, now }: the acting player's id and record, the round in hand,
+// the phase, whether they host, whether they're playing this round, and the time.
+const ACTIONS = {
+  // Play in the rounds, or watch them: { play: true | false }. Mid-round it counts from the next round.
+  seat(S, a, { id, p }) {
+    if (typeof a.play !== 'boolean') return 'Unknown choice.';
+    if (a.play && !p.plays && Object.keys(S.players).filter((x) => x !== id && S.players[x].plays && S.players[x].online).length >= MAX_SEATS) {
+      return `All ${MAX_SEATS} places are taken, so you’re watching for now.`;
+    }
+    p.plays = a.play;
+  },
+
+  // Any of { packs: [ids], minutes, rounds, withRoles: true | false }.
+  settings(S, a, { isHost, phase }) {
+    if (!isHost || phase !== 'lobby') return 'Only the host can change the settings, in the waiting room.';
+    const next = changeSettings(S.settings, a);
+    if (typeof next === 'string') return next;
+    S.settings = next;
+  },
+
+  start(S, a, { isHost, phase, now }) {
+    if (!isHost) return 'Only the host can start the game.';
+    if (phase !== 'lobby') return 'The game has already started.';
+    return startGame(S, now);
+  },
+
+  // After a game: straight into another, with the same settings.
+  again(S, a, { isHost, phase, now }) {
+    if (!isHost) return 'Only the host can start the next game.';
+    if (phase !== 'over') return 'Finish this game first.';
+    return startGame(S, now);
+  },
+
+  // Whoever's turn it is asks someone a question about the place: { id }. Then it's that player's turn.
+  ask(S, a, { id, R, phase, now }) {
+    if (phase !== 'play') return LIVE.includes(phase) ? 'Questions wait until the vote is over.' : 'There’s no round on.';
+    if (R.q.to !== id) return `It’s ${nameOf(S, R.q.to)}’s turn to ask.`;
+    const target = String(a.id);
+    if (!R.ids.includes(target) || target === id) return 'Ask someone else in this round.';
+    if (!S.players[target]?.online) return `${nameOf(S, target)} is offline. Ask someone else.`;
+    if (!askable(S, id).includes(target)) return `${nameOf(S, target)} just asked you. Ask someone else.`;
+    R.log.push({ n: ++S.seq, from: id, to: target });
+    if (R.log.length > LOG_MAX) R.log.splice(0, R.log.length - LOG_MAX);
+    R.q = { from: id, to: target, at: now };
+    R.nudge = noNudge();
+  },
+
+  // Someone in the round takes the turn of an asker who has been gone a while.
+  take(S, a, { id, R, phase, inRound, now }) {
+    if (phase !== 'play' || !inRound) return 'You can’t take the turn now.';
+    if (R.q.to === id) return;
+    const wait = takeWait(S, now);
+    if (wait === null) return `${nameOf(S, R.q.to)} is still here.`;
+    if (wait > 0) return `${nameOf(S, R.q.to)} only just dropped out. If they’re not back in ${secs(wait)} seconds, you can take their turn.`;
+    R.q = { from: R.q.to, to: id, at: now };
+    R.nudge = noNudge();
+  },
+
+  // Reminds the asker that everyone is waiting for their question.
+  nudge(S, a, { id, R, phase, now }) {
+    if (phase !== 'play') return 'Nobody is asking right now.';
+    const to = R.q.to;
+    if (to === id) return 'It’s your turn to ask: there’s nobody to nudge.';
+    if (!S.players[to]?.online) return `${nameOf(S, to)} is offline.`;
+    if (nudgeWait(S, now) > 0) return R.nudge.n ? `${nameOf(S, to)} got a nudge a moment ago.` : `Give ${nameOf(S, to)} a little longer.`;
+    R.nudge = { n: R.nudge.n + 1, by: id, at: now };
+  },
+
+  // The host passes the turn of an asker who has held it PASS_AFTER (here but not asking, say) to the
+  // next player in the round (see nextAsker).
+  pass(S, a, { id, R, phase, isHost, now }) {
+    if (!isHost) return 'Only the host can pass the turn on.';
+    if (phase !== 'play') return 'Nobody is asking right now.';
+    if (R.q.to === id) return 'It’s your turn: ask someone.';
+    const wait = passWait(S, now);
+    if (wait > 0) return `Give ${nameOf(S, R.q.to)} a little longer.`;
+    const next = nextAsker(S);
+    if (!next) return 'There’s nobody else online to pass the turn to.';
+    R.q = { from: R.q.to, to: next, at: now };
+    R.nudge = noNudge();
+  },
+
+  // Stops the clock and accuses someone of being the outsider: { id }. Once a round each.
+  accuse(S, a, { id, R, phase, inRound, now }) {
+    if (phase !== 'play') return phase === 'accuse' ? 'A vote is on already.' : 'You can accuse someone while the round is on.';
+    if (!inRound) return 'Only players in this round can accuse.';
+    if (R.accused[id]) return 'You’ve made your accusation this round.';
+    const target = String(a.id);
+    if (!R.ids.includes(target) || target === id) return 'Accuse someone else in this round.';
+    R.accused[id] = true;
+    R.vote = { by: id, target, votes: { [id]: true }, at: now };
+    stopClock(S, now);
+    S.phase = 'accuse';
+    S.voteEnds = now + VOTE_SECS * 1000;
+    setDeadline(S);
+    if (allIn(S, votersOn(R), R.vote.votes, now)) countAccusation(S, now);
+  },
+
+  // A vote on the accusation: { yes: true | false }. It can change until everyone has voted.
+  vote(S, a, { id, R, phase, inRound, now }) {
+    if (phase !== 'accuse') return 'There’s no vote on.';
+    if (!inRound) return 'Only players in this round vote.';
+    if (id === R.vote.target) return 'Everyone else votes on whether you’re the outsider.';
+    if (id === R.vote.by) return 'You made the accusation, so your vote is yes.';
+    if (typeof a.yes !== 'boolean') return 'Vote yes or no.';
+    R.vote.votes[id] = a.yes;
+    if (allIn(S, votersOn(R), R.vote.votes, now)) countAccusation(S, now);
+  },
+
+  // When time's up: who you think the outsider is, { id }. It can change until everyone has voted.
+  suspect(S, a, { id, R, phase, inRound, now }) {
+    if (phase !== 'final') return 'This vote opens when the round’s time is up.';
+    if (!inRound) return 'Only players in this round vote.';
+    const target = String(a.id);
+    if (!R.ids.includes(target) || target === id) return 'Vote for someone else in this round.';
+    R.final.votes[id] = target;
+    if (allIn(S, R.ids, R.final.votes, now)) countFinal(S, now);
+  },
+
+  // The outsider names the place: { place }, one from the list. Any time outside a vote, and once caught.
+  guess(S, a, { id, R, phase, now }) {
+    if (phase === 'accuse' || phase === 'final') return 'Wait until the vote is over.';
+    if (phase !== 'play' && phase !== 'last') return 'There’s no place to name right now.';
+    if (id !== R.outsider) return 'Only the outsider names the place.';
+    const place = typeof a.place === 'string' ? a.place : '';
+    if (!R.list.includes(place)) return 'Pick one of the places on the list.';
+    const right = place === R.place;
+    const end = phase === 'last' ? (right ? 'stolen' : 'cornered') : right ? 'named' : 'wrong';
+    endRound(S, end, now, { guess: place });
+  },
+
+  // The host stops or starts the round's clock: { pause: true | false }.
+  clock(S, a, { isHost, phase, now }) {
+    if (!isHost) return 'Only the host can stop the clock.';
+    if (phase !== 'play' && phase !== 'accuse') return 'The round’s clock isn’t running.';
+    if (a.pause === true && !S.paused) {
+      S.paused = true;
+      stopClock(S, now);
+    } else if (a.pause === false && S.paused) {
+      S.paused = false;
+      if (phase === 'play') runClock(S, now);
+    }
+    setDeadline(S);
+  },
+
+  // Someone in the round has been gone a while: the host can call the round off, and nobody scores.
+  // Not once the vote has caught the outsider: the group has the round unless their last guess is right,
+  // and it ends by itself if they've gone (see expire).
+  calloff(S, a, { isHost, phase, now }) {
+    if (!isHost) return 'Only the host can call off a round.';
+    if (phase === 'last') return 'The vote caught the outsider, so this round ends with their last guess.';
+    if (!LIVE.includes(phase)) return 'There’s no round on.';
+    const wait = awayWait(S, now);
+    if (wait === null) return 'Everyone in this round is here.';
+    if (wait > 0) return `Someone only just dropped out. If they’re not back in ${secs(wait)} seconds, you can call off the round.`;
+    endRound(S, 'void', now);
+  },
+
+  // After a round's result: the next round, or the game's result after the last. The host can move on
+  // at once; anyone who played the round, once the result has been up a little while.
+  next(S, a, { R, phase, isHost, inRound, now }) {
+    if (phase !== 'reveal') return; // someone else moved on already
+    if (!isHost) {
+      if (!inRound) return 'The players in the round move the game on.';
+      if (now - S.revealAt < NEXT_AFTER) return 'Give everyone a moment to read the result.';
+    }
+    const again = R.end === 'void';
+    if (!again && S.round >= S.settings.rounds) return finishGame(S);
+    return startRound(S, now, again ? S.round : S.round + 1);
+  },
+
+  kick(S, a, { isHost, phase }) {
+    if (!isHost) return 'Only the host can remove players.';
+    const target = String(a.id);
+    if (target === S.host || !has(S.players, target)) return 'Can’t remove that player.';
+    if (LIVE.includes(phase) && S.R.ids.includes(target)) return `${nameOf(S, target)} is playing this round. You can remove them once it’s over.`;
+    delete S.players[target];
+  },
+
+  // Makes another player the host. The network code then moves the game to their browser.
+  handoff(S, a, { id, isHost }) {
+    if (!isHost) return 'Only the host can hand off the game.';
+    const target = String(a.id);
+    if (target === id || !has(S.players, target)) return 'Pick another player to host.';
+    if (!S.players[target].online) return `${S.players[target].name} is offline.`;
+    S.host = target;
+  },
+
+  chat(S, a, { id, now }) {
+    const text = clean(a.text, 240);
+    if (!text) return;
+    S.chat.push({ from: id, text, ts: now, n: ++S.seq }); // n: new messages go by this, as a hand-off moves ts
+    if (S.chat.length > CHAT_MAX) S.chat.splice(0, S.chat.length - CHAT_MAX);
+  },
+
+  // Back to the waiting room, from the end of a game or in the middle of one (which then doesn't count).
+  reset(S, a, { isHost }) {
+    if (!isHost) return 'Only the host can do that.';
+    clearGame(S);
+  },
+
+  clearStats(S, a, { isHost, phase }) {
+    if (!isHost) return 'Only the host can clear the scoreboard.';
+    if (phase !== 'lobby' && phase !== 'over') return 'Clear the scoreboard between games.';
+    S.stats = newStats();
+  },
+};
+
+/**
+ * Applies one player's action to the game state, in place.
+ * Returns null on success, or a message explaining why it was refused.
+ * opts.now overrides the clock.
+ */
+export function act(S, id, a, opts = {}) {
+  const p = has(S.players, id) ? S.players[id] : null;
+  if (!p || !a || typeof a !== 'object') return 'You’re not in this room.';
+  const handler = Object.hasOwn(ACTIONS, a.type) ? ACTIONS[a.type] : null;
+  if (!handler) return 'Unknown action.';
+  const R = S.R;
+  const ctx = {
+    id,
+    p,
+    R,
+    phase: S.phase,
+    isHost: id === S.host,
+    inRound: !!R && R.ids.includes(id),
+    now: opts.now ?? Date.now(),
+  };
+  return handler(S, a, ctx) ?? null;
+}
+
+// ---------------------------------------------------------------- views
+
+/** What one player is allowed to see. This is all the host ever sends them. */
+export function viewFor(S, id, now = Date.now()) {
+  const ph = S.phase;
+  const R = S.R;
+  const live = LIVE.includes(ph);
+  const mine = !!R && R.ids.includes(id);
+
+  const players = {};
+  for (const pid of Object.keys(S.players)) {
+    const q = S.players[pid];
+    players[pid] = { name: q.name, mark: q.mark || '', online: q.online, plays: !!q.plays };
+  }
+
+  // Your card: the place and your role, or that you're the outsider. Only for players in the round, while it's on.
+  const card = live && mine
+    ? id === R.outsider ? { outside: true, place: null, role: null } : { outside: false, place: R.place, role: R.roles[id] || null }
+    : null;
+
+  let round = null;
+  if (R && (live || ph === 'reveal')) {
+    const V = ph === 'accuse' ? R.vote : null;
+    const F = R.final;
+    round = {
+      ids: R.ids,
+      who: R.ids.map((pid) => ({ id: pid, name: nameOf(S, pid) })),
+      list: R.list,
+      asker: ph === 'play' ? R.q.to : null,
+      from: ph === 'play' ? R.q.from : null,
+      log: R.log.slice(-12),
+      nudges: ph === 'play' ? R.nudge.n : 0,
+      nudgeBy: ph === 'play' ? R.nudge.by : null,
+      nudgeIn: ph === 'play' && S.players[R.q.to]?.online ? nudgeWait(S, now) : null,
+      takeIn: ph === 'play' ? takeWait(S, now) : null, // ms until anyone in the round can take an absent asker's turn
+      passIn: ph === 'play' ? passWait(S, now) : null, // ms until the host can pass the asker's turn on
+      awayIn: live && ph !== 'last' ? awayWait(S, now) : null, // ms until the host can call off the round, with someone gone
+      accused: Object.keys(R.accused),
+      // the accusation being voted on: who has voted, but only your own vote, until they're counted
+      vote: V ? { by: V.by, target: V.target, voted: Object.keys(V.votes), mine: has(V.votes, id) ? V.votes[id] : null } : null,
+      accusations: R.accusations,
+      // the vote when time's up: the same, until it's counted; then everyone's
+      voted: ph === 'final' ? Object.keys(F.votes) : null,
+      myPick: ph === 'final' && has(F.votes, id) ? F.votes[id] : null,
+      suspects: F?.counted ? R.ids.filter((pid) => has(F.votes, pid)).map((pid) => ({ from: pid, to: F.votes[pid] })) : null,
+      caught: ph === 'last' ? R.outsider : null, // the vote caught the outsider, who now has a last guess
+      result: ph === 'reveal'
+        ? {
+          place: R.place,
+          outsider: R.outsider,
+          cards: R.ids.filter((pid) => pid !== R.outsider).map((pid) => ({ id: pid, role: R.roles[pid] || '' })),
+          end: R.end,
+          by: R.by,
+          target: R.target,
+          guess: R.guess,
+          winner: R.winner,
+          gains: R.ids.filter((pid) => R.gains[pid]).map((pid) => ({ id: pid, pts: R.gains[pid] })),
+        }
+        : null,
+    };
+  }
+
+  const score = Object.keys(S.score).map((pid) => ({ id: pid, name: S.score[pid].name, pts: S.score[pid].pts }))
+    .sort((a, b) => b.pts - a.pts || a.name.localeCompare(b.name));
+
+  return {
+    room: S.room,
+    host: S.host,
+    me: id,
+    phase: ph,
+    roundNo: S.round,
+    rounds: S.settings.rounds,
+    gameNo: S.gameNo,
+    settings: { packs: S.settings.packs, minutes: S.settings.minutes, rounds: S.settings.rounds, withRoles: S.settings.withRoles, listSize: placePool(S.settings).length },
+    players,
+    upNext: lineUp(S), // who'd play if a round started now
+    // ms left on whichever clock runs out next: the round's, or a vote's (or the last guess's, whose
+    // S.deadline may be sooner: see lastLook)
+    deadlineIn: S.voteEnds != null ? Math.max(0, S.voteEnds - now) : S.deadline ? Math.max(0, S.deadline - now) : null,
+    roundLeft: live ? roundLeft(S, now) : null, // ms left on the round's clock
+    ticking: ph === 'play' && S.ends != null, // the round's clock is running
+    paused: live && S.paused,
+    card,
+    round,
+    score,
+    history: S.history, // this game's finished rounds, each public since its result
+    winners: ph === 'over' ? S.winners : null,
+    nextIn: ph === 'reveal' ? Math.max(0, S.revealAt + NEXT_AFTER - now) : null,
+    chat: S.chat,
+    stats: S.stats,
+  };
+}

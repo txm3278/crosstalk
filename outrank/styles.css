@@ -161,6 +161,12 @@ button.cell{cursor:pointer}
   .scores{grid-row:2;grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
   .score{flex-wrap:wrap;gap:2px 8px;padding:6px 10px;min-width:0}
   .score .sname{flex:1 1 calc(100% - 20px);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  /* with partners, each name on a line of its own beside the color, so both show (and the underline on whoever
+     is to play): side by side, the second name was lost to the "…" */
+  .score .sname.two{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:.3em;align-items:baseline}
+  .score .sname.two small{display:flex;flex-direction:column;min-width:0}
+  .score .sname.two small>span{overflow:hidden;text-overflow:ellipsis;padding-bottom:2px}
+  .score .sname.two .sep{display:none}
   .score .wide{display:none}
   .score small{font-size:12px}
   /* beside the room code there's no room for the match's length: the dots and the line under the result say it */
@@ -249,3 +255,73 @@ button.cell{cursor:pointer}
 .setrows .ask{flex-basis:100%;padding:10px 14px;border-radius:14px;background:color-mix(in srgb,var(--sun) 30%,transparent)}
 .setrows .ask p{margin:0}
 .setrows .ask .actions{margin-top:8px}
+/* plan your next move: during the other player's turn a tap on an outlined space plans the picked card there;
+   the planned card shows faintly on its space, and is marked in your hand */
+button.cell.plan{cursor:pointer}
+button.cell.plan:hover,button.cell.plan:focus-visible{background:color-mix(in srgb,var(--sun) 25%,transparent)}
+.cell .pc.ghost.planned{opacity:.55;outline-style:dotted}
+.hcard.planned .pc{outline:3px dotted var(--sun);outline-offset:2px}
+.planline{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:8px 0 0}
+.planline.gone{padding:6px 12px;border-radius:12px;background:color-mix(in srgb,var(--sun) 30%,transparent);font-weight:600}
+/* the time banks: each player's thinking time left, the one on the clock outlined; red once it's nearly gone */
+.clock.banks{gap:6px 10px}
+.bank{display:inline-flex;align-items:baseline;gap:6px;padding:3px 10px;border-radius:99px;background:color-mix(in srgb,var(--ink) 6%,transparent);font-weight:600}
+.bank .sw{align-self:center}
+.bank b{font:400 22px/1 var(--disp);font-variant-numeric:tabular-nums}
+.bank i{font-style:normal;font-size:14px;color:var(--mute)}
+.bank.run{box-shadow:inset 0 0 0 2px var(--t)}
+.bank.urgent b,.bank.grace b{color:var(--bad)}
+/* winner stays on: who holds the table, the line, and a way to get in it */
+.stayon{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:12px;padding:10px 14px;border-radius:14px;background:color-mix(in srgb,var(--ink) 6%,transparent)}
+.stayon p{margin:0;flex:1 1 240px}
+/* the daily deal: the host's button, and the line on its result */
+.daily{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:14px}
+.daily .mute{flex:1 1 240px;font-size:14px}
+.dailytag{margin:8px 0 0;font-weight:600}
+/* after a game: the turning points to jump to, and who was ahead after each move */
+.turns{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-top:8px}
+.turns .gm{display:inline-block;min-width:1.6em;padding:0 4px;margin-right:4px;border-radius:99px;background:var(--g);color:var(--gink,#fff);font-size:13px;text-align:center}
+.leadchart{max-width:min(480px,42vh);min-width:min(100%,300px);margin:10px auto 0}
+.leadchart svg{display:block;width:100%;height:auto;border-radius:10px;background:color-mix(in srgb,var(--ink) 5%,transparent);touch-action:manipulation;cursor:pointer}
+.leadkey{display:flex;justify-content:space-between;gap:10px;font-size:13px;font-weight:700;color:var(--mute);margin-bottom:3px}
+.leadkey>span{display:inline-flex;align-items:center;gap:6px}
+.leadchart .area{stroke:none}
+.leadchart .aR{fill:color-mix(in srgb,var(--R) 35%,transparent)}
+.leadchart .aB{fill:color-mix(in srgb,var(--K) 30%,transparent)}
+.leadchart .zero{stroke:var(--line);stroke-width:1}
+.leadchart polyline.lead{fill:none;stroke:var(--ink);stroke-width:1.5;stroke-linejoin:round}
+.leadchart line.now{stroke:var(--sun);stroke-width:2}
+.leadchart circle.now{fill:var(--sun);stroke:var(--ink);stroke-width:1}
+.leadchart .hit{fill:transparent;pointer-events:all;cursor:pointer}
+.leadchart .hit:hover{fill:color-mix(in srgb,var(--sun) 25%,transparent)}
+/* the recap to copy for the group chat, and the same text to read */
+.share{margin-top:14px}
+.recap{margin-top:8px}
+.recap summary{cursor:pointer;font-weight:600}
+.recap pre{white-space:pre-wrap;overflow-wrap:anywhere;font-family:inherit;font-size:14px;line-height:1.5;background:color-mix(in srgb,var(--ink) 6%,transparent);border-radius:12px;padding:12px 14px;margin:8px 0 0}
+/* partners: in the header, which of a color's two players is on turn; in the waiting room, what each place does;
+   and during play, the order of turns from the player on turn, so whose move it is, and whose comes next, is plain */
+.score .sname small .on{color:var(--ink);font-weight:700;text-decoration:underline 2px var(--t);text-underline-offset:3px}
+.seat .role{margin:-6px 0 0;font-size:13px}
+.order{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;list-style:none;margin:8px 0 0;padding:0;font-size:14px}
+.order li{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:99px;background:var(--tsoft);min-width:0}
+.order li .pn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:9em}
+.order li.arrow{background:none;padding:0;color:var(--mute);font-weight:700}
+.order li.now{box-shadow:inset 0 0 0 2px var(--t);font-weight:700}
+.order li.out{opacity:.55}
+.order em{font-style:normal;font-size:12px;font-weight:600;color:var(--mute)}
+.order li.now em{color:var(--ttext)}
+/* in each place's pill, the cards they hold (a small card with the count on it) and, with a time bank, their
+   time left, so the banks don't take rows of their own above the board */
+.order .held{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-width:1.2em;height:1.5em;padding:0 2px;border:1.5px solid currentColor;border-radius:3px;font-size:11px;font-weight:700;line-height:1;opacity:.7}
+.order .otime b{font:400 17px/1 var(--disp);font-variant-numeric:tabular-nums}
+.order .otime.urgent b,.order .otime.grace b{color:var(--bad)}
+/* on a phone the pills are tighter, without the arrows between them (their order, and "to play" and "next", say it) */
+@media (max-width:600px){
+  .order{gap:4px;font-size:13px}
+  .order li{gap:4px;padding:2px 7px}
+  .order li .pn{max-width:6.5em}
+  .order li.arrow{display:none}
+  .order .otime b{font-size:15px}
+  .order em{font-size:11px}
+}

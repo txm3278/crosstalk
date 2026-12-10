@@ -29,7 +29,7 @@
   .hub .logo{font-size:clamp(56px,11vw,120px);margin:0 0 12px}
   .hub .logo span{color:var(--sun)}
   .hub .lede{max-width:46ch}
-  .games{list-style:none;margin:36px 0 0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));gap:20px}
+  .games{list-style:none;margin:36px 0 0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr));gap:20px}
   .game{position:relative;display:flex;flex-direction:column;gap:12px;background:var(--panel);border:1px solid var(--line);border-radius:22px;padding:22px;transition:transform .15s,box-shadow .15s,border-color .15s}
   /* hover, or keyboard focus on the link; not focus from a click, which can stay on the card after coming back to this page */
   .game:hover,.game:has(a:focus-visible){transform:translateY(-4px);box-shadow:0 18px 40px -24px rgba(20,10,40,.6);border-color:color-mix(in srgb,var(--ink) 30%,var(--line))}
@@ -52,6 +52,13 @@
   .or-art span{width:54px;height:72px;border-radius:9px;background:#fbf6ea;display:flex;flex-direction:column;align-items:center;justify-content:center;font:400 28px/1 var(--disp);box-shadow:0 3px 0 rgba(0,0,0,.4)}
   .or-art span i{font:700 20px/1 var(--body);font-style:normal}
   .or-art .r{color:#cf1d37;transform:rotate(-8deg)}.or-art .k{color:#1b1526;transform:rotate(6deg) translateY(6px)}
+  /* two luggage tags: one with the place on it, and the outsider's, blank but for a question mark */
+  .wa-art span{position:relative;display:flex;align-items:center;height:54px;padding:0 16px 0 30px;border-radius:8px 18px 18px 8px;font:400 22px/1 var(--disp);box-shadow:0 3px 0 rgba(0,0,0,.4)}
+  .wa-art span::before{content:"";position:absolute;left:11px;top:50%;width:10px;height:10px;margin-top:-5px;border-radius:50%;background:var(--win)}
+  .wa-art .here{background:#fbf6ea;color:#1b1526;transform:rotate(-6deg)}
+  .wa-art .out{background:#e0457b;color:#fff;font-size:30px;transform:rotate(7deg) translateY(6px)}
+  .game:hover .wa-art .here,.game:has(a:focus-visible) .wa-art .here{transform:rotate(-12deg) translate(-4px,-3px)}
+  .game:hover .wa-art .out,.game:has(a:focus-visible) .wa-art .out{transform:rotate(14deg) translate(5px,4px)}
   .go{margin-top:auto;font-weight:700}
   .back{margin:28px 0 0;padding:16px 18px;border-radius:18px;background:var(--panel);border:1px solid var(--line);max-width:640px}
   .back h2{font:700 17px/1.3 var(--body);margin:0 0 10px}
@@ -83,6 +90,14 @@
   .out{font-weight:700;font-size:13px;padding:1px 8px;border-radius:99px;background:color-mix(in srgb,var(--ink) 9%,transparent)}
   .out.won{background:var(--sun);color:#1b1526}
   .out.lost{color:var(--bad)}
+  /* head to head: this browser's record against each friend (showHeadToHead in common/home.js) */
+  .vs{margin:28px 0 0;padding:16px 18px;border-radius:18px;background:var(--panel);border:1px solid var(--line);max-width:640px}
+  .vs h2{font:700 17px/1.3 var(--body);margin:0 0 10px}
+  .vs ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
+  .vs li{padding:7px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+  .vs li:first-child{border-top:0;padding-top:0}
+  .vs li small{display:block;font-size:14px}
+  .vs .note{margin:10px 0 0;font-size:14px}
   .hubfoot{max-width:1100px;margin:0 auto;padding:0 max(5vw,16px) 40px;color:var(--mute);font-size:14px}
 </style>
 </head>
@@ -118,7 +133,19 @@
       <p>Beat your opponent’s cards with higher ones on a 5×5 board, and hold the most ground when the cards run out.</p>
       <span class="go" aria-hidden="true">Play Outrank →</span>
     </li>
+    <li class="game">
+      <div class="art wa-art" aria-hidden="true"><span class="here">Ski lodge</span><span class="out">?</span></div>
+      <h2><a href="whereabouts/">Whereabouts</a></h2>
+      <div class="facts"><span>3–10 players</span><span>Friends can watch</span><span>Bluffing</span></div>
+      <p>Everyone knows where they are except the outsider. Ask questions, spot who’s bluffing, and don’t give the place away.</p>
+      <span class="go" aria-hidden="true">Play Whereabouts →</span>
+    </li>
   </ul>
+  <section class="vs" id="vs" aria-labelledby="vs-h" hidden>
+    <h2 id="vs-h">Head to head</h2>
+    <ul class="rivals"></ul>
+    <p class="note mute"></p>
+  </section>
   <section class="past" id="past" aria-labelledby="past-h" hidden>
     <div class="head"><h2 id="past-h">Your games on this device</h2><button class="btn ghost sm" type="button" data-act="export">Export all (CSV)</button></div>
     <ul class="tallies"></ul>

@@ -99,7 +99,7 @@ let log = null;
  */
 export function announceMessage(text) {
   if (!text) return;
-  if (!log) {
+  if (!log?.isConnected) {
     log = document.createElement('div');
     log.setAttribute('role', 'log');
     log.setAttribute('aria-live', 'polite');

@@ -1,10 +1,12 @@
 // What's drawn over a game, outside #game: the heads-up before the room moves to another game,
-// the reactions that float up over the page, and the picker for the symbol by your name. A game's
-// render() replaces everything in #game on every update, which would cut these short or close
-// them, so they live in the page's body instead and the game never touches them. They're built
-// from text nodes, since names come from other players. Nothing here touches the network:
-// setup.js wires them up.
+// the reactions that float up over the page, the picker for the symbol by your name, the dock at
+// the foot of the screen between games (what to play next, tonight's standings, notifications on
+// your turn) and the standings it opens. A game's render() replaces everything in #game on every
+// update, which would cut these short or close them, so they live in the page's body instead and
+// the game never touches them. They're built from text nodes, since names come from other players.
+// Nothing here touches the network: setup.js wires them up.
 import { MARKS, MARK_NAMES, cleanMark } from './profile.js';
+import { announceMessage } from './dom.js';
 
 /** @returns {any} */
 const make = (tag, className = '', text = '') => {
@@ -195,4 +197,261 @@ function buildPicker() {
   keepKeys(dlg);
   document.body.append(dlg);
   return { dlg, buttons, none, onPick: null, returnTo: '' };
+}
+
+// ---------------------------------------------------------------- between games: the dock
+
+/**
+ * @typedef {object} DockModel what the dock shows; each part only when there's something for it
+ * @property {{ options: { game: string, label: string, count: number, mine: boolean }[], open: boolean, arrived?: boolean } | null} vote
+ *   "What next?", on a game's result: a button for each game with its votes, the player's own pressed.
+ *   Put away (open: false), it's a "What next?" button in the row under it, to bring it back. With
+ *   `arrived` it slides in: the result just came (not a player's first view, on joining)
+ * @property {boolean} standings a button that opens tonight's standings
+ * @property {{ on: boolean } | null} notify the switch for notifications on your turn, where there are any
+ * @property {(game: string) => void} onVote
+ * @property {(open: boolean) => void} onVoteOpen
+ * @property {() => void} onStandings
+ * @property {() => void} onNotify
+ */
+
+let dock = null;
+const DOCK_IN_MS = 400; // the "What next?" card's slide in (base.css)
+
+const votesText = (n) => (n === 1 ? '1 vote' : `${n} votes`);
+
+/**
+ * Shows the dock at the foot of the screen, or changes what it shows. It's updated in place, not built
+ * again, so a button with focus keeps it however often the votes come in. Keys pressed in it stay in it.
+ * @param {DockModel} m
+ */
+export function showDock(m) {
+  if (!dock?.el.isConnected) dock = buildDock();
+  dock.m = m;
+  const { el, card, opts, row, again, standings, notify, buttons } = dock;
+  const vote = m.vote;
+  const wasUp = !el.hidden;
+  const wasOpen = wasUp && !card.hidden;
+  card.hidden = !vote || !vote.open;
+  if (vote) {
+    for (const o of vote.options) {
+      let b = buttons.get(o.game);
+      if (!b) {
+        b = make('button', 'btn ghost sm dk-opt');
+        b.type = 'button';
+        b.setAttribute('data-vote', o.game);
+        b.addEventListener('click', () => dock?.m.onVote(o.game));
+        buttons.set(o.game, b);
+      }
+      b.textContent = '';
+      b.append(o.label);
+      if (o.count) {
+        const n = make('span', 'dk-n', String(o.count));
+        n.setAttribute('aria-hidden', 'true');
+        b.append(n);
+      }
+      b.setAttribute('aria-label', `${o.label}: ${votesText(o.count)}`);
+      b.setAttribute('aria-pressed', String(!!o.mine));
+    }
+    for (const [game, b] of buttons) {
+      if (vote.options.some((o) => o.game === game)) continue;
+      b.remove();
+      buttons.delete(game);
+    }
+    // In the order given. Moving a button takes its focus away, so they're moved only when the order changes
+    // (it hardly ever does: the votes coming in don't change it), and focus goes back to the one that had it.
+    const order = vote.options.map((o) => buttons.get(o.game));
+    if (order.some((b, i) => opts.children[i] !== b)) {
+      const had = order.find((b) => b === document.activeElement);
+      opts.append(...order);
+      had?.focus();
+    }
+    if (vote.arrived && !card.hidden && !wasOpen) {
+      card.classList.add('in');
+      clearTimeout(dock.inTimer);
+      dock.inTimer = setTimeout(() => card.classList.remove('in'), DOCK_IN_MS); // so showing it again later doesn't slide in again
+    }
+  }
+  again.hidden = !vote || vote.open;
+  standings.hidden = !m.standings;
+  notify.hidden = !m.notify;
+  if (m.notify) notify.setAttribute('aria-pressed', String(!!m.notify.on));
+  row.hidden = again.hidden && standings.hidden && notify.hidden;
+  el.hidden = card.hidden && row.hidden;
+  fitDock();
+  if (!wasUp && !el.hidden) announceMessage(dockNews());
+}
+
+/**
+ * What screen readers hear as the dock comes up, since it comes up at the foot of the screen, out of the
+ * way. It goes in the log region (dom.js), not the one each game's heading goes in, so the two don't cut
+ * each other off when a result arrives with the dock.
+ */
+function dockNews() {
+  if (!dock.card.hidden) return 'What next? Vote for the next game, at the foot of the screen.';
+  const parts = [
+    !dock.again.hidden && 'the vote for what’s next', !dock.standings.hidden && 'tonight’s standings', !dock.notify.hidden && 'notifications on your turn',
+  ].filter(Boolean);
+  return `At the foot of the screen: ${parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0]}.`;
+}
+
+/** Takes the dock away, if it's up. */
+export function hideDock() {
+  if (!dock) return;
+  dock.el.hidden = true;
+  fitDock();
+}
+
+/** Whether the dock is up (for tests). */
+export const dockShown = () => !!dock?.el.isConnected && !dock.el.hidden;
+
+/**
+ * The page makes room for the dock at its foot, so the end of the game can be scrolled clear of it, and
+ * reactions floating up rise from above it (base.css), however tall its buttons made it.
+ */
+function fitDock() {
+  const up = !!dock && !dock.el.hidden;
+  document.body.classList.toggle('dockup', up);
+  const tall = up ? dock.el.offsetHeight : 0;
+  if (tall) document.body.style.setProperty?.('--dock-h', `${tall}px`);
+}
+
+function buildDock() {
+  const el = make('div', 'dock');
+  el.setAttribute('role', 'region');
+  el.setAttribute('aria-label', 'Between games');
+  const card = make('div', 'dk-vote');
+  const head = make('p', 'dk-head');
+  head.append(make('b', '', 'What next?'), ' ', make('span', 'mute', 'Tap a game to vote. The host decides.'));
+  const shut = make('button', 'dk-shut', '×');
+  shut.type = 'button';
+  shut.setAttribute('aria-label', 'Put the vote away');
+  shut.title = 'Put the vote away';
+  const opts = make('div', 'dk-opts');
+  opts.setAttribute('role', 'group');
+  opts.setAttribute('aria-label', 'Vote for the next game');
+  card.append(head, shut, opts);
+  const row = make('div', 'dk-row');
+  const button = (cls, text, key) => {
+    const b = make('button', `btn ghost sm ${cls}`, text);
+    b.type = 'button';
+    b.setAttribute('data-dock', key);
+    return b;
+  };
+  const again = button('dk-again', 'What next?', 'vote');
+  const standings = button('dk-night', '🏆 Standings', 'standings');
+  standings.setAttribute('aria-label', 'Tonight’s standings, all games');
+  standings.setAttribute('aria-haspopup', 'dialog');
+  const notify = button('dk-notify', '🔔 Notify me', 'notify');
+  // A phone shows the label without this (base.css). A no-break space, since the button lays its text out as
+  // flex items, which drop a plain space at their start.
+  notify.append(make('span', 'dk-long', ' on my turn'));
+  notify.setAttribute('aria-label', 'Notify me on my turn');
+  notify.title = 'A notification when it’s your turn and this page is out of sight';
+  row.append(again, standings, notify);
+  el.append(card, row);
+  // putting the vote away leaves focus on the button that brings it back, and the other way round
+  shut.addEventListener('click', () => {
+    dock?.m.onVoteOpen(false);
+    if (dock && !dock.again.hidden) dock.again.focus();
+  });
+  again.addEventListener('click', () => {
+    dock?.m.onVoteOpen(true);
+    if (dock && !dock.card.hidden) /** @type {HTMLElement | undefined} */ (dock.opts.firstElementChild)?.focus();
+  });
+  standings.addEventListener('click', () => dock?.m.onStandings());
+  notify.addEventListener('click', () => dock?.m.onNotify());
+  keepKeys(el);
+  el.hidden = true;
+  document.body.append(el);
+  // its height changes with the screen's width (a phone turned) and as the fonts arrive: the room the page makes follows
+  if (typeof ResizeObserver === 'function') new ResizeObserver(() => dock?.el === el && fitDock()).observe(el);
+  return { el, card, opts, row, again, standings, notify, buttons: new Map(), m: null, inTimer: null };
+}
+
+// ---------------------------------------------------------------- tonight's standings
+
+let night = null;
+
+/**
+ * @typedef {object} StandingsModel
+ * @property {string} line the night's games, as gamesLine (night.js) says them: "5 games: Crosstalk 3, Outrank 2"
+ * @property {{ name: string, won: number, played: number, drawn: number, you: boolean }[]} rows in order, the player's own marked
+ * @property {string} note a line under the table
+ */
+
+/**
+ * Opens tonight's standings over the game, in a dialog: the night's games, and a table with a row for
+ * each person (won, played, and drawn if anyone drew). With `open: false` it only brings them up to date,
+ * if they're open. Escape, Close or a click outside closes it, and focus goes back to `returnTo`.
+ * @param {StandingsModel} m @param {{ open?: boolean, returnTo?: string }} [o]
+ */
+export function showStandings(m, { open = true, returnTo = '[data-dock=standings]' } = {}) {
+  if (!night?.dlg.isConnected) {
+    if (!open) return;
+    night = buildStandings();
+  }
+  if (!open && !night.dlg.open) return;
+  night.returnTo = returnTo;
+  night.line.textContent = m.line;
+  night.note.textContent = m.note;
+  const draws = m.rows.some((r) => r.drawn);
+  const cell = (tag, text, cls = '') => make(tag, cls, String(text));
+  const head = make('tr');
+  head.append(cell('th', 'Player'), cell('th', 'Won', 'n'), cell('th', 'Played', 'n'), ...(draws ? [cell('th', 'Drawn', 'n')] : []));
+  night.thead.textContent = '';
+  night.thead.append(head);
+  night.tbody.textContent = '';
+  for (const r of m.rows) {
+    const tr = make('tr', r.you ? 'you' : '');
+    tr.append(cell('td', r.you ? `${r.name} (you)` : r.name), cell('td', r.won, 'n'), cell('td', r.played, 'n'), ...(draws ? [cell('td', r.drawn, 'n')] : []));
+    night.tbody.append(tr);
+  }
+  const d = night.dlg;
+  if (open && !d.open) {
+    if (typeof d.showModal === 'function') d.showModal(); // keeps focus inside, and the page behind out of reach
+    else d.setAttribute('open', '');
+    night.close.focus();
+  }
+}
+
+/** Closes tonight's standings, if they're open. */
+export function closeStandings() {
+  const d = night?.dlg;
+  if (!d || !d.open) return;
+  if (typeof d.close === 'function') d.close(); // says 'close', which puts focus back too
+  else d.removeAttribute('open');
+  refocusOn(night.returnTo); // not left to that alone, as with the symbol picker
+}
+
+/** Whether tonight's standings are open (for tests, and to keep them up to date while they are). */
+export const standingsOpen = () => !!night?.dlg.isConnected && !!night.dlg.open;
+
+const refocusOn = (selector) => /** @type {HTMLElement | null} */ (selector && document.querySelector(selector))?.focus();
+
+function buildStandings() {
+  const dlg = make('dialog', 'nightdlg');
+  dlg.setAttribute('aria-labelledby', 'nightdlg-h');
+  const box = make('div', 'nightbox tonight');
+  const h = make('h2', '', 'Tonight, all games');
+  h.id = 'nightdlg-h';
+  const line = make('p', 'mute');
+  const table = make('table');
+  const thead = make('thead');
+  const tbody = make('tbody');
+  table.append(thead, tbody);
+  const note = make('p', 'mute dk-note');
+  const close = make('button', 'btn sm', 'Close');
+  close.type = 'button';
+  const actions = make('div', 'actions');
+  actions.append(close);
+  box.append(h, line, table, note, actions);
+  dlg.append(box);
+  close.addEventListener('click', () => closeStandings());
+  // the dialog has no padding of its own, so a click that lands on it, not on the box, is outside the box
+  dlg.addEventListener('click', (e) => e.target === dlg && closeStandings());
+  dlg.addEventListener('close', () => refocusOn(night?.returnTo));
+  keepKeys(dlg);
+  document.body.append(dlg);
+  return { dlg, line, thead, tbody, note, close, returnTo: '' };
 }

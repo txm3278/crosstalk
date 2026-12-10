@@ -1,10 +1,14 @@
 // Plays random games of Crosstalk, with players dropping out, joining mid-game,
-// passing the encryptor role, running out the clock and sending nonsense, while
-// people watching guess the codes and everyone votes for the best clue.
+// stepping away, passing the encryptor role, running out the clock and sending
+// nonsense, while people watching guess the codes, captains pick teams in the
+// waiting room, and after each game the teams name each other's words and
+// everyone votes for the best clue.
 // After every step it checks each player's view: nobody sees the other team's
-// words, either team's code before the reveal unless they wrote the clues, or
-// the other team's chat, notes, picks or tiebreak answers; every field is one
-// the screen knows how to clean; and the screen draws without an error.
+// words (after a game, until their own team has had its go at naming them),
+// either team's code before the reveal unless they wrote the clues, the other
+// team's chat, notes, picks or tiebreak answers, or who set each number before
+// the game is over; every field is one the screen knows how to clean; and the
+// screen draws without an error.
 // Seeded, so a failure can be replayed. Run with: node --test
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -20,10 +24,10 @@ const STEPS = 500;
 function junk(rng) {
   const values = [null, 0, -1, 5, 99, 'x', 'A', '__proto__', [], [1, 2, 3], {}, true, 1e9];
   const types = ['clues', 'pick', 'lock', 'unlock', 'next', 'tb', 'notes', 'team', 'letin', 'kick', 'pass', 'takeover', 'start', 'reset', 'settings', 'rounds', 'shuffle', 'chat', 'handoff',
-    'again', 'clock', 'nudge', 'encryptor', 'seer', 'tbunlock', 'tbsettle', 'predict', 'vote', 'nope'];
+    'again', 'clock', 'nudge', 'encryptor', 'seer', 'tbunlock', 'tbsettle', 'predict', 'vote', 'progress', 'name', 'away', 'captains', 'choose', 'showwords', 'nope'];
   const v = () => pick(rng, values);
   return { type: pick(rng, types), clues: v(), k: v(), i: v(), v: v(), words: v(), text: v(), team: v(), id: v(), ok: v(), n: v(), timer: v(), ch: v(),
-    ready: v(), force: v(), shuffle: v(), pause: v(), add: v(), clockFrom: v(), stakes: v(), clue: v() };
+    ready: v(), force: v(), shuffle: v(), pause: v(), add: v(), clockFrom: v(), stakes: v(), clue: v(), skip: v(), away: v(), a: v(), b: v(), stop: v() };
 }
 
 /** Plays random games in one room, calling check(S, now, step) after every step. */
@@ -43,10 +47,13 @@ function play(rng, check) {
     const anyone = () => pick(rng, ids);
     const r = rng();
     if (r < 0.04) {
-      const p = S.players[pick(rng, ids.filter((id) => id !== S.host))];
+      const gone = pick(rng, ids.filter((id) => id !== S.host));
+      const p = S.players[gone];
       if (p?.online) {
         p.online = false;
         p.offlineAt = rng() < 0.3 ? 0 : now;
+        // someone who clicks Leave in the waiting room is dropped by the network code, with no action
+        if (p.offlineAt === 0 && S.phase === 'lobby' && rng() < 0.5) delete S.players[gone];
       } else if (p) {
         p.online = true;
         delete p.offlineAt;
@@ -67,6 +74,8 @@ function play(rng, check) {
       }
     } else if (r < 0.195) {
       run(S.host, { type: 'kick', id: anyone() });
+    } else if (r < 0.205) {
+      run(anyone(), { type: 'away', away: rng() < 0.4 }); // be right back, and back
     } else if (r < 0.26 && (S.phase === 'clue' || S.phase === 'guess')) {
       // the host's clock buttons, and nudges
       const r2 = rng();
@@ -78,6 +87,14 @@ function play(rng, check) {
       // the host lets someone watching see everything
       const watcher = pick(rng, ids.filter((id) => S.players[id].team === null));
       if (watcher) run(S.host, { type: 'seer', id: watcher });
+    } else if (S.phase === 'lobby' && S.picking) {
+      // captains picking teams: the captain on their turn picks (or the host, for one who's offline), or the host stops it
+      const r2 = rng(), P = S.picking;
+      const cap = P.turn === 'A' ? P.capA : P.capB;
+      if (r2 < 0.8) run(S.players[cap]?.online ? cap : S.host, { type: 'choose', id: pick(rng, P.pool) });
+      else if (r2 < 0.85) run(S.host, { type: 'captains', stop: true });
+      else if (r2 < 0.9) run(S.host, { type: 'shuffle' });
+      else run(anyone(), { type: 'team', team: pick(rng, [...TEAMS, null]) });
     } else if (S.phase === 'lobby') {
       const r2 = rng();
       if (r2 < 0.03) run(S.host, { type: 'settings', stakes: pick(rng, STAKES_CHOICES) });
@@ -86,12 +103,14 @@ function play(rng, check) {
       else if (r2 < 0.25) run(S.host, { type: 'rounds', n: pick(rng, ROUND_CHOICES) });
       else if (r2 < 0.3) run(S.host, { type: 'shuffle' });
       else if (r2 < 0.35) run(anyone(), { type: 'team', team: pick(rng, [...TEAMS, null]) });
+      else if (r2 < 0.42) run(S.host, { type: 'captains', a: anyone(), b: anyone() }); // two captains pick the teams
       else run(S.host, { type: 'start' });
     } else if (S.phase === 'clue') {
       const k = pick(rng, TEAMS.filter((t) => !S.teams[t].clues));
       const T = S.teams[k];
       const r2 = rng();
-      if (r2 < 0.75) run(T.enc, { type: 'clues', clues: [say('zq'), say('zq'), say('zq')] });
+      if (r2 < 0.2) run(T.enc, { type: 'progress', n: Math.floor(rng() * 4) }); // how many clues are written so far
+      else if (r2 < 0.75) run(T.enc, { type: 'clues', clues: [say('zq'), say('zq'), say('zq')] });
       else if (r2 < 0.85) run(T.enc, { type: 'pass' });
       else run(pick(rng, members(S, k)), { type: 'takeover' });
     } else if (S.phase === 'guess' && rng() < 0.15) {
@@ -104,12 +123,15 @@ function play(rng, check) {
       const guessers = members(S, k).filter((id) => id !== T.enc);
       const id = rng() < 0.9 && guessers.length ? pick(rng, guessers) : pick(rng, members(S, k));
       const r2 = rng();
-      // a guess for an empty slot, as a team filling in its answers would
+      // a guess for an empty slot, as a team filling in its answers would: often the right one, so that
+      // some games are won outright and their teams name each other's words afterwards
       const which = T.draft.decode.includes(0) || S.round < 2 ? 'decode' : 'intercept';
       const free = [1, 2, 3, 4].filter((n) => !T.draft[which].includes(n));
+      const slot = Math.max(0, T.draft[which].indexOf(0));
+      const right = (which === 'decode' ? T.code : S.teams[OPP[k]].code)[slot];
       if (!id) continue;
       if (r2 < 0.25) run(id, { type: 'pick', k: rng() < 0.6 ? 'decode' : 'intercept', i: Math.floor(rng() * 3), v: Math.floor(rng() * 5) });
-      else if (r2 < 0.7) run(id, { type: 'pick', k: which, i: Math.max(0, T.draft[which].indexOf(0)), v: pick(rng, free) ?? 1 });
+      else if (r2 < 0.7) run(id, { type: 'pick', k: which, i: slot, v: (rng() < 0.5 ? right : pick(rng, free)) ?? 1 });
       else if (r2 < 0.95) run(id, { type: 'lock' });
       else run(id, { type: 'unlock' });
     } else if (S.phase === 'reveal') {
@@ -129,6 +151,13 @@ function play(rng, check) {
         run(anyone(), { type: 'vote', clue: h && rng() < 0.9 ? `${t}:${h.r}:${Math.floor(rng() * 3)}` : null });
       } else if (r2 < 0.55) run(S.host, { type: 'reset' });
       else if (r2 < 0.7) run(S.host, { type: 'again', shuffle: r2 < 0.5 });
+      else if (r2 < 0.95) {
+        // a team's go at naming the other team's words: a skip, its actual words, or guesses
+        const k = pick(rng, TEAMS);
+        const r3 = rng();
+        const words = r3 < 0.35 ? null : r3 < 0.6 ? S.teams[OPP[k]].words.slice() : [say('nm'), '', say('nm'), ''];
+        run(pick(rng, members(S, k)) ?? anyone(), words ? { type: 'name', words } : { type: 'name', skip: true });
+      } else run(S.host, { type: 'showwords', team: pick(rng, TEAMS) }); // without waiting for the other team's go
     }
     check(S, now, step);
   }
@@ -163,14 +192,16 @@ function secretsFor(S, id) {
     if (k === my) continue;
     for (const m of T.chat) mark(m.text);
     if (sees) continue;
-    if (S.phase !== 'over') {
-      for (const w of T.words) words.add(w.toLowerCase());
-      for (const g of [...(T.tb?.guess || []), ...(T.tbLast || [])]) mark(g);
-    }
+    // after a game, a team's words are out once the other team has had its go at naming them (or did in the tiebreak)
+    const out = S.phase === 'over' && (!!S.tbResult || !!S.teams[OPP[k]].named);
+    if (!out) for (const w of T.words) words.add(w.toLowerCase());
+    if (S.phase !== 'over') for (const g of [...(T.tb?.guess || []), ...(T.tbLast || [])]) mark(g);
     for (const n of T.notes) mark(n);
   }
   return { my, sees, words, typed, codes };
 }
+
+const reached = new Map(); // what the views of all the games held, for the last test
 
 describe('random games', () => {
   for (let g = 1; g <= GAMES; g++) {
@@ -196,7 +227,10 @@ describe('random games', () => {
             for (const [at, c] of numberLists(v, ['draft', 'myLock', 'myPred'])) assert.ok(!codes.has(c), `${where}: sent a code before the reveal: ${c} at ${at}`);
             assert.deepEqual(v.myPred, S.phase === 'guess' && my === null && !sees && S.preds[id] ? S.preds[id] : null, `${where}: someone watching sees only their own guesses`);
             assert.ok(!JSON.stringify(v).includes('"dealt"'), `${where}: the words dealt in earlier games stay with the host`);
+            // a picking shown is one that can go on: both captains in the room, and someone left to pick
+            if (v.picking) assert.ok(v.picking.pool.length && v.players[v.picking.capA] && v.players[v.picking.capB], `${where}: a picking that's over`);
             for (const k of TEAMS) if (k !== my && !sees) assert.equal(v.teams[k].draft, null, `${where}: sent the other team’s picks`);
+            if (S.phase !== 'over') for (const k of TEAMS) assert.ok(v.teams[k].history.every((h) => !('pickBy' in h)), `${where}: sent who set each number before the game is over`);
             kindsIn(v, VIEW_SHAPE.maps, kinds);
             if (step % 3 === 0) {
               for (const key of Object.keys(state.local)) delete state.local[key];
@@ -221,6 +255,19 @@ describe('random games', () => {
       }
       assert.deepEqual(shapeProblems(kinds, VIEW_SHAPE), [], 'view fields VIEW_SHAPE in ui.js doesn’t cover');
       assert.ok(rounds > 0 && ended > 0, `rounds were played (${rounds}) and a game ended (${ended})`);
+      for (const [key, seen] of kinds) reached.set(key, new Set([...(reached.get(key) || []), ...seen]));
     });
   }
+
+  test('between them, the games reach every kind of view: progress, away, naming, captains and the replay', () => {
+    const has = (key, kind) => assert.ok(reached.get(key)?.has(kind), `no view held ${key} as ${kind}`);
+    has('written', 'number');
+    has('away', 'boolean');
+    has('named', 'object');
+    has('skip', 'boolean');
+    has('missed', 'boolean');
+    has('picking', 'object');
+    for (const key of ['capA', 'capB', 'pool']) assert.ok([...(reached.get(key) || [])].some((k) => k.startsWith('s:')), `no view held ${key}`);
+    has('pickBy', 'object');
+  });
 });

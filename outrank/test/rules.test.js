@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {
   act, viewFor, newGame, addPlayer, normalizeState, deckFor, legalCells, linked, spaces, cellAt, rankOf, seated, openingCols,
   shiftClock, removable, expire, botChoice, score, boardAfterMoves, gradeOf, accuracyOf, moveOptions, OTHER, HOME, SIZE, TAKEOVER_AFTER, LOG_MAX, BOT_ID, BOT2_ID, BOT_DELAY, SEATS,
-  GRADES, NUDGE_AFTER, NUDGE_EVERY, whyMove,
+  GRADES, NUDGE_AFTER, NUDGE_EVERY, whyMove, dayKey, seededRandom, BANK_GRACE, SPOTS, colorOf,
 } from '../js/rules.js';
 import { seeded } from '../../common/testing/random.js';
 
@@ -1605,6 +1605,23 @@ describe('resigning and draws', () => {
     assert.equal(S.drawOffer, null);
   });
 
+  test('a card the clock discards doesn’t turn a draw offer down: only the player’s answer or a move they choose does', () => {
+    const S = lobby();
+    ok(S, 'h', { type: 'settings', timer: 30 });
+    let now = 1_000_000;
+    act(S, 'h', { type: 'start' }, { now });
+    while (S.phase === 'opening') for (const [id, seat] of [['h', 'R'], ['b', 'B']]) if (S.phase === 'opening' && !S.opening.picks[seat]) act(S, id, { type: 'open', card: S.hands[seat][0], col: openingCols(S.board, seat, S.opening.round)[0] }, { now });
+    const first = S.turn, other = OTHER[first];
+    assert.equal(act(S, idOf[first], { type: 'draw' }, { now }), null);
+    assert.equal(act(S, idOf[first], { type: 'discard', card: S.hands[first][0] }, { now }), null);
+    assert.equal(expire(S, now = S.deadline), true); // the other player's time runs out
+    assert.deepEqual([S.last.late, S.turn, S.drawOffer.declined], [true, first, false], 'the offer still stands');
+    assert.equal(act(S, idOf[first], { type: 'discard', card: S.hands[first][0] }, { now }), null);
+    assert.equal(S.drawOffer.declined, false, 'the offering player’s own move leaves it standing too');
+    assert.equal(act(S, idOf[other], { type: 'discard', card: S.hands[other][0] }, { now }), null);
+    assert.equal(S.drawOffer.declined, true, 'a move they chose turns it down');
+  });
+
   test('someone taking over a seat mid-game clears a draw offer', () => {
     const S = matchGame();
     ok(S, 'h', { type: 'draw' });
@@ -1785,5 +1802,931 @@ describe('a match that follows the player', () => {
     ok(S, 'h', { type: 'reset' });
     ok(S, 'h', { type: 'settings', bestOf: 5 }); // no game of it finished yet: nothing to lose
     assert.equal(S.match, null);
+  });
+});
+
+describe('winner stays on', () => {
+  /** The host on Red, Bo on Black, Cy and Di watching, winner stays on, and both watchers in line. */
+  function queued() {
+    const S = lobby();
+    addPlayer(S, 'x', 'Di');
+    ok(S, 'h', { type: 'settings', stayOn: true });
+    ok(S, 'w', { type: 'line', join: true });
+    ok(S, 'x', { type: 'line', join: true });
+    return S;
+  }
+
+  test('people watching get in line, only once the host turns it on; turning it off empties the line', () => {
+    const S = lobby();
+    refused(S, 'w', { type: 'line', join: true });
+    ok(S, 'h', { type: 'settings', stayOn: true });
+    refused(S, 'b', { type: 'settings', stayOn: false });
+    refused(S, 'h', { type: 'settings', stayOn: 'yes' });
+    ok(S, 'w', { type: 'line', join: true });
+    ok(S, 'w', { type: 'line', join: true }); // once is enough
+    refused(S, 'h', { type: 'line', join: true }); // playing
+    assert.deepEqual(viewFor(S, 'b').line, ['w']);
+    ok(S, 'w', { type: 'line', join: false });
+    assert.deepEqual(viewFor(S, 'b').line, []);
+    ok(S, 'w', { type: 'line', join: true });
+    ok(S, 'h', { type: 'settings', stayOn: false });
+    assert.deepEqual([S.line, viewFor(S, 'w').line], [[], []]);
+  });
+
+  test('the loser’s seat goes to the first in line, and the loser goes to the back', () => {
+    const S = queued();
+    ok(S, 'h', { type: 'start' });
+    ok(S, 'b', { type: 'resign' });
+    assert.deepEqual(seatsOf(S), { R: 'h', B: 'w' });
+    assert.deepEqual(viewFor(S, 'h').line, ['x', 'b']);
+    assert.deepEqual(viewFor(S, 'h').streak, { id: 'h', n: 1 });
+    assert.deepEqual([viewFor(S, 'b').final.B, viewFor(S, 'b').winner], ['b', 'R'], 'the result still says who played');
+    ok(S, 'h', { type: 'start' });
+    finishGame(S, 'h');
+    assert.deepEqual(seatsOf(S), { R: 'h', B: 'x' });
+    assert.deepEqual(viewFor(S, 'h').streak, { id: 'h', n: 2 });
+    ok(S, 'h', { type: 'start' });
+    ok(S, 'h', { type: 'resign' });
+    assert.deepEqual(seatsOf(S), { R: 'b', B: 'x' }, 'the host steps down too');
+    assert.deepEqual(S.line, ['w', 'h']);
+    assert.deepEqual(S.streak, { id: 'x', n: 1 });
+  });
+
+  test('someone in line who’s offline keeps their place, and the next goes instead; with nobody to go, nothing changes', () => {
+    const S = queued();
+    S.players.w.online = false;
+    S.players.w.offlineAt = 1;
+    ok(S, 'h', { type: 'start' });
+    ok(S, 'b', { type: 'resign' });
+    assert.deepEqual(seatsOf(S), { R: 'h', B: 'x' });
+    assert.deepEqual(S.line, ['w', 'b']);
+    const T = lobby();
+    ok(T, 'h', { type: 'settings', stayOn: true });
+    ok(T, 'h', { type: 'start' });
+    ok(T, 'b', { type: 'resign' });
+    assert.deepEqual(seatsOf(T), { R: 'h', B: 'b' }, 'nobody waiting: the loser stays');
+  });
+
+  test('on a draw, whoever held the table keeps it; in a first game, both stay', () => {
+    const S = queued();
+    ok(S, 'h', { type: 'start' });
+    finishGame(S); // both only discard: a draw
+    assert.equal(S.winner, 'draw');
+    assert.deepEqual(seatsOf(S), { R: 'h', B: 'b' }, 'nobody held the table yet');
+    ok(S, 'h', { type: 'start' });
+    ok(S, 'b', { type: 'resign' }); // the host holds it now; Cy comes on
+    ok(S, 'h', { type: 'start' });
+    ok(S, 'h', { type: 'draw' });
+    ok(S, 'w', { type: 'draw', accept: true });
+    assert.deepEqual(seatsOf(S), { R: 'h', B: 'x' }, 'the challenger steps down on a draw');
+    assert.deepEqual(S.line, ['b', 'w']);
+    assert.deepEqual(S.streak, { id: 'h', n: 1 }, 'a draw adds nothing to a run of wins');
+  });
+
+  test('in a match, the line waits for the match to be won', () => {
+    const S = queued();
+    ok(S, 'h', { type: 'settings', bestOf: 3 });
+    ok(S, 'h', { type: 'start' });
+    finishGame(S, 'h');
+    assert.deepEqual(new Set(Object.values(seatsOf(S))), new Set(['h', 'b']), 'one game of three: nobody moves');
+    ok(S, 'h', { type: 'start' });
+    finishGame(S, 'h');
+    assert.equal(S.match.champ, 'h');
+    assert.ok(Object.values(seatsOf(S)).includes('w') && !Object.values(seatsOf(S)).includes('b'), 'the match won: its loser steps down');
+    assert.deepEqual(S.line, ['x', 'b']);
+  });
+
+  test('a run of wins ends when a bot wins and when its holder stops playing, so a draw holds nothing stale', () => {
+    const S = lobby();
+    ok(S, 'h', { type: 'settings', stayOn: true });
+    ok(S, 'h', { type: 'start' });
+    ok(S, 'b', { type: 'resign' });
+    assert.deepEqual([seatsOf(S), S.streak], [{ R: 'h', B: 'b' }, { id: 'h', n: 1 }], 'nobody waiting: both stay');
+    // Bo makes way for the bot, and the bot wins
+    ok(S, 'b', { type: 'seat', seat: null });
+    ok(S, 'h', { type: 'bot', seat: 'B' });
+    ok(S, 'h', { type: 'start' });
+    ok(S, 'h', { type: 'resign' });
+    assert.deepEqual([S.winner, S.streak, viewFor(S, 'w').streak], ['B', { id: null, n: 0 }, null], 'a win by the bot ends the host’s run');
+    // so on a draw nobody holds the table, and both stay, even with Cy waiting
+    ok(S, 'h', { type: 'kick', id: BOT_ID });
+    ok(S, 'b', { type: 'seat', seat: 'B' });
+    ok(S, 'w', { type: 'line', join: true });
+    ok(S, 'h', { type: 'start' });
+    finishGame(S); // both only discard: a draw
+    assert.deepEqual([S.winner, seatsOf(S), S.line], ['draw', { R: 'h', B: 'b' }, ['w']]);
+    // a new run, which ends as its holder goes to watch
+    ok(S, 'h', { type: 'start' });
+    ok(S, 'b', { type: 'resign' });
+    assert.deepEqual([seatsOf(S), S.streak], [{ R: 'h', B: 'w' }, { id: 'h', n: 1 }], 'one win, not two');
+    ok(S, 'h', { type: 'seat', seat: null });
+    assert.deepEqual([S.streak, viewFor(S, 'b').streak], [{ id: null, n: 0 }, null]);
+  });
+
+  test('a practice bot gives its seat to the next in line after any game, and the person who played it stays', () => {
+    const S = newGame('ABCDE', 'h');
+    addPlayer(S, 'h', 'Ana');
+    ok(S, 'h', { type: 'bot', seat: 'B' });
+    addPlayer(S, 'w', 'Cy');
+    ok(S, 'h', { type: 'settings', stayOn: true });
+    ok(S, 'h', { type: 'start' });
+    ok(S, 'w', { type: 'line', join: true });
+    ok(S, 'h', { type: 'resign' }); // the bot wins
+    assert.deepEqual(seatsOf(S), { R: 'h', B: 'w' });
+    assert.ok(!S.players[BOT_ID], 'the bot gives way');
+    assert.deepEqual([S.line, S.streak.id], [[], null], 'a win by the bot holds nothing');
+  });
+});
+
+describe('the daily deal', () => {
+  const DAY = new Date(2026, 11, 9, 12).getTime(); // noon on 9 December, on this computer's calendar
+
+  function room(code = 'ABCDE') {
+    const S = newGame(code, 'h');
+    addPlayer(S, 'h', 'Ana');
+    return S;
+  }
+
+  test('the host plays Red against the Hard bot, with the same cards as anyone else that day', () => {
+    const S = room(), T = room('FGHIJ'), U = room();
+    assert.equal(dayKey(DAY), '2026-12-09');
+    assert.equal(act(S, 'h', { type: 'daily' }, { now: DAY }), null);
+    assert.equal(act(T, 'h', { type: 'daily' }, { now: DAY + 3 * 3600000 }), null);
+    assert.equal(act(U, 'h', { type: 'daily' }, { now: DAY + 24 * 3600000 }), null);
+    assert.deepEqual(seatsOf(S), { R: 'h', B: BOT_ID });
+    assert.deepEqual([S.players[BOT_ID].level, S.daily, S.practice, S.phase], ['hard', '2026-12-09', true, 'opening']);
+    assert.deepEqual([T.hands, T.decks], [S.hands, S.decks], 'the same day, another room: the same cards in the same order');
+    assert.notDeepEqual(U.decks, S.decks, 'the next day deals differently');
+    assert.equal(U.daily, '2026-12-10');
+    assert.equal(viewFor(S, 'h').daily, '2026-12-09');
+  });
+
+  test('the same moves get the same replies from the bot, coin tosses and all', () => {
+    const S = room(), T = room('FGHIJ');
+    act(S, 'h', { type: 'daily' }, { now: DAY });
+    act(T, 'h', { type: 'daily' }, { now: DAY });
+    finishGame(S, 'h', DAY);
+    finishGame(T, 'h', DAY);
+    assert.deepEqual(T.history, S.history);
+    assert.ok(S.history.some((m) => m.seat === 'B' && m.kind === 'play'), 'the bot played');
+    const r = seededRandom('a'), q = seededRandom('a');
+    assert.deepEqual([r(), r()], [q(), q()]);
+    assert.notEqual(seededRandom('b')(), seededRandom('a')());
+  });
+
+  test('only the host, between games, with nobody else playing and no match under way', () => {
+    const S = lobby();
+    refused(S, 'b', { type: 'daily' });
+    refused(S, 'h', { type: 'daily' }); // Bo is playing Black
+    S.players.b.online = false;
+    ok(S, 'h', { type: 'daily' });
+    assert.deepEqual(seatsOf(S), { R: 'h', B: BOT_ID });
+    assert.equal(S.players.b.seat, null, 'an offline player watches instead');
+    refused(S, 'h', { type: 'daily' }); // mid-game
+    const M = lobby();
+    ok(M, 'h', { type: 'settings', bestOf: 3 });
+    ok(M, 'h', { type: 'start' });
+    finishGame(M, 'h');
+    M.players.b.online = false;
+    refused(M, 'h', { type: 'daily' });
+    ok(M, 'h', { type: 'endMatch' });
+    ok(M, 'h', { type: 'daily' });
+    assert.equal(M.match, null, 'a daily deal is a game of its own');
+  });
+
+  test('no Undo, it doesn’t move the line, and someone taking a seat part way makes it an ordinary game', () => {
+    const S = room();
+    addPlayer(S, 'w', 'Cy');
+    ok(S, 'w', { type: 'seat', seat: null }); // Cy watches
+    ok(S, 'h', { type: 'settings', stayOn: true });
+    ok(S, 'w', { type: 'line', join: true });
+    act(S, 'h', { type: 'daily' }, { now: DAY });
+    let now = DAY;
+    while (!(S.phase === 'play' && S.turn === 'R')) {
+      now += BOT_DELAY;
+      if (S.phase === 'opening' && !S.opening.picks.R) act(S, 'h', { type: 'open', card: S.hands.R[0], col: openingCols(S.board, 'R', S.opening.round)[0] }, { now });
+      else expire(S, now);
+    }
+    assert.equal(act(S, 'h', { type: 'discard', card: S.hands.R[0] }, { now }), null);
+    assert.equal(viewFor(S, 'h').mayUndo, false);
+    refused(S, 'h', { type: 'undo' });
+    const T = JSON.parse(JSON.stringify(S));
+    finishGame(S, 'h', now);
+    assert.deepEqual(seatsOf(S), { R: 'h', B: BOT_ID }, 'the line waits');
+    assert.equal(S.daily, '2026-12-09', 'still the daily deal on the result screen');
+    ok(T, 'w', { type: 'seat', seat: 'B' });
+    assert.equal(T.daily, null);
+  });
+});
+
+describe('taking a move back', () => {
+  /** Ana on Red against the bot, `settings` first, played to Red's first turn. */
+  function practice(settings = {}, now = 1_000_000) {
+    const S = newGame('ABCDE', 'h');
+    addPlayer(S, 'h', 'Ana');
+    ok(S, 'h', { type: 'bot', seat: 'B' });
+    if (Object.keys(settings).length) ok(S, 'h', { type: 'settings', ...settings });
+    act(S, 'h', { type: 'start' }, { now });
+    for (let i = 0; i < 60 && !(S.phase === 'play' && S.turn === 'R'); i++) {
+      now += BOT_DELAY;
+      if (S.phase === 'opening' && !S.opening.picks.R) act(S, 'h', { type: 'open', card: S.hands.R[0], col: openingCols(S.board, 'R', S.opening.round)[0] }, { now });
+      else expire(S, now);
+    }
+    assert.deepEqual([S.phase, S.turn], ['play', 'R']);
+    return { S, now };
+  }
+  /** Red's move: its first card that can go anywhere, there, or else a discard. */
+  function redMove(S, now) {
+    const card = S.hands.R.find((c) => legalCells(S.board, 'R', rankOf(c)).length);
+    const a = card ? { type: 'play', card, cell: legalCells(S.board, 'R', rankOf(card))[0] } : { type: 'discard', card: S.hands.R[0] };
+    assert.equal(act(S, 'h', a, { now }), null);
+  }
+  /** Everything a move changes. */
+  const game = (S) => JSON.parse(JSON.stringify({ board: S.board, hands: S.hands, decks: S.decks, discards: S.discards, history: S.history, log: S.log, last: S.last, moves: S.moves, turn: S.turn, lastPlayed: S.lastPlayed }));
+
+  test('Undo rewinds your move and the bot’s reply: board, hands, decks, history and ratings', () => {
+    const { S, now: t0 } = practice();
+    const before = game(S);
+    assert.equal(viewFor(S, 'h').mayUndo, false, 'nothing to take back yet');
+    redMove(S, t0 + 3000);
+    const now = S.deadline;
+    expire(S, now); // the bot replies
+    assert.deepEqual([S.turn, S.moves], ['R', before.moves + 2]);
+    assert.ok(S.history.slice(-2).some((m) => m.rate), 'the moves were rated');
+    assert.equal(viewFor(S, 'h').mayUndo, true);
+    assert.equal(act(S, 'h', { type: 'undo' }, { now: now + 1000 }), null);
+    assert.deepEqual(game(S), before);
+    assert.equal(viewFor(S, 'h').mayUndo, false);
+    refused(S, 'h', { type: 'undo' });
+  });
+
+  test('again and again, back to your first move; and while the bot is still thinking, just your move', () => {
+    const { S, now: t0 } = practice();
+    let now = t0;
+    const first = game(S);
+    const states = [];
+    for (let i = 0; i < 3 && S.phase === 'play'; i++) {
+      states.push(game(S));
+      redMove(S, now += 1000);
+      if (i < 2) expire(S, now = S.deadline);
+    }
+    assert.equal(S.turn, 'B', 'the bot has yet to reply to the last move');
+    assert.equal(act(S, 'h', { type: 'undo' }, { now: now + 100 }), null);
+    assert.deepEqual(game(S), states[2]);
+    assert.equal(S.botAt, null, 'and it doesn’t');
+    ok(S, 'h', { type: 'undo' });
+    ok(S, 'h', { type: 'undo' });
+    assert.deepEqual(game(S), first);
+    refused(S, 'h', { type: 'undo' });
+  });
+
+  test('the clock goes back too: a full turn with a turn timer, and with a time bank what it had as the turn began', () => {
+    const { S, now: t0 } = practice({ timer: 30 });
+    redMove(S, t0 + 5000);
+    let now = S.deadline;
+    expire(S, now);
+    ok(S, 'h', { type: 'undo' });
+    assert.equal(act(S, 'h', { type: 'undo' }, { now: now + 20000 }), 'There’s no move of yours to take back.');
+    const T = practice({ bank: 180 });
+    const bank = { ...T.S.bank };
+    redMove(T.S, T.now + 7000);
+    assert.equal(T.S.bank.R, bank.R - 7000);
+    expire(T.S, now = T.S.deadline);
+    assert.equal(act(T.S, 'h', { type: 'undo' }, { now: now + 4000 }), null);
+    assert.deepEqual(T.S.bank, bank);
+    assert.deepEqual(T.S.bankFrom, { R: now + 4000, B: null }, 'Red’s bank runs again from now');
+    const U = practice({ timer: 30 });
+    redMove(U.S, U.now + 1000);
+    expire(U.S, now = U.S.deadline);
+    assert.equal(act(U.S, 'h', { type: 'undo' }, { now: now + 9000 }), null);
+    assert.equal(U.S.turnEnds, now + 9000 + 30000, 'a full turn again');
+  });
+
+  test('a card the clock discarded is one move: one Undo takes back just it and the bot’s reply', () => {
+    for (const settings of [{ timer: 30 }, { bank: 180 }]) {
+      const { S, now: t0 } = practice(settings);
+      redMove(S, t0 + 1000);
+      let now = S.deadline;
+      expire(S, now); // the bot replies
+      assert.equal(S.turn, 'R');
+      const before = game(S);
+      expire(S, S.deadline); // Red's clock runs out (a turn timer, or the bank and its grace)
+      assert.deepEqual([S.last.late, S.turn], [true, 'B'], `${Object.keys(settings)[0]}: the clock discarded for Red`);
+      expire(S, now = S.deadline); // the bot replies
+      assert.equal(S.turn, 'R');
+      assert.equal(act(S, 'h', { type: 'undo' }, { now: now + 100 }), null);
+      assert.deepEqual(game(S), before, 'one Undo: the discard and the bot’s reply, not Red’s move before');
+      assert.equal(S.undo.length, 1, 'that move can still be taken back');
+    }
+  });
+
+  test('only against the practice bot, during the game, for the player', () => {
+    const S = opened();
+    autoMove(S);
+    refused(S, 'h', { type: 'undo' });
+    refused(S, 'b', { type: 'undo' });
+    const { S: P, now } = practice();
+    redMove(P, now + 1000);
+    addPlayer(P, 'w', 'Cy');
+    refused(P, 'w', { type: 'undo' });
+    assert.equal(viewFor(P, 'w').mayUndo, false);
+    finishGame(P, 'h', now);
+    refused(P, 'h', { type: 'undo' });
+    assert.deepEqual(P.undo, [], 'nothing kept once the game is over');
+  });
+});
+
+describe('the time bank', () => {
+  /** A game with a time bank of `secs` each, started at t0; Red opens with the 5♥ at tR, Black the 9♠ at tB. */
+  function banked(secs, t0, tR, tB) {
+    const S = lobby();
+    ok(S, 'h', { type: 'settings', bank: secs });
+    act(S, 'h', { type: 'start' }, { now: t0 });
+    for (const [seat, card] of [['R', '5h'], ['B', '9s']]) {
+      const deck = S.decks[seat].concat(S.hands[seat]).filter((c) => c !== card);
+      S.hands[seat] = [card, deck.pop(), deck.pop()];
+      S.decks[seat] = deck;
+    }
+    assert.equal(act(S, 'h', { type: 'open', card: '5h' }, { now: tR }), null);
+    assert.equal(act(S, 'b', { type: 'open', card: '9s' }, { now: tB }), null);
+    return S;
+  }
+
+  test('the host picks a time bank or a turn timer, not both', () => {
+    const S = lobby();
+    refused(S, 'h', { type: 'settings', bank: 240 });
+    refused(S, 'h', { type: 'settings', bank: 300, timer: 30 });
+    ok(S, 'h', { type: 'settings', timer: 30 });
+    ok(S, 'h', { type: 'settings', bank: 300 });
+    assert.deepEqual([S.settings.bank, S.settings.timer], [300, 0]);
+    ok(S, 'h', { type: 'settings', timer: 60 });
+    assert.deepEqual([S.settings.bank, S.settings.timer], [0, 60]);
+  });
+
+  test('each bank runs only while it’s that player’s move, opening cards included', () => {
+    const t0 = 1_000_000;
+    const S = banked(180, t0, t0 + 4000, t0 + 10000);
+    assert.deepEqual(S.bank, { R: 176000, B: 170000 }, 'each spent their own time on the opening card');
+    assert.deepEqual([S.turn, S.bankFrom.R, S.bankFrom.B], ['R', t0 + 10000, null]);
+    assert.equal(S.deadline, t0 + 10000 + 176000 + BANK_GRACE);
+    assert.deepEqual(viewFor(S, 'w', t0 + 15000).banks, { R: { ms: 171000, due: 171000 + BANK_GRACE }, B: { ms: 170000, due: null } });
+    assert.equal(viewFor(S, 'b', t0 + 15000).nudgeTo, null, 'the bank keeps the game moving: no nudges');
+    assert.equal(act(S, 'h', { type: 'discard', card: S.hands.R[0] }, { now: t0 + 15000 }), null);
+    assert.deepEqual([S.bank.R, S.bankFrom.R, S.bankFrom.B], [171000, null, t0 + 15000]);
+  });
+
+  test('an empty bank leaves the grace for each move; past it, the lowest card is discarded', () => {
+    const t0 = 1_000_000;
+    const S = banked(180, t0, t0, t0);
+    const due = t0 + 180000 + BANK_GRACE;
+    assert.equal(S.deadline, due);
+    assert.equal(viewFor(S, 'h', t0 + 185000).banks.R.ms, 0, 'empty, in the grace');
+    const low = S.hands.R.slice().sort((a, b) => rankOf(a) - rankOf(b))[0];
+    assert.equal(expire(S, due - 1), false);
+    assert.equal(expire(S, due), true);
+    assert.deepEqual([S.last.card, S.last.late, S.bank.R, S.turn], [low, true, 0, 'B']);
+    assert.equal(act(S, 'b', { type: 'discard', card: S.hands.B[0] }, { now: due + 2000 }), null);
+    assert.equal(S.deadline, due + 2000 + BANK_GRACE, 'the next move: the grace only');
+  });
+
+  test('banks keep what they had through a hand-off and a closed room', () => {
+    const t0 = 1_000_000;
+    const S = banked(300, t0, t0, t0);
+    const left = viewFor(S, 'h', t0 + 20000).banks;
+    shiftClock(S, 60000); // the room was closed for a minute
+    assert.deepEqual(viewFor(S, 'h', t0 + 80000).banks, left);
+    assert.equal(S.deadline, t0 + 60000 + 300000 + BANK_GRACE);
+    const T = normalizeState(JSON.parse(JSON.stringify(S)));
+    assert.deepEqual([T.bank, T.bankFrom], [S.bank, S.bankFrom], 'and a reload');
+  });
+
+  test('a game saved before time banks, plans, the daily deal and winner stays on loads without them', () => {
+    const S = lobby();
+    ok(S, 'h', { type: 'start' });
+    for (const k of ['bank', 'bankFrom', 'plans', 'planGone', 'undo', 'daily', 'line', 'streak']) delete S[k];
+    delete S.settings.bank;
+    delete S.settings.stayOn;
+    const T = normalizeState(JSON.parse(JSON.stringify(S)));
+    assert.deepEqual([T.bank, T.bankFrom, T.plans, T.planGone, T.undo, T.daily, T.line, T.streak], [{ R: 0, B: 0 }, { R: null, B: null }, {}, {}, [], null, [], { id: null, n: 0 }]);
+    assert.deepEqual([T.settings.bank, T.settings.stayOn], [0, false]);
+    while (T.phase === 'opening') for (const [id, seat] of [['h', 'R'], ['b', 'B']]) if (T.phase === 'opening' && !T.opening.picks[seat]) act(T, id, { type: 'open', card: T.hands[seat][0], col: openingCols(T.board, seat, T.opening.round)[0] });
+    autoMove(T);
+    assert.equal(viewFor(T, 'h').banks, null);
+  });
+});
+
+describe('planning your next move', () => {
+  // Red's 5 and 9 in the middle column from Red's home row; Black's 9 and 4 from Black's. Black can reach the
+  // middle space (12), and so can Red.
+  const BOARD = [['R', 22, '5h'], ['R', 17, '9h'], ['B', 2, '9s'], ['B', 7, '4s']];
+  function planning() {
+    const S = position(['13h', '2h', '3d'], BOARD);
+    S.decks.B = S.decks.B.concat(S.hands.B).filter((c) => !['6s', '8s', '3s', '9s', '4s'].includes(c));
+    S.hands.B = ['6s', '8s', '3s'];
+    addPlayer(S, 'x', 'Di');
+    return S;
+  }
+
+  test('a move planned during the other player’s turn is made as yours starts, and nobody else sees the plan', () => {
+    const S = planning();
+    refused(S, 'h', { type: 'plan', card: '2h', cell: 12 }); // Red's turn: Red plays instead
+    refused(S, 'b', { type: 'plan', card: '3s', cell: 17 }); // a 3 can't beat a 9
+    refused(S, 'b', { type: 'plan', card: '5s', cell: 12 }); // not in hand
+    refused(S, 'w', { type: 'plan', card: '6s', cell: 12 }); // watching
+    ok(S, 'b', { type: 'plan', card: '6s', cell: 12 });
+    assert.deepEqual(viewFor(S, 'b').plan, { card: '6s', cell: 12 });
+    for (const id of ['h', 'w']) {
+      assert.equal(viewFor(S, id).plan, null);
+      assert.ok(!JSON.stringify(viewFor(S, id)).includes('"6s"'), `${id} can’t see it`);
+    }
+    ok(S, 'h', { type: 'discard', card: '3d' });
+    assert.equal(S.turn, 'R', 'Black’s planned move was made at once');
+    const m = S.history[S.history.length - 1];
+    assert.deepEqual([m.seat, m.card, m.cell, m.planned, !!m.rate], ['B', '6s', 12, true, true]);
+    assert.equal(viewFor(S, 'b').plan, null);
+  });
+
+  test('a plan the other player’s move rules out is dropped, with a note for its player until they move', () => {
+    const S = planning();
+    ok(S, 'b', { type: 'plan', card: '6s', cell: 12 });
+    ok(S, 'h', { type: 'play', card: '13h', cell: 12 }); // the king takes the space first
+    assert.deepEqual([S.turn, S.board[12].card], ['B', '13h']);
+    assert.deepEqual(viewFor(S, 'b').planGone, { card: '6s', cell: 12 });
+    assert.equal(viewFor(S, 'h').planGone, null);
+    ok(S, 'b', { type: 'discard', card: '3s' });
+    assert.equal(viewFor(S, 'b').planGone, null);
+  });
+
+  test('a plan waits while a draw is offered to its player: their answer plays it, and accepting ends the game', () => {
+    const S = planning();
+    ok(S, 'b', { type: 'plan', card: '6s', cell: 12 });
+    ok(S, 'h', { type: 'draw' });
+    ok(S, 'h', { type: 'discard', card: '3d' });
+    assert.deepEqual([S.turn, S.board[12], S.drawOffer.declined], ['B', null, false], 'not played: Bo hasn’t answered');
+    assert.deepEqual(viewFor(S, 'b').plan, { card: '6s', cell: 12 }, 'Bo still sees the plan');
+    ok(S, 'b', { type: 'draw', accept: false });
+    assert.deepEqual([S.turn, S.board[12].card, S.history[S.history.length - 1].planned], ['R', '6s', true], 'turned down: the plan is made');
+    assert.equal(S.drawOffer.declined, true, 'and the answer shows until the next move');
+    ok(S, 'h', { type: 'discard', card: S.hands.R[0] });
+    assert.equal(S.drawOffer, null);
+    // accepting instead ends the game; playing something else instead drops the plan, and turns the offer down
+    const T = planning();
+    ok(T, 'b', { type: 'plan', card: '6s', cell: 12 });
+    ok(T, 'h', { type: 'draw' });
+    ok(T, 'h', { type: 'discard', card: '3d' });
+    ok(T, 'b', { type: 'draw', accept: true });
+    assert.deepEqual([T.phase, T.winner, T.plans], ['over', 'draw', {}]);
+    const U = planning();
+    ok(U, 'b', { type: 'plan', card: '6s', cell: 12 });
+    ok(U, 'h', { type: 'draw' });
+    ok(U, 'h', { type: 'discard', card: '3d' });
+    ok(U, 'b', { type: 'discard', card: '3s' });
+    assert.deepEqual([U.drawOffer.declined, U.plans, U.board[12]], [true, {}, null]);
+  });
+
+  test('a plan can be dropped, and goes when someone else takes over the seat', () => {
+    const S = planning();
+    ok(S, 'b', { type: 'plan', card: '6s', cell: 12 });
+    ok(S, 'b', { type: 'plan', card: null });
+    assert.equal(viewFor(S, 'b').plan, null);
+    ok(S, 'b', { type: 'plan', card: '8s', cell: 12 });
+    S.players.b.online = false;
+    S.players.b.offlineAt = 0; // left
+    ok(S, 'w', { type: 'seat', seat: 'B' });
+    assert.deepEqual(S.plans, {});
+    ok(S, 'h', { type: 'discard', card: '3d' });
+    assert.equal(S.turn, 'B', 'nothing played for Cy');
+  });
+
+  test('against the bot, a plan made during its turn is played as soon as it has moved', () => {
+    const S = newGame('ABCDE', 'h');
+    addPlayer(S, 'h', 'Ana');
+    ok(S, 'h', { type: 'bot', seat: 'B' });
+    let now = 1_000_000;
+    act(S, 'h', { type: 'start' }, { now });
+    let planned = 0;
+    for (let i = 0; i < 300 && S.phase !== 'over'; i++) {
+      now += BOT_DELAY;
+      if (S.phase === 'opening' && !S.opening.picks.R) act(S, 'h', { type: 'open', card: S.hands.R[0], col: openingCols(S.board, 'R', S.opening.round)[0] }, { now });
+      else if (S.phase === 'play' && S.turn === 'R') act(S, 'h', { type: 'discard', card: S.hands.R[0] }, { now });
+      else if (S.phase === 'play' && !S.plans.h) {
+        const card = S.hands.R.find((c) => legalCells(S.board, 'R', rankOf(c)).length);
+        if (card) assert.equal(act(S, 'h', { type: 'plan', card, cell: legalCells(S.board, 'R', rankOf(card))[0] }, { now }), null);
+        expire(S, now += BOT_DELAY);
+        if (S.history.some((m) => m.planned && m.n === S.moves)) planned++;
+      } else expire(S, now);
+    }
+    assert.ok(planned > 3, `planned moves made: ${planned}`);
+    assert.ok(S.history.filter((m) => m.planned).every((m) => m.seat === 'R'), 'the bot never plans');
+  });
+});
+
+describe('partners', () => {
+  /** Four at the table with partners on: Host and Cy on Red, Bo and Di on Black, Ed watching. */
+  function foursome() {
+    const S = newGame('ABCDE', 'h');
+    for (const [id, name] of [['h', 'Host'], ['b', 'Bo'], ['c', 'Cy'], ['d', 'Di'], ['e', 'Ed']]) addPlayer(S, id, name);
+    ok(S, 'h', { type: 'settings', partners: true });
+    return S;
+  }
+  const places = (S) => Object.fromEntries(SPOTS.map((s) => [s, seated(S, s)]));
+
+  /**
+   * Deals to four, then sets the hands so the opening is predictable: Red 1 opens with `r`, Black 1 with `b`
+   * (each partner keeps three cards of their own), and both are placed.
+   */
+  function dealt(r = '5h', b = '9s', S = foursome(), now = 1_000_000) {
+    assert.equal(act(S, 'h', { type: 'start' }, { now }), null);
+    for (const [c, card] of [['R', r], ['B', b]]) {
+      const all = S.decks[c].concat(S.hands[c], S.hands[c + '2']).filter((x) => x !== card);
+      S.hands[c] = [card, all.pop(), all.pop()];
+      S.hands[c + '2'] = [all.pop(), all.pop(), all.pop()];
+      S.decks[c] = all;
+    }
+    for (const [c, card] of [['R', r], ['B', b]]) assert.equal(act(S, seated(S, c), { type: 'open', card }, { now }), null);
+    return S;
+  }
+
+  /** Plays the game out: the `winner` color's players make their first legal move, the other side only discards. Bots move on the host's clock. */
+  function playOut(S, winner = null, now = 1_000_000) {
+    for (let step = 0; step < 400 && S.phase !== 'over'; step++) {
+      now += BOT_DELAY;
+      if (S.deadline && now >= S.deadline && S.botAt) {
+        expire(S, now);
+        continue;
+      }
+      if (S.phase === 'opening') {
+        for (const c of SEATS) {
+          const id = seated(S, c);
+          if (S.phase === 'opening' && !S.opening.picks[c] && S.hands[c].length && !S.players[id].bot) {
+            assert.equal(act(S, id, { type: 'open', card: S.hands[c][0], col: openingCols(S.board, c, S.opening.round)[0] }, { now }), null);
+          }
+        }
+      } else if (S.phase === 'play') {
+        const spot = S.turn, id = seated(S, spot), c = colorOf(spot);
+        if (S.players[id].bot) continue;
+        const card = c === winner && S.hands[spot].find((x) => legalCells(S.board, c, rankOf(x), S.settings.rules).length);
+        const a = card ? { type: 'play', card, cell: legalCells(S.board, c, rankOf(card), S.settings.rules)[0] } : { type: 'discard', card: S.hands[spot][0] };
+        assert.equal(act(S, id, a, { now }), null);
+      }
+    }
+    assert.equal(S.phase, 'over');
+    return now;
+  }
+
+  test('the host turns partners on between games: the next two people sit as Red 2 and Black 2, and off again they watch', () => {
+    const S = newGame('ABCDE', 'h');
+    for (const [id, name] of [['h', 'Host'], ['b', 'Bo'], ['c', 'Cy']]) addPlayer(S, id, name);
+    refused(S, 'b', { type: 'settings', partners: true });
+    refused(S, 'h', { type: 'settings', partners: 'yes' });
+    refused(S, 'c', { type: 'seat', seat: 'R2' }); // no such seat with two players
+    ok(S, 'h', { type: 'settings', partners: true });
+    assert.deepEqual(places(S), { R: 'h', B: 'b', R2: 'c', B2: null });
+    addPlayer(S, 'd', 'Di');
+    addPlayer(S, 'e', 'Ed');
+    assert.deepEqual(places(S), { R: 'h', B: 'b', R2: 'c', B2: 'd' }, 'a newcomer takes the free seat');
+    assert.equal(S.players.e.seat, null);
+    assert.equal(act(S, 'h', { type: 'start' }), null);
+    assert.deepEqual(SPOTS.map((s) => S.hands[s].length), [3, 3, 3, 3]);
+    assert.deepEqual([S.decks.R.length, S.decks.B.length], [20, 20], 'each color’s half deck, shared by its two players');
+    const held = SPOTS.flatMap((s) => S.hands[s]);
+    assert.equal(new Set(held).size, 12);
+    for (const s of SPOTS) assert.ok(S.hands[s].every((c) => deckFor(colorOf(s)).includes(c)), `${s} holds its color’s cards`);
+    ok(S, 'h', { type: 'reset' });
+    refused(S, 'h', { type: 'bot', seat: 'B2' }); // Di is online there
+    ok(S, 'd', { type: 'seat', seat: null });
+    ok(S, 'h', { type: 'bot', seat: 'B2' });
+    assert.equal(seated(S, 'B2'), BOT_ID);
+    ok(S, 'h', { type: 'settings', partners: false });
+    assert.deepEqual(places(S), { R: 'h', B: 'b', R2: null, B2: null });
+    assert.equal(S.players.c.seat, null, 'Red 2 watches');
+    assert.ok(!S.players[BOT_ID], 'the bot in Black 2 goes');
+  });
+
+  test('a game needs all four seats filled, and the host can swap colors or change partners', () => {
+    const S = foursome();
+    ok(S, 'd', { type: 'seat', seat: null });
+    assert.match(act(S, 'h', { type: 'start' }), /Black 2 needs a player online/);
+    ok(S, 'd', { type: 'seat', seat: 'B2' });
+    refused(S, 'c', { type: 'swap' });
+    ok(S, 'h', { type: 'swap' });
+    assert.deepEqual(places(S), { R: 'b', B: 'h', R2: 'd', B2: 'c' }, 'partners stay together, in their places');
+    ok(S, 'h', { type: 'swap' });
+    // Red 1 keeps their seat, and each press gives them the next of the other three as a partner
+    const partners = [];
+    for (let i = 0; i < 3; i++) {
+      ok(S, 'h', { type: 'swap', partners: true });
+      partners.push(seated(S, 'R2'));
+      assert.equal(seated(S, 'R'), 'h');
+    }
+    assert.deepEqual(partners, ['b', 'd', 'c']);
+    ok(S, 'h', { type: 'settings', partners: false });
+    refused(S, 'h', { type: 'swap', partners: true });
+  });
+
+  test('only each color’s first partner places an opening card; nobody sees anyone else’s', () => {
+    const S = foursome();
+    ok(S, 'h', { type: 'start' });
+    assert.match(act(S, 'c', { type: 'open', card: S.hands.R2[0] }), /Your partner places/);
+    const card = S.hands.R[0];
+    ok(S, 'h', { type: 'open', card });
+    for (const id of ['b', 'c', 'd', 'e']) {
+      const v = viewFor(S, id);
+      assert.equal(v.opening.mine, null);
+      assert.ok(!JSON.stringify(v).includes(`"${card}"`), `${id} can’t see Red’s opening card, a partner included`);
+    }
+    assert.deepEqual(viewFor(S, 'c').opening.cols, [], 'Red 2 has nowhere to place one');
+    assert.equal(viewFor(S, 'h').opening.mine, card);
+  });
+
+  test('play starts with the lower card’s second partner, then turns go round the table, the colors taking turns', () => {
+    const S = dealt('5h', '9s');
+    assert.deepEqual([S.phase, S.order, S.turn], ['play', ['R2', 'B2', 'R', 'B'], 'R2']);
+    const v = viewFor(S, 'e');
+    assert.deepEqual([v.turn, v.turnAt, v.upNext, v.order], ['R', 'R2', 'B2', ['R2', 'B2', 'R', 'B']]);
+    assert.equal(act(S, 'h', { type: 'discard', card: S.hands.R[0] }), 'It’s not your turn.', 'not Red 1’s turn, though Red’s');
+    const seen = [];
+    for (let i = 0; i < 8; i++) {
+      seen.push(S.turn);
+      ok(S, seated(S, S.turn), { type: 'discard', card: S.hands[S.turn][0] });
+    }
+    assert.deepEqual(seen, ['R2', 'B2', 'R', 'B', 'R2', 'B2', 'R', 'B']);
+    for (const s of SPOTS) assert.equal(S.hands[s].length, 3, `${s} drew back up from its color’s deck`);
+    const T = dealt('9h', '5s');
+    assert.deepEqual([T.order, T.turn], [['B2', 'R2', 'B', 'R'], 'B2'], 'Black’s lower card: Black 2 starts');
+  });
+
+  test('nobody sees another player’s hand, plan or discard, their partner’s included', () => {
+    const S = dealt();
+    ok(S, 'c', { type: 'discard', card: S.hands.R2[0] }); // Cy, Red 2, throws one away
+    const thrown = S.history[S.history.length - 1];
+    assert.deepEqual([thrown.seat, thrown.at], ['R', 'R2']);
+    const card = S.hands.R2.find((x) => legalCells(S.board, 'R', rankOf(x)).length);
+    if (card) ok(S, 'c', { type: 'plan', card, cell: legalCells(S.board, 'R', rankOf(card))[0] }); // and plans during the others' turns
+    for (const id of ['h', 'b', 'c', 'd', 'e']) {
+      const v = viewFor(S, id);
+      const spot = SPOTS.find((s) => seated(S, s) === id) ?? null;
+      assert.equal(v.mySpot, spot);
+      assert.deepEqual(v.hand, spot ? S.hands[spot] : null);
+      const text = JSON.stringify(v);
+      for (const s of SPOTS) if (s !== spot) for (const x of S.hands[s]) assert.ok(!text.includes(`"${x}"`), `${id} can’t see ${s}’s ${x}`);
+      assert.equal(v.last.card, id === 'c' ? thrown.card : null, `${id} sees the discard only if it was theirs`);
+      assert.deepEqual(v.holds, { R: 3, B: 3, R2: 3, B2: 3 }, 'how many cards each holds is no secret');
+      if (id !== 'c') assert.equal(v.plan, null);
+    }
+    assert.equal(viewFor(S, 'd').counts.R.held, 6, 'a color’s count is both hands');
+  });
+
+  test('a player out of cards is skipped while their partner plays on, and the game ends when both colors are out', () => {
+    const S = dealt(); // Red 2 to play
+    S.decks.R = [];
+    S.hands.R = []; // Red 1 has run out
+    ok(S, 'c', { type: 'discard', card: S.hands.R2[0] });
+    assert.equal(S.turn, 'B2');
+    assert.equal(viewFor(S, 'e').upNext, 'B', 'Red 1 is skipped');
+    ok(S, 'd', { type: 'discard', card: S.hands.B2[0] });
+    assert.equal(S.turn, 'B');
+    S.decks.B = [];
+    S.hands.B2 = [];
+    S.hands.B = S.hands.B.slice(0, 1);
+    S.hands.R2 = S.hands.R2.slice(0, 1);
+    ok(S, 'b', { type: 'discard', card: S.hands.B[0] }); // Black is out
+    assert.equal(S.turn, 'R2');
+    ok(S, 'c', { type: 'discard', card: S.hands.R2[0] });
+    assert.equal(S.phase, 'over');
+    assert.deepEqual(Object.keys(S.final).sort(), ['B', 'B2', 'R', 'R2', 'names']);
+    assert.deepEqual(S.final.names, { R: 'Host', B: 'Bo', R2: 'Cy', B2: 'Di' });
+  });
+
+  test('spaces count by color, and both partners get the win on the scoreboard', () => {
+    const S = dealt();
+    playOut(S, 'R');
+    assert.equal(S.winner, 'R');
+    assert.match(S.reason, /^Red holds \d+ spaces to Black’s \d+\.$/);
+    const st = S.stats.players;
+    assert.deepEqual(['h', 'c', 'b', 'd'].map((id) => [st[id].played, st[id].won]), [[1, 1], [1, 1], [1, 0], [1, 0]]);
+    assert.equal(st.h.spaces, st.c.spaces);
+    // each player's own accuracy row, and only the player who made a move sees what would have been better
+    const T = viewFor(S, 'h').tally;
+    assert.deepEqual(Object.keys(T).sort(), ['B', 'B2', 'R', 'R2']);
+    for (const id of ['h', 'c']) {
+      for (const [i, m] of viewFor(S, id).history.entries()) if (m.better) assert.equal(S.history[i].rate.by, id, `${id} sees only their own better moves`);
+    }
+  });
+
+  test('a draw offer or a resignation from either partner is for both, and either of the other side can answer', () => {
+    const S = dealt(); // Red 2 to play
+    ok(S, 'c', { type: 'draw' });
+    assert.deepEqual(viewFor(S, 'd').drawOffer, { seat: 'R', declined: false, by: 'c' });
+    assert.equal(act(S, 'h', { type: 'draw' }), 'Your partner has offered a draw: waiting for an answer.');
+    refused(S, 'h', { type: 'draw', accept: true });
+    ok(S, 'b', { type: 'draw', accept: true });
+    assert.deepEqual([S.winner, S.how, S.reason], ['draw', 'agreed', 'Both sides agreed to a draw.']);
+    const T = dealt();
+    ok(T, 'd', { type: 'resign' });
+    assert.deepEqual([T.winner, T.reason], ['R', 'Di resigned for Black.']);
+    assert.deepEqual(['b', 'd'].map((id) => T.stats.players[id].won), [0, 0]);
+  });
+
+  test('the bot answers a draw offer only when both of the other side are bots', () => {
+    const S = foursome();
+    ok(S, 'b', { type: 'seat', seat: null });
+    ok(S, 'h', { type: 'bot', seat: 'B' }); // Black: the bot and Di
+    const T = dealt('5h', '9s', S);
+    ok(T, 'c', { type: 'draw' });
+    assert.equal(T.drawOffer.declined, false, 'Di answers for Black');
+  });
+
+  test('a bot’s move leaves a draw offer to its side standing: its person partner answers', () => {
+    const S = foursome();
+    ok(S, 'd', { type: 'seat', seat: null });
+    ok(S, 'h', { type: 'bot', seat: 'B2' }); // Black: Bo, and the bot as Black 2, who moves next
+    let now = 1_000_000;
+    const T = dealt('5h', '9s', S, now);
+    assert.equal(act(T, 'c', { type: 'draw' }, { now }), null);
+    assert.equal(T.drawOffer.declined, false, 'Bo answers for Black');
+    assert.equal(act(T, 'c', { type: 'discard', card: T.hands.R2[0] }, { now }), null);
+    assert.equal(T.turn, 'B2');
+    expire(T, now = T.deadline);
+    assert.deepEqual([T.turn, T.last.at, T.last.bot, T.drawOffer.declined], ['R', 'B2', true, false], 'the bot moved, and the offer stands');
+    assert.equal(act(T, 'h', { type: 'discard', card: T.hands.R[0] }, { now }), null);
+    assert.equal(act(T, 'b', { type: 'draw', accept: true }, { now }), null);
+    assert.deepEqual([T.winner, T.how], ['draw', 'agreed']);
+  });
+
+  test('a plan is dropped if a partner plays on that space first; one meant to cover your own card is made', () => {
+    const setUp = () => {
+      const T = dealt(); // Red 2 (Cy) to play, then Black 2 (Di), Red 1 (Host) and Black 1 (Bo)
+      const mine = ['13h', '2h', '3h'], cys = ['7h', '4h', '6h'];
+      T.decks.R = T.decks.R.concat(T.hands.R, T.hands.R2).filter((c) => !mine.includes(c) && !cys.includes(c) && c !== '5h');
+      Object.assign(T.hands, { R: mine, R2: cys });
+      return T;
+    };
+    const T = setUp();
+    ok(T, 'h', { type: 'plan', card: '13h', cell: 17 }); // the empty space above Red's 5
+    ok(T, 'c', { type: 'play', card: '7h', cell: 17 }); // Cy plays there first
+    ok(T, 'd', { type: 'discard', card: T.hands.B2[0] });
+    assert.deepEqual([T.turn, T.board[17].card, T.plans], ['R', '7h', {}], 'the king doesn’t cover Cy’s 7');
+    assert.deepEqual(viewFor(T, 'h').planGone, { card: '13h', cell: 17 });
+    const U = setUp();
+    ok(U, 'h', { type: 'plan', card: '13h', cell: 22 }); // on Red's own 5, meaning to
+    ok(U, 'c', { type: 'discard', card: '4h' });
+    ok(U, 'd', { type: 'discard', card: U.hands.B2[0] });
+    assert.deepEqual([U.turn, U.board[22].card, U.history[U.history.length - 1].planned], ['B', '13h', true]);
+  });
+
+  test('turning partners off, or splitting the pair, ends their run of wins', () => {
+    const S = foursome();
+    ok(S, 'h', { type: 'settings', stayOn: true });
+    ok(S, 'h', { type: 'start' });
+    playOut(S, 'R');
+    assert.deepEqual(S.streak, { id: 'h', n: 1, mate: 'c' });
+    ok(S, 'h', { type: 'settings', partners: false });
+    assert.deepEqual([S.streak, viewFor(S, 'h').streak], [{ id: null, n: 0 }, null]);
+    const T = foursome();
+    ok(T, 'h', { type: 'settings', stayOn: true });
+    ok(T, 'h', { type: 'start' });
+    playOut(T, 'R');
+    ok(T, 'h', { type: 'swap' });
+    assert.deepEqual(T.streak, { id: 'h', n: 1, mate: 'c' }, 'swapping colors keeps the pair together');
+    ok(T, 'h', { type: 'swap', partners: true });
+    assert.deepEqual(T.streak, { id: null, n: 0 }, 'new partners: a new run');
+  });
+
+  test('each of the four has their own time bank, running only on their own turn', () => {
+    const S = foursome();
+    ok(S, 'h', { type: 'settings', bank: 180 });
+    const now = 1_004_000;
+    const T = dealt('5h', '9s', S, now - 4000);
+    assert.deepEqual(Object.keys(T.bank).sort(), ['B', 'B2', 'R', 'R2']);
+    assert.deepEqual(Object.entries(T.bankFrom).filter(([, v]) => v != null).map(([k]) => k), ['R2'], 'Red 2’s turn: only their bank runs');
+    assert.equal(act(T, 'c', { type: 'discard', card: T.hands.R2[0] }, { now }), null);
+    assert.equal(T.bank.R2, 176000);
+    assert.equal(T.bankFrom.B2, now);
+    const v = viewFor(T, 'd', now + 1000);
+    assert.deepEqual([v.banks.B2.ms, v.banks.R2.ms, v.banks.R.due], [179000, 176000, null]);
+    shiftClock(T, 500);
+    assert.equal(T.bankFrom.B2, now + 500, 'a hand-off moves the running bank onto the new host’s clock');
+  });
+
+  test('a match belongs to two pairs: colors swap each game, and new partners start a new match', () => {
+    const S = foursome();
+    ok(S, 'h', { type: 'settings', bestOf: 3 });
+    ok(S, 'h', { type: 'start' });
+    assert.deepEqual([S.match.ids, S.match.mates], [['h', 'b'], { h: 'c', b: 'd' }]);
+    playOut(S, 'R');
+    assert.deepEqual([S.match.wins, S.match.games, S.match.last], [{ h: 1, b: 0 }, 1, { R: 'h', B: 'b' }]);
+    assert.deepEqual(viewFor(S, 'e').match.who, [{ id: 'h', name: 'Host', won: 1, mate: 'c', mateName: 'Cy' }, { id: 'b', name: 'Bo', won: 0, mate: 'd', mateName: 'Di' }]);
+    ok(S, 'h', { type: 'start' });
+    assert.deepEqual(places(S), { R: 'b', B: 'h', R2: 'd', B2: 'c' }, 'the pairs swap colors, each partner in their place');
+    playOut(S, 'B');
+    assert.deepEqual([S.match.wins.h, S.match.champ], [2, 'h'], 'Host and Cy win the match');
+    ok(S, 'h', { type: 'reset' });
+    ok(S, 'h', { type: 'swap', partners: true });
+    ok(S, 'h', { type: 'start' });
+    assert.deepEqual([S.match.games, S.match.mates[seated(S, 'R')]], [0, seated(S, 'R2')], 'new partners: a new match');
+    refused(S, 'h', { type: 'settings', partners: false }); // mid-game
+  });
+
+  test('changing the number of players part way through a match asks to end it first', () => {
+    const S = foursome();
+    ok(S, 'h', { type: 'settings', bestOf: 3 });
+    ok(S, 'h', { type: 'start' });
+    playOut(S, 'R');
+    assert.match(act(S, 'h', { type: 'settings', partners: false }), /A match is under way/);
+    ok(S, 'h', { type: 'settings', partners: false, endMatch: true });
+    assert.equal(S.match, null);
+  });
+
+  test('winner stays on: the losing pair’s seats go to the next two in line, and a run of wins is the pair’s', () => {
+    const S = foursome();
+    addPlayer(S, 'f', 'Flo');
+    ok(S, 'h', { type: 'settings', stayOn: true });
+    ok(S, 'e', { type: 'line' });
+    ok(S, 'f', { type: 'line' });
+    ok(S, 'h', { type: 'start' });
+    playOut(S, 'R');
+    assert.deepEqual(places(S), { R: 'h', B: 'e', R2: 'c', B2: 'f' });
+    assert.deepEqual(S.line, ['b', 'd'], 'the losers go to the back of the line');
+    assert.deepEqual(viewFor(S, 'b').streak, { id: 'h', n: 1, mate: 'c' });
+    ok(S, 'h', { type: 'start' });
+    playOut(S, 'R');
+    assert.deepEqual([places(S).B, places(S).B2, S.streak.n], ['b', 'd', 2]);
+    // with one waiting, they take the first partner's seat and the second partner stays on
+    ok(S, 'f', { type: 'line', join: false });
+    ok(S, 'h', { type: 'start' });
+    playOut(S, 'B');
+    assert.deepEqual(places(S), { R: 'e', B: 'b', R2: 'c', B2: 'd' });
+    assert.deepEqual([S.streak.id, S.streak.mate, S.streak.n], ['b', 'd', 1]);
+  });
+
+  test('a bot can take any seat, playing from its own hand alone, and four bots play a game to the end', () => {
+    const S = foursome();
+    ok(S, 'c', { type: 'seat', seat: null });
+    ok(S, 'h', { type: 'bot', seat: 'R2', level: 'hard' }); // a bot partner for the host
+    ok(S, 'h', { type: 'start' });
+    assert.equal(S.practice, true, 'a game with a bot is practice');
+    const v = viewFor(S, BOT_ID);
+    assert.deepEqual([v.mySpot, v.hand], ['R2', S.hands.R2]);
+    playOut(S, 'R');
+    assert.ok(S.history.some((m) => m.at === 'R2' && m.bot), 'the bot moved as Red 2');
+    assert.equal(S.stats.games, 0, 'practice games don’t count');
+    // four bots: everyone watches
+    const T = newGame('ABCDE', 'h');
+    addPlayer(T, 'h', 'Host');
+    ok(T, 'h', { type: 'settings', partners: true });
+    ok(T, 'h', { type: 'seat', seat: null });
+    for (const s of SPOTS) ok(T, 'h', { type: 'bot', seat: s });
+    assert.deepEqual(SPOTS.map((s) => T.players[seated(T, s)].bot), [true, true, true, true]);
+    let now = 1_000_000;
+    assert.equal(act(T, 'h', { type: 'start' }, { now }), null);
+    for (let i = 0; i < 300 && T.phase !== 'over'; i++) expire(T, (now += BOT_DELAY));
+    assert.equal(T.phase, 'over');
+    const turns = T.history.filter((m) => m.kind !== 'open').map((m) => m.at);
+    assert.deepEqual(turns.slice(0, 4), T.order, 'round the table in the order of turns');
+  });
+
+  test('Undo and the daily deal are for two players', () => {
+    const S = foursome();
+    ok(S, 'b', { type: 'seat', seat: null });
+    ok(S, 'd', { type: 'seat', seat: null });
+    ok(S, 'h', { type: 'bot', seat: 'B' });
+    ok(S, 'h', { type: 'bot', seat: 'B2' });
+    refused(S, 'h', { type: 'daily' });
+    const T = dealt('5h', '9s', S);
+    ok(T, 'c', { type: 'discard', card: T.hands.R2[0] });
+    assert.equal(viewFor(T, 'c').mayUndo, false);
+    assert.match(act(T, 'c', { type: 'undo' }), /can’t be taken back/);
+    assert.deepEqual(T.undo, []);
+  });
+
+  test('someone watching can take over a partner who dropped out, with their hand, and a nudge goes to whoever’s turn it is', () => {
+    let now = 1_000_000;
+    const S = dealt('5h', '9s', foursome(), now);
+    assert.equal(viewFor(S, 'b', now).nudgeTo, 'R2');
+    assert.equal(typeof act(S, 'b', { type: 'nudge' }, { now }), 'string', 'too soon');
+    now += NUDGE_AFTER;
+    assert.equal(act(S, 'b', { type: 'nudge' }, { now }), null);
+    S.players.c.online = false;
+    S.players.c.offlineAt = now;
+    const hand = S.hands.R2.slice();
+    assert.match(act(S, 'e', { type: 'seat', seat: 'R2' }, { now: now + 1000 }), /only just dropped out/);
+    assert.equal(act(S, 'e', { type: 'seat', seat: 'R2' }, { now: now + TAKEOVER_AFTER }), null);
+    assert.deepEqual([seated(S, 'R2'), viewFor(S, 'e').hand], ['e', hand]);
+    assert.equal(S.players.c.seat, null);
+  });
+
+  test('a two-player save from before partners loads as one, and a partners game survives a reload', () => {
+    const S = lobby();
+    ok(S, 'h', { type: 'start' });
+    delete S.order;
+    delete S.settings.partners;
+    const T = normalizeState(JSON.parse(JSON.stringify(S)));
+    assert.deepEqual([T.order, T.settings.partners, Object.keys(T.hands)], [null, false, ['R', 'B']]);
+    const P = dealt();
+    const Q = normalizeState(JSON.parse(JSON.stringify(P)));
+    assert.deepEqual([Q.order, Q.turn, Q.players.c.slot, Q.hands.R2], [P.order, 'R2', 1, P.hands.R2]);
+    ok(Q, 'c', { type: 'discard', card: Q.hands.R2[0] });
+    assert.equal(Q.turn, 'B2');
   });
 });

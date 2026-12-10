@@ -14,7 +14,12 @@ export interface RoundResult {
   decOk: boolean;
   icpOk: boolean;
   late: boolean; // the timer locked it in
+  // in a team's history once the game is over: who set each number, this team's own picks (dec) and the
+  // other team's at this code (icp); left out during the game, and missing from rounds saved before it was kept
+  pickBy?: { dec: (string | null)[]; icp: (string | null)[] };
 }
+/** How a team did at naming the other team's four words, in the tiebreak or after a game. */
+export interface NameScore { m: boolean[]; typo?: boolean[]; n: number }
 export interface TeamView {
   members: string[];
   enc: string | null;
@@ -41,6 +46,9 @@ export interface TeamView {
   readyBy: string | null; // who said so
   nudges: number; // nudges sent to this round's encryptor
   nudgeBy: string | null; // who sent the last one
+  written: number; // while clues are written: how many of the three the encryptor has written so far (only the count)
+  // after a game: the team's go at naming the other team's words; missed: nobody on the team was here (by: null), or the host showed the words without waiting (by: the host)
+  named: (NameScore & { guess: string[]; by: string | null; skip?: boolean; missed?: boolean }) | null;
 }
 export interface View {
   room: string;
@@ -65,7 +73,8 @@ export interface View {
   deadlineIn: number | null;
   pausedLeft: number | null; // ms left on a clock the host has paused
   held: boolean; // the host paused the clock, even if it hasn't started in this step yet
-  players: Record<string, { name: string; team: TeamKey | null; online: boolean; mark: string }>; // mark: a symbol the player picked, or ''
+  // mark: a symbol the player picked, or ''; away: they said they'd be right back
+  players: Record<string, { name: string; team: TeamKey | null; online: boolean; mark: string; away: boolean }>;
   gone: { id: string; name: string }[]; // players the host removed from a team during this game
   spectators: string[];
   seers: string[]; // people watching whom the host lets see both teams' secrets this game
@@ -75,7 +84,7 @@ export interface View {
   after: 'next' | 'tiebreak' | 'over' | null;
   winner: TeamKey | null;
   reason: string;
-  tbResult: Record<TeamKey, { m: boolean[]; typo?: boolean[]; n: number }> | null;
+  tbResult: Record<TeamKey, NameScore> | null;
   stats: {
     games: number;
     draws: number;
@@ -89,6 +98,8 @@ export interface View {
   predTally: { id: string; name: string; right: number; tried: number }[] | null; // this game's codes guessed by people watching
   votes: { clue: string; n: number }[] | null; // after a game: best-clue votes, most first; a clue is 'A:2:0' (team, round, which)
   myVote: string | null;
+  // in the waiting room, while two captains pick the teams: the captains, whose turn it is, and who's still to be picked
+  picking: { capA: string; capB: string; turn: TeamKey; pool: string[] } | null;
 }
 /** What the screen remembers in this tab only. */
 export type Local = Record<string, any>;

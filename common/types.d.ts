@@ -16,6 +16,33 @@ export interface BaseState {
   secrets?: Record<string, string>; // secret token → public id; added by net.js, never put in a view
   deadline?: number | null; // only for games with a clock (see expire)
   phase?: string; // 'lobby' and 'over' are between games: the only times the room can move to another game
+  night?: Night | null; // the night's standings (common/night.js); added by net.js, never put in a view
+}
+
+/** One person's line in the night's standings (common/night.js). */
+export interface NightRow {
+  name: string;
+  played: number;
+  won: number;
+  drawn: number;
+}
+/** The night's standings as everyone sees them (net.js's 'night'): games of each kind tonight, by folder, and a row per person. */
+export interface Standings {
+  games: Record<string, number>;
+  rows: NightRow[];
+}
+/** One finished game in the night's standings, as the host counted it. */
+export interface NightGame {
+  id: string; // the game's folder and its result's key, so it's counted once
+  game: string; // the game's folder, e.g. 'outrank/'
+  players: string[]; // the names of everyone who played it
+  winners: string[] | null; // … of whoever won it ([] for a draw), or null for a result from before games said
+  at: number; // when it was counted, on the host's clock
+}
+/** … and the standings as the host keeps them, with the room's game: worked out from the games counted. */
+export interface Night extends Standings {
+  at: number; // when the last game was added, on the host's clock
+  counted: NightGame[]; // the games in them, in the order they were counted, so two tables can be merged
 }
 
 /** Every action has a type; 'handoff' and 'kick' are the two net.js knows about. */
@@ -65,7 +92,8 @@ export type PlayerMsg =
   | { t: 'bye' }
   | { t: 'handoff-ok'; n: string }
   | { t: 'mark'; mark: string }
-  | { t: 'react'; e: string };
+  | { t: 'react'; e: string }
+  | { t: 'vote'; g: string };
 
 export type HostMsg =
   | { t: 'state'; v: object; b?: number }
@@ -82,7 +110,9 @@ export type HostMsg =
   | { t: 'go-soon'; game: string; room: string; name: string; wait: number }
   | { t: 'go-off' }
   | { t: 'go'; game: string; room: string; name: string }
-  | { t: 'react'; e: string; from: string; name: string; mark: string };
+  | { t: 'react'; e: string; from: string; name: string; mark: string }
+  | { t: 'votes'; v: Record<string, number>; mine?: string } // mine: this player's own vote, a game's folder or ''
+  | { t: 'night'; n: Standings | null };
 
 /** The heads-up before the host takes everyone to another game (net.js's 'go-soon'), and who this tab is. */
 export interface GoSoon {
@@ -120,4 +150,6 @@ export interface Handlers {
   onGoOff(): void;
   onGo(go: Go): void;
   onReact(r: Reaction): void;
+  onVotes(votes: Record<string, number>, mine: string): void; // mine: this page's own vote, a game's folder or ''
+  onNight(standings: Standings | null): void;
 }

@@ -4,8 +4,9 @@ import * as net from '../../common/net.js';
 import * as rules from './rules.js';
 import {
   state, render, cleanView, moveText, clockText, pageTitle, confirmOn, setConfirm, hintFor, keyTargets, keysLive, pickLive, screenPlace, replayStep, resultFor, matchUnderWay,
+  planTargets, bankShown, recapText, dailyText, myTurn, leadAt,
 } from './ui.js';
-import { toast } from '../../common/page.js';
+import { toast, copyText } from '../../common/page.js';
 import { startPage } from '../../common/setup.js';
 import { announceMessage } from '../../common/dom.js';
 import { getAttention, setTitle } from '../../common/attention.js';
@@ -18,7 +19,7 @@ import { KEYS } from './keys.js';
 const $ = (s) => document.querySelector(s);
 
 let kept = ''; // the finished game last noted, so each view of the same result doesn't read storage again
-const { clean, SEATS, OTHER } = rules;
+const { clean, SEATS, SPOTS, OTHER, colorOf, moveSpot } = rules;
 
 const { confirmThen } = startPage({
   game: rules,
@@ -63,21 +64,28 @@ function keepResult(before, v) {
 /** @param {import('./types.d.ts').View} before @param {import('./types.d.ts').View} after */
 function soundsFor(before, after) {
   if (!before || !after || before.room !== after.room) return;
-  const mine = after.mySeat;
+  const mine = after.mySeat, spot = after.mySpot;
   if (after.phase === 'over' && before.phase !== 'over') {
-    const played = after.final ? SEATS.find((s) => after.final[s] === after.me) : mine;
+    // the color you played (with partners, yours and your partner's)
+    const at = after.final ? SPOTS.find((s) => after.final[s] === after.me) : spot;
+    const played = at ? colorOf(at) : null;
     play(!played || after.winner === 'draw' || after.winner === played ? 'win' : 'lose');
     return;
   }
   const L = after.last;
-  const fresh = L && JSON.stringify(L) !== JSON.stringify(before.last);
+  // a move taken back (Undo) leaves an earlier move as the latest: that's no new card put down
+  const undone = !!L && !!before.last && before.gameId === after.gameId && (L.n ?? 0) < (before.last.n ?? 0);
+  const fresh = L && !undone && JSON.stringify(L) !== JSON.stringify(before.last);
   if (fresh && (L.kind === 'play' || L.kind === 'discard')) {
-    // a player hears a capture as good or bad news; any other move by someone else (every move, watching) is a card put down
+    // a player hears a capture as good or bad news (a partner's too); any other move by someone else (every move,
+    // watching) is a card put down
     if (L.kind === 'play' && L.took && mine) play(L.seat === mine ? 'good' : 'bad');
-    else if (L.seat !== mine) play('card');
+    else if (moveSpot(L) !== spot) play('card');
   }
   rematchAsked(before, after);
-  if (after.phase === 'play' && mine && after.turn === mine && (before.turn !== mine || before.phase !== 'play')) {
+  // your turn: it just came round, or others' planned moves came straight back after yours
+  const plannedReply = fresh && L.kind === 'play' && L.planned && moveSpot(L) !== spot;
+  if (myTurn(after) && (before.turnAt !== spot || before.phase !== 'play' || plannedReply)) {
     play('turn');
     getAttention('● Your turn');
   }
@@ -85,11 +93,11 @@ function soundsFor(before, after) {
   if (after.phase === 'lobby' && Object.keys(after.players).length > Object.keys(before.players).length) play('join');
 }
 
-/** When the other player (or, for the host, either player) asks for a rematch: a cue, and the tab's title flashes. */
+/** When another player (or, for the host, any player) asks for a rematch: a cue, and the tab's title flashes. */
 function rematchAsked(before, after) {
   if (after.phase !== 'over' || before.phase !== 'over' || !after.rematch || !before.rematch) return;
-  const asking = SEATS.filter((s) => after.rematch[s] && !before.rematch[s] && after.seats[s] && after.seats[s] !== after.me);
-  const forMe = after.mySeat ? asking.includes(OTHER[after.mySeat]) : after.host === after.me && asking.length > 0;
+  const asking = SPOTS.filter((s) => after.rematch[s] && !before.rematch[s] && after.seats[s] && after.seats[s] !== after.me);
+  const forMe = after.mySeat ? asking.length > 0 : after.host === after.me && asking.length > 0;
   if (!forMe) return;
   play('turn');
   getAttention('● Rematch?');
@@ -98,14 +106,14 @@ function rematchAsked(before, after) {
 /** Tells a player someone nudged them: a sound, a message, and a flashing tab title if they're elsewhere (as in Crosstalk). */
 function nudged(before, after) {
   if (!before || !after || before.room !== after.room || !after.nudgeTo || after.seats[after.nudgeTo] !== after.me) return;
-  const was = before.phase === after.phase && before.turn === after.turn ? before.nudges || 0 : 0; // nudges start again each turn
+  const was = before.phase === after.phase && before.turnAt === after.turnAt ? before.nudges || 0 : 0; // nudges start again each turn
   if (after.nudges <= was) return;
   play('turn');
   toast(`${after.players[after.nudgeBy]?.name || 'Someone'} sent a nudge: everyone is waiting for your move.`);
   getAttention('● Everyone is waiting for your move', { buzz: true });
 }
 
-/** When the other player offers a draw: a cue, and the tab's title flashes, since it waits on an answer. */
+/** When the other player (with partners, either of the other side) offers a draw: a cue, and the tab's title flashes, since it waits on an answer. */
 function drawOffered(before, after) {
   const o = after?.drawOffer;
   if (!before || !o || o.declined || !after.mySeat || o.seat !== OTHER[after.mySeat]) return;
@@ -115,12 +123,17 @@ function drawOffered(before, after) {
   getAttention('● A draw is offered');
 }
 
-/** Reads the other player's moves (and both opening cards) out to screen readers; someone watching hears every move. */
+/** Reads others' moves (a partner's too, and both opening cards) out to screen readers; someone watching hears every move. */
 function readOutMoves(before, after) {
   if (!before || !after || before.room !== after.room) return;
   let seen = before.log.length ? before.log[before.log.length - 1].n : 0;
-  if ((after.log.length ? after.log[after.log.length - 1].n : 0) < seen) seen = 0; // a new game numbers its moves from 1
-  for (const m of after.log) if (m.n > seen && (!m.seat || m.seat !== after.mySeat)) announceMessage(moveText(after, m, true));
+  const latest = after.log.length ? after.log[after.log.length - 1].n : 0;
+  if (latest < seen) {
+    // a new game numbers its moves from 1; in the same game, moves were taken back (Undo against the bot)
+    if (before.gameId === after.gameId) return announceMessage('A move was taken back.');
+    seen = 0;
+  }
+  for (const m of after.log) if (m.n > seen && (!m.seat || moveSpot(m) !== after.mySpot)) announceMessage(moveText(after, m, true));
 }
 
 /** Reads new chat messages from other people out to screen readers. */
@@ -155,6 +168,7 @@ document.addEventListener('click', (e) => {
   }
   const a = b.dataset.act;
   if (SIMPLE_ACTIONS.includes(a)) net.send({ type: a });
+  else if (a === 'partners') net.send({ type: 'swap', partners: true }); // with partners: Red 1 gets the next partner
   else if (a === 'seat') net.send({ type: 'seat', seat: b.dataset.seat });
   else if (a === 'pile') {
     // show the cards in a pile, or hide them again
@@ -180,15 +194,37 @@ document.addEventListener('click', (e) => {
   else if (a === 'resign') confirmThen('resign', () => net.send({ type: 'resign' }));
   else if (a === 'draw') net.send(b.dataset.v === 'offer' ? { type: 'draw' } : { type: 'draw', accept: b.dataset.v === 'yes' });
   else if (a === 'nudge') net.send({ type: 'nudge' });
-  else if (a === 'autoplay') toggleAutoplay();
+  else if (a === 'plan') {
+    // during the other player's turn: plan the picked card on a space, or drop the plan (tapping it again does too)
+    const P = state.view?.plan;
+    if (b.dataset.v === 'off') return net.send({ type: 'plan', card: null });
+    if (!L.selected) return toast('Pick a card from your hand first.');
+    planAt(+b.dataset.spot, P);
+  } else if (a === 'undo') {
+    Object.assign(L, { selected: null, pending: null, hint: null, keyCell: null });
+    net.send({ type: 'undo' });
+  } else if (a === 'daily') net.send({ type: 'daily' });
+  else if (a === 'line') net.send({ type: 'line', join: b.dataset.v === 'join' });
+  else if (a === 'jump' || a === 'swing') jumpTo(+b.dataset.v);
+  else if (a === 'lead') {
+    // a tap on the lead chart jumps to the move nearest where it landed: on a phone a move's strip is too thin to aim at
+    const box = b.getBoundingClientRect();
+    if (box.width) jumpTo(leadAt(+b.dataset.n, (e.clientX - box.left) / box.width));
+  }
+  else if (a === 'recap' && state.view) {
+    const daily = !!state.view.daily;
+    copyText(daily ? dailyText(state.view) : recapText(state.view), daily ? 'Your result is copied. Paste it to friends to compare.' : 'Game recap copied. Paste it into your group chat.',
+      `Your browser didn’t allow copying. Open “${daily ? 'Your result as text' : 'The recap as text'}” and copy it from there.`);
+  } else if (a === 'autoplay') toggleAutoplay();
   else if (a === 'catchup') lookBack(b.dataset.v !== 'off');
   else if (a === 'matchlen') {
-    // the answer to "End the current match?" (see matchAsk in ui.js)
-    const of = L.matchAsk;
-    L.matchAsk = null;
-    if (b.dataset.v === 'end' && of != null) net.send({ type: 'settings', bestOf: of, endMatch: true });
+    // the answer to "End the current match?" (see matchAsk in ui.js): a new length, or a new number of players
+    const of = L.matchAsk, four = L.playersAsk;
+    L.matchAsk = L.playersAsk = null;
+    if (b.dataset.v === 'end' && four != null) net.send({ type: 'settings', partners: four, endMatch: true });
+    else if (b.dataset.v === 'end' && of != null) net.send({ type: 'settings', bestOf: of, endMatch: true });
     render();
-    $('#bestOf')?.focus();
+    $(four != null ? '#players' : '#bestOf')?.focus();
   }
   else if (a === 'hint') {
     // what the bot would do in your seat, from your own view: the card is picked, and focus moves to the
@@ -239,15 +275,38 @@ function secondTap(cell) {
   return false;
 }
 
+/** Plans the picked card on a space for when your turn starts; the same card on the space it's planned for drops the plan. */
+function planAt(cell, P = state.view?.plan) {
+  const card = state.local.selected;
+  if (P && P.card === card && P.cell === cell) net.send({ type: 'plan', card: null });
+  else net.send({ type: 'plan', card, cell });
+}
+
+// Folding sections stay open or shut across redraws: the recap as text, for this game. The toggle event doesn't
+// bubble, so it's caught on its way down.
+document.addEventListener('toggle', (e) => {
+  const el = /** @type {HTMLDetailsElement} */ (e.target);
+  if (el.id === 'recap') state.local.recapOpen = el.open ? state.view?.gameId : null;
+}, true);
+
 document.addEventListener('change', (e) => {
   const el = /** @type {HTMLSelectElement} */ (e.target);
-  if (el.id === 'tiebreak') net.send({ type: 'settings', tiebreak: el.value === '1' });
+  if (el.id === 'players') {
+    // two players, or four as partners; part way through a match, that would end it: ask first (see matchAsk in ui.js)
+    const four = el.value === '4';
+    if (state.view && matchUnderWay(state.view)) {
+      Object.assign(state.local, { playersAsk: four, matchAsk: null });
+      render();
+    } else net.send({ type: 'settings', partners: four });
+  } else if (el.id === 'tiebreak') net.send({ type: 'settings', tiebreak: el.value === '1' });
+  else if (el.id === 'stayOn') net.send({ type: 'settings', stayOn: el.value === '1' });
   else if (el.id === 'rules') net.send({ type: 'settings', rules: el.value });
-  else if (el.id === 'turnTimer') net.send({ type: 'settings', timer: +el.value });
+  // the clock: a turn timer ("30") or a time bank ("b300"), each turning the other off
+  else if (el.id === 'turnTimer') net.send(el.value.startsWith('b') ? { type: 'settings', bank: +el.value.slice(1), timer: 0 } : { type: 'settings', timer: +el.value, bank: 0 });
   else if (el.id === 'bestOf') {
     // part way through a match, a new length would end it: ask first (see matchAsk in ui.js)
     if (state.view && matchUnderWay(state.view)) {
-      state.local.matchAsk = +el.value;
+      Object.assign(state.local, { matchAsk: +el.value, playersAsk: null });
       render();
     } else net.send({ type: 'settings', bestOf: +el.value });
   }
@@ -260,10 +319,26 @@ let lastSecond = null;
 setInterval(() => {
   const V = state.view;
   if (!V || state.turnAt == null) return;
-  const secs = Math.max(0, Math.ceil((state.turnAt - Date.now()) / 1000));
+  let secs = Math.max(0, Math.ceil((state.turnAt - Date.now()) / 1000));
   for (const el of document.querySelectorAll('[data-countdown]')) {
     el.querySelector('b').textContent = clockText(secs);
     el.classList.toggle('urgent', secs <= 10);
+  }
+  if (V.banks) {
+    // the time banks: the one on the clock counts down, then the grace for the move once it's empty
+    const elapsed = Date.now() - state.viewAt;
+    for (const el of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[data-bank]'))) {
+      const s = SPOTS.find((x) => x === el.dataset.bank); // a place: with partners, each of the four has a bank
+      if (!s) continue;
+      const b = bankShown(V.banks, s, elapsed);
+      el.querySelector('b').textContent = b.text;
+      el.querySelector('i').textContent = b.grace ? ' to move' : '';
+      el.classList.toggle('grace', b.grace);
+      el.classList.toggle('urgent', b.urgent);
+    }
+    // both players can be on the clock while choosing opening cards: the ticks are for this player's own
+    const mine = V.mySpot && V.banks[V.mySpot];
+    if (mine && mine.due != null) secs = Math.ceil(bankShown(V.banks, V.mySpot, elapsed).due / 1000);
   }
   if (secs !== lastSecond) {
     lastSecond = secs;
@@ -271,11 +346,11 @@ setInterval(() => {
   }
 }, 250);
 
-/** Whether the clock is on this player: their turn, or an opening card they haven't put down yet. */
+/** Whether the clock is on this player: their turn, or an opening card they haven't put down yet (with partners, a first partner's). */
 function onTheClock(V) {
-  if (!V.mySeat) return false;
-  if (V.phase === 'opening') return !!V.opening && V.opening.down[V.mySeat] == null;
-  return V.phase === 'play' && V.turn === V.mySeat;
+  if (!V.mySpot) return false;
+  if (V.phase === 'opening') return !!V.opening && SEATS.includes(V.mySpot) && V.opening.down[V.mySpot] == null;
+  return myTurn(V);
 }
 
 document.addEventListener('submit', (e) => {
@@ -313,6 +388,16 @@ function stepReplay(v, auto = false) {
   render();
   announceMessage([...document.querySelectorAll('#game .replaytexts p')].map((p) => p.textContent).join(' '));
   return true;
+}
+
+/** After a game, the replay jumps straight to move `k`: a turning point, or a point on the lead chart. */
+function jumpTo(k) {
+  const V = state.view, L = state.local;
+  if (!V || V.phase !== 'over' || !V.history?.length || !Number.isFinite(k)) return;
+  stopAutoplay();
+  L.replay = Math.max(1, Math.min(V.history.length, Math.floor(k)));
+  render();
+  announceMessage([...document.querySelectorAll('#game .replaytexts p')].map((p) => p.textContent).join(' '));
 }
 
 const AUTOPLAY_EVERY = 1700; // ms each move stays on screen while the replay plays itself: long enough to read the line
@@ -399,8 +484,9 @@ function playAt(cell) {
 
 // Whenever you hold cards you can pick from, 1, 2 and 3 pick one and Escape lets go of it. On your turn,
 // and while you choose an opening card, the arrow keys move between the glowing spaces, Enter plays and
-// D discards (twice, with confirm moves on). After a game, and looking back during one, ← and → step
-// through the moves. Nothing here fires while typing in chat or choosing in a dropdown.
+// D discards (twice, with confirm moves on). During the other player's turn, the arrows move between the
+// spaces the card could go, and Enter plans it there. After a game, and looking back during one, ← and →
+// step through the moves. Nothing here fires while typing in chat or choosing in a dropdown.
 document.addEventListener('keydown', (e) => {
   const V = state.view, L = state.local;
   if (!V || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -432,29 +518,31 @@ document.addEventListener('keydown', (e) => {
     render();
     return;
   }
-  if (!keysLive(V)) return;
+  // during the other player's turn, the keys plan a move rather than play it
+  const planning = !keysLive(V) && planTargets(V).length > 0;
+  if (!keysLive(V) && !planning) return;
+  const targets = planning ? planTargets(V) : keyTargets(V);
   if (e.key === 'd' || e.key === 'D') {
-    if (V.phase !== 'play' || !L.selected) return;
+    if (planning || V.phase !== 'play' || !L.selected) return;
     e.preventDefault();
     if (secondPress()) net.send({ type: 'discard', card: L.selected }); // with confirm moves on, D twice
   } else if (ARROWS[e.key]) {
-    const cells = keyTargets(V);
-    if (!cells.length) return;
+    if (!targets.length) return;
     e.preventDefault();
-    const cell = nextSpace(V, cells, L.keyCell, ARROWS[e.key]);
+    const cell = nextSpace(V, targets, L.keyCell, ARROWS[e.key]);
     L.keyCell = cell;
     // with confirm moves on, the space the arrows reach is the first tap: Enter there is the second
-    if (confirmOn()) {
+    if (confirmOn() && !planning) {
       L.pending = { card: L.selected, cell };
       render();
     }
     $(`#game [data-cell="${cell}"], #game [data-spot="${cell}"]`)?.focus();
   } else if (e.key === 'Enter') {
     if (t?.closest?.('#game button, #game a')) return; // a focused button (a glowing space too) presses as usual
-    const cells = keyTargets(V);
-    const cell = cells.includes(L.keyCell) ? L.keyCell : cells.length === 1 ? cells[0] : null;
+    const cell = targets.includes(L.keyCell) ? L.keyCell : targets.length === 1 ? targets[0] : null;
     if (cell == null) return;
     e.preventDefault();
-    playAt(cell);
+    if (planning) planAt(cell);
+    else playAt(cell);
   }
 });
