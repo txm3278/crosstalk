@@ -51,6 +51,11 @@ select{width:auto}
 /* the symbol shown by your name (setup.js adds it under the name field), folded away until opened */
 .marks summary{cursor:pointer;font-weight:600;font-size:15px;min-height:32px;display:flex;flex-wrap:wrap;align-items:center;gap:0 6px}
 .marks summary small{font-weight:500}
+/* display:flex takes away the fold's own arrow, so it's drawn here: pointing right, and down when open */
+.marks summary::-webkit-details-marker{display:none}
+.marks summary::before{content:'';border:5px solid transparent;border-left:6px solid currentColor;border-right:0;margin-right:4px}
+.marks[open] summary::before{transform:rotate(90deg)}
+@media (prefers-reduced-motion:no-preference){.marks summary::before{transition:transform .15s}}
 /* … and under it, the switch for notifications on your turn (setup.js adds it where the browser has them) */
 .notifyme{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
 .notifyme small{font-size:14px}
