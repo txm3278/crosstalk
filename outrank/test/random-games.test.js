@@ -227,6 +227,7 @@ describe('random games', () => {
           if (v.drawOffer?.by) reached.add('drawOffer.by');
           if (v.match?.who.some((w) => w.mate)) reached.add('match.mate');
           if (v.streak?.mate) reached.add('streak.mate');
+          if (v.ended) reached.add('ended');
           if (v.final && 'R2' in v.final) reached.add('final.R2');
           if (v.banks?.R2) reached.add('banks.R2');
           if (v.tally?.B2) reached.add('tally.B2');
@@ -252,8 +253,36 @@ describe('random games', () => {
     });
   }
 
+  // Random games seldom see one player win three in a row and then lose, so this one is played on purpose
+  test('a run of wins someone ends: nobody is sent a secret card, every field is one the screen cleans, and every view draws', () => {
+    const S = newGame('ABCDE', 'h');
+    ['h', 'b', 'w', 'x'].forEach((id, i) => addPlayer(S, id, 'Pl' + i));
+    assert.equal(act(S, 'h', { type: 'settings', stayOn: true }), null);
+    for (const id of ['w', 'x']) assert.equal(act(S, id, { type: 'line', join: true }), null);
+    // the host wins three, each challenger resigning (some in the opening, cards still in hand), then loses one
+    for (let i = 0; i < 4; i++) {
+      assert.equal(act(S, 'h', { type: 'start' }), null);
+      if (i % 2) for (const seat of SEATS) act(S, seated(S, seat), { type: 'open', card: S.hands[seat][0], col: openingCols(S.board, seat, 0)[0] });
+      assert.equal(act(S, i < 3 ? seated(S, 'B') : 'h', { type: 'resign' }), null);
+    }
+    const kinds = new Map();
+    const none = Object.fromEntries(SPOTS.map((s) => [s, []]));
+    for (const id of Object.keys(S.players)) {
+      const v = viewFor(S, id);
+      assert.deepEqual(v.ended, { n: 3, id: 'h', name: 'Pl0' });
+      reached.add('ended');
+      const secret = secretsFor(S, SPOTS.find((s) => S.final[s] === id) ?? null, none);
+      for (const [key, s] of stringsIn(v)) assert.ok(key === 'text' || !secret.has(s), `${id} was sent ${s} (under "${key}")`);
+      kindsIn(v, VIEW_SHAPE.maps, kinds);
+      state.view = cleanView(JSON.parse(JSON.stringify(v)));
+      assert.doesNotThrow(render, `the screen broke for ${id}`);
+      assert.deepEqual(focusClashes(page()), [], `two controls focus can’t tell apart, for ${id}`);
+    }
+    assert.deepEqual(shapeProblems(kinds, VIEW_SHAPE), [], 'view fields VIEW_SHAPE in ui.js doesn’t cover');
+  });
+
   test('between them, the games reached planned moves, time banks, Undo, the daily deal, winner stays on and partners', () => {
-    for (const k of ['plan', 'planGone', 'planned', 'banks', 'mayUndo', 'daily', 'line', 'streak', 'order', 'drawOffer.by', 'match.mate', 'final.R2', 'banks.R2', 'tally.B2', 'streak.mate', 'mySpot.R2']) {
+    for (const k of ['plan', 'planGone', 'planned', 'banks', 'mayUndo', 'daily', 'line', 'streak', 'order', 'drawOffer.by', 'match.mate', 'final.R2', 'banks.R2', 'tally.B2', 'streak.mate', 'mySpot.R2', 'ended']) {
       assert.ok(reached.has(k), `no view had ${k}`);
     }
   });

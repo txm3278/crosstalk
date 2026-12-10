@@ -10,6 +10,7 @@
 // and cover it in test/rules.test.js.
 import { PACKS, DEFAULT_PACKS } from './words.js';
 import { claimStatsRow } from '../../common/scoreboard.js';
+import { lookOf } from '../../common/looking.js';
 
 export const TEAMS = ['A', 'B'];
 export const OPP = { A: 'B', B: 'A' };
@@ -225,7 +226,8 @@ export function newGame(room, hostId) {
     held: false, // the host paused the clock: it stays paused, into the next steps too, until they start it again
     encSeq: 0, // counts encryptor turns; each player's encAt is when they last had one, across games
     seq: 0, // counter that orders players within a team, and numbers chat messages
-    players: {}, // id → { name, team: 'A' | 'B' | null (watching), online, seq }
+    // id → { name, team: 'A' | 'B' | null (watching), online, seq }; away while they're away, and back once acting has brought them back (see the away action)
+    players: {},
     teams: { A: newTeam(), B: newTeam() },
     chat: [], // the room-wide channel
     result: null, // the round's reveal, while phase is 'reveal'
@@ -941,6 +943,11 @@ export function findClue(S, key) {
 // or nothing to accept. ctx = { id, p, k, T, phase, isHost, words, now }:
 // the acting player's id and record, their team key (null when watching) and
 // team state, the phase, whether they host, a word list override and the time.
+// A handler returns NOTHING instead to accept an action that showed nobody
+// doing anything (an empty chat message, say), so it doesn't count as someone
+// away coming back (BACK_ON). It isn't refused: the page that sent it isn't told off.
+const NOTHING = Symbol('nothing');
+
 const ACTIONS = {
   // Pick a team, or { team: null } to watch. Mid-game, joining a team shows
   // you its words, so someone watching asks and the host lets them in (see letin).
@@ -1160,10 +1167,13 @@ const ACTIONS = {
 
   // The encryptor's page says how many of the three clues they've written so far ({ n: 0-3 }), so the
   // people waiting can see how it's going. Only the count: the clues stay on the encryptor's page until sent.
-  // One that arrives late (just after the clues went, or the job went to someone else) changes nothing.
+  // One from the encryptor that arrives just after their clues went leaves the count alone, though it still
+  // says they're back if they were away (BACK_ON): they were typing. One from anyone else (the job went to
+  // someone else, say) is nothing to go on, so it doesn't.
   progress(S, a, { id, T, phase }) {
     if (!isInt(a.n, 0, 3)) return 'Unknown count.';
-    if (phase !== 'clue' || !T || T.enc !== id || T.clues) return;
+    if (!T || T.enc !== id) return NOTHING;
+    if (phase !== 'clue' || T.clues) return;
     T.written = a.n;
   },
 
@@ -1180,7 +1190,9 @@ const ACTIONS = {
   },
 
   // Be right back: { away: true } marks you as away, shown by your name, and { away: false } says you're back.
-  // Anyone in the room can: on a team, watching, or waiting for a captain to pick them.
+  // Anyone in the room can: on a team, watching, or waiting for a captain to pick them. Picking a number,
+  // locking in, naming the other team's words, chatting or writing clues says you're back too (BACK_ON), in
+  // case you forget to.
   // While away you're skipped when encryptors are picked (nextEncryptor). An encryptor who goes away before
   // the clues are in hands the job to a teammate who's here, with a fresh code; if nobody is, it stays theirs,
   // and a teammate who comes back can take it over at once (takeoverWait), if they choose to. Away teammates
@@ -1415,7 +1427,7 @@ const ACTIONS = {
 
   chat(S, a, { id, T, now }) {
     const text = clean(a.text, 240);
-    if (!text) return;
+    if (!text) return NOTHING; // nothing was said, so it doesn't say someone away is back
     const box = a.ch === 'team' && T ? T.chat : S.chat;
     box.push({ from: id, text, ts: now, n: ++S.seq }); // n: unread counts go by this, as a hand-off moves ts
     if (box.length > CHAT_MAX) box.splice(0, box.length - CHAT_MAX);
@@ -1435,6 +1447,23 @@ const ACTIONS = {
     S.stats = newStats();
   },
 };
+
+/**
+ * Actions that say a player who marked themselves away is back, so nobody stays skipped as encryptor because
+ * they forgot to tap "I'm back": picking a number (on a team, or guessing a code while watching), locking in
+ * the team's answers, locking in its guesses in the tiebreak, having the team's go at naming the other team's
+ * words after a game, chatting, and writing clues (the count of clues written their page sends as they type,
+ * or the clues). Each says what brought them back, for their view (myBack). Not one their page sent without
+ * them doing anything ({ auto: true }): the clues typed so far when the clock runs out, or the count put right
+ * after a reload. Nor one its handler says showed nobody doing anything (NOTHING).
+ */
+const BACK_ON = { pick: 'pick', predict: 'pick', lock: 'lock', tb: 'tb', name: 'name', chat: 'chat', progress: 'clue', clues: 'clue' };
+
+/** Marks a player who said they'd be right back as back, and notes why (see BACK_ON), so their page can tell them. */
+function comeBack(p, why) {
+  delete p.away;
+  p.back = { n: (p.back?.n || 0) + 1, why };
+}
 
 /**
  * Applies one player's action to the game state, in place.
@@ -1458,7 +1487,11 @@ export function act(S, id, a, opts = {}) {
     words: opts.words,
     now,
   };
-  const no = handler(S, a, ctx) ?? null;
+  const out = handler(S, a, ctx);
+  const quiet = out === NOTHING; // accepted, but nobody did anything
+  const no = quiet ? null : (out ?? null);
+  // coming back changes nothing else: it can't be what lets the game move on after a round's results (bothReady)
+  if (!no && !quiet && p.away && has(BACK_ON, a.type) && a.auto !== true) comeBack(p, BACK_ON[a.type]);
   tidy(S, now); // the last one waiting to be picked went, say, or a game ended with a team that has all gone
   return no;
 }
@@ -1482,7 +1515,7 @@ export function viewFor(S, id, now = Date.now()) {
   const players = {};
   for (const pid of Object.keys(S.players)) {
     const q = S.players[pid];
-    players[pid] = { name: q.name, team: q.team, online: q.online, mark: q.mark || '', away: !!q.away };
+    players[pid] = { name: q.name, team: q.team, online: q.online, mark: q.mark || '', away: !!q.away, ...lookOf(q) };
   }
 
   const teams = {};
@@ -1564,6 +1597,8 @@ export function viewFor(S, id, now = Date.now()) {
     // mid-game requests to join a team: the host sees them all, the asker their own
     asks: id === S.host ? Object.keys(S.asks).filter((pid) => has(S.players, pid) && S.players[pid].team === null).map((pid) => ({ id: pid, team: S.asks[pid] })) : null,
     myAsk: has(S.asks, id) ? S.asks[id] : null,
+    // picking a number, locking in, chatting and so on brought this player back from being away: how many times, and why the last (BACK_ON)
+    myBack: p?.back ? { n: p.back.n, why: p.back.why } : null,
     // someone watching: their own guesses at both codes this round, which nobody else sees
     myPred: ph === 'guess' && my === null && !has(S.seers, id) && has(S.preds, id) ? S.preds[id] : null,
     // at a round's results: how the people watching did at guessing the codes

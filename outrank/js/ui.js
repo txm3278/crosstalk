@@ -12,8 +12,10 @@ import { armed as armedFor, inviteBox, signal, confetti } from '../../common/pag
 import { local, load, save } from '../../common/storage.js';
 import { reactionsBar } from '../../common/chat.js';
 import { MARKS, markHtml, myMarkButton } from '../../common/profile.js';
+import { lookHtml } from '../../common/looking.js';
 import { moveRoomBox } from '../../common/games.js';
 import { CONFIRM_KEY } from './keys.js';
+import { dailyResults, dailyResultOf, dailyRuns, MAX_PASTE } from './daily.js';
 
 /** @import { View, PageState } from './types.d.ts' */
 /** @type {PageState} */
@@ -51,9 +53,9 @@ export const VIEW_SHAPE = {
   },
   text: ['room', 'host', 'me', 'name', 'watchers', 'hand', 'mine', 'reason', 'card', 'took', 'from', 'text', 'R', 'B', 'R2', 'B2', 'gameId', 'champ', 'id', 'why', 'nudgeBy', 'daily', 'line',
     'mate', 'mateName', 'by'],
-  flags: ['online', 'bot', 'left', 'late', 'underdog', 'tiebreak', 'practice', 'declined', 'mayOffer', 'stayOn', 'mayUndo', 'planned', 'partners'],
+  flags: ['online', 'bot', 'left', 'late', 'underdog', 'tiebreak', 'practice', 'declined', 'mayOffer', 'stayOn', 'mayUndo', 'planned', 'partners', 'elsewhere'],
   maps: ['players', 'seats', 'counts', 'down', 'spaces', 'cards', 'names', 'rematch', 'tally', 'banks', 'holds'],
-  groups: ['board', 'opening', 'last', 'log', 'history', 'final', 'stats', 'chat', 'under', 'settings', 'match', 'who', 'better', 'drawOffer', 'plan', 'planGone', 'streak'],
+  groups: ['board', 'opening', 'last', 'log', 'history', 'final', 'stats', 'chat', 'under', 'settings', 'match', 'who', 'better', 'drawOffer', 'plan', 'planGone', 'streak', 'ended'],
 };
 const CARD = /^(?:[2-9]|1[0-4])[hdsc]$/; // rank 2 to 14 (ace), then the suit
 const realCard = (c) => (typeof c === 'string' && CARD.test(c) ? c : null);
@@ -113,6 +115,8 @@ export function cleanView(view) {
   const ids = object(v.players) ? v.players : {};
   v.line = Array.isArray(v.line) ? v.line.filter((id) => Object.hasOwn(ids, id)) : [];
   if (v.streak && (!object(v.streak) || !Object.hasOwn(ids, v.streak.id))) v.streak = null;
+  // a run of wins a game ended: someone's, though they may have left the room since
+  if (v.ended && (!object(v.ended) || !v.ended.id || !(v.ended.n >= 1))) v.ended = null;
   if (v.drawOffer?.by != null && !Object.hasOwn(ids, v.drawOffer.by)) delete v.drawOffer.by;
   if (v.settings) v.settings.partners = !!v.settings.partners;
   // a place and its color agree (with two players they're the same), so the screen can go by either
@@ -290,7 +294,7 @@ function header(/** @type {View} */ V) {
     const who = named.join(two ? '<span class="sep"> · </span>' : '');
     const sname = `<span class="sname${two ? ' two' : ''}"><b>${SN[s]}</b> <small>${who}</small></span>`;
     const id = ids.find((x) => x && m && inMatch(m, x));
-    const wins = id ? matchPips(m, id) : '';
+    const wins = (id ? matchPips(m, id) : '') + runTag(V, ids);
     if (V.phase === 'lobby') {
       return `<div class="score s${s}"><span class="sw"></span>${sname}${wins}</div>`;
     }
@@ -309,6 +313,62 @@ function header(/** @type {View} */ V) {
     <div class="meta">${m ? `<span class="matchtag">${MATCH_NAMES[m.of] || 'Match'}</span>` : ''}${between ? `<button class="chip" id="roomchip" data-act="copy" title="Copy the invite">Room <b>${esc(V.room)}</b></button>` : ''}
       <button class="btn ghost sm" data-act="leave">${armed('leave') ? 'Sure? Leave' : 'Leave'}</button></div></header>
     ${state.status ? `<div class="net" role="status">${esc(state.status)}</div>` : ''}`;
+}
+
+/**
+ * Winner stays on: the run of wins of whoever holds the table, in their
+ * color's box in the header (`ids`: who plays that color, or played it in the
+ * game just finished), from two wins up. It pops in as it reaches two and as
+ * it grows, but not on a first view. Not during the daily deal, which isn't
+ * part of the run.
+ */
+function runTag(/** @type {View} */ V, ids) {
+  const r = V.settings.stayOn && !V.daily ? V.streak : null;
+  const n = r ? Math.min(999, Math.floor(r.n) || 0) : 0;
+  // noted at every count, none and one too, and the same in both colors' boxes, so the first run to reach two
+  // pops in just as later ones do (fresh in dom.js)
+  const pop = fresh(state.local, 'run', r && n >= 2 ? `${r.id}:${n}` : '', { ms: 900 });
+  if (!r || n < 2 || !ids.includes(r.id)) return '';
+  const what = `${n} ${V.settings.bestOf > 1 ? 'matches' : 'games'} in a row`;
+  // with partners the pair's run, you first if it's yours
+  const people = [r.id, r.mate && V.players[r.mate] ? r.mate : null].filter(Boolean).sort((a, b) => +(b === V.me) - +(a === V.me));
+  const who = `${people.map((id) => (id === V.me ? 'You' : esc(nameOf(V, id)))).join(' and ')} ${people.length > 1 || people[0] === V.me ? 'have' : 'has'}`;
+  return `<span class="run${pop ? ' new' : ''}"${pop ? pop.style : ''} role="img" aria-label="Won ${what}" title="${who} won ${what}">♛ ${n}<span class="wide"> in a row</span></span>`;
+}
+
+/**
+ * Winner stays on, after a game that ended a run of wins (RUN_TO_END or more):
+ * who ended whose, as plain text ('' if it didn't), to be escaped where it's
+ * drawn. Screen readers hear it with the result's heading (see render). A run
+ * counts matches when matches are being played, as in the header (runTag): the
+ * host going from one to the other starts the count again (rules.js).
+ */
+export function runEndedText(/** @type {View} */ V) {
+  const e = V.ended;
+  if (!e || !V.final || (V.winner !== 'R' && V.winner !== 'B')) return '';
+  const n = Math.max(1, Math.min(999, Math.floor(e.n) || 1));
+  const name = (id, fallback) => V.players[id]?.name || fallback || 'Someone';
+  const mine = e.id === V.me || e.mate === V.me;
+  const whose = mine ? (e.mate ? 'your pair’s' : 'your') : `${name(e.id, e.name)}${e.mate ? ` and ${name(e.mate, e.mateName)}` : ''}’s`;
+  const won = myColor(V) === V.winner;
+  // who ended it: with partners both, you first if it was you
+  const by = spotsShown(V).filter((s) => colorOf(s) === V.winner).sort((a, b) => +(seatId(V, b) === V.me) - +(seatId(V, a) === V.me));
+  return `${by.map((s) => whoPlays(V, s)).join(' and ')} ended ${whose} run of ${n} ${V.settings.bestOf > 1 ? 'matches' : 'games'} in a row${won ? '!' : '.'}`;
+}
+
+/**
+ * What screen readers hear after a redraw (render() passes it to announce() in
+ * dom.js, which speaks only when it changes): the panel's heading, and with a
+ * result, the run of wins the game ended, if it did (runEndedText).
+ */
+export const spokenText = (/** @type {View} */ V, heading = '') => [heading, V.phase === 'over' ? runEndedText(V) : ''].filter(Boolean).join(' ');
+
+/** The line for runEndedText. Whoever ended the run gets confetti as it happens, though not on a first view (see render). */
+function runEnded(/** @type {View} */ V) {
+  const text = runEndedText(V);
+  if (!text) return '';
+  const f = state.local.runFresh;
+  return `<span class="runover${f ? ' new' : ''}"${f ? f.style : ''}>${myColor(V) === V.winner && f ? confetti() : ''}${esc(text)}</span>`;
 }
 
 // ---------------------------------------------------------------- match
@@ -1180,7 +1240,7 @@ function over(/** @type {View} */ V) {
   const replay = replayView(V);
   const daily = V.daily ? `<p class="dailytag">${dailyLine(V.daily)}</p>` : '';
   return `<div class="banner ${w === 'draw' ? '' : 's' + esc(w)}">${mine && mine === w ? confetti() : ''}<h2>${title}</h2>${lost ? '<p class="lost">You lost.</p>' : ''}<p>${esc(V.reason)}</p>
-      ${V.underdog ? '<span class="underdog">Underdog finish: won on a 2 or a 3!</span>' : ''}${m?.champ ? matchLine(V) : ''}${daily}</div>
+      ${V.underdog ? '<span class="underdog">Underdog finish: won on a 2 or a 3!</span>' : ''}${runEnded(V)}${m?.champ ? matchLine(V) : ''}${daily}</div>
     ${midMatch ? matchLine(V) : ''}${headToHead(V)}${lineView(V)}
     ${replay ? `${replay.bar}${replay.turns}${replay.text}${replay.board}${replay.chart}` : `${lastMove(V)}${boardView(V)}`}
     ${tallyView(V)}
@@ -1513,7 +1573,10 @@ export function recapText(V) {
 /**
  * A daily deal's result to copy and compare: the date, how it went against
  * the bot, the accuracy and the final board, without a card in it, so it
- * gives nothing away to friends who haven't played it yet.
+ * gives nothing away to friends who haven't played it yet. Its last line
+ * gives the date as numbers too, so a friend's Outrank can read it back and
+ * put it beside theirs (readDaily in daily.js), whatever language their
+ * device writes dates in.
  * @param {View} V
  */
 export function dailyText(V) {
@@ -1529,13 +1592,94 @@ export function dailyText(V) {
   const said = mine ? did[0].toUpperCase() + did.slice(1) : `${playedBy(V, s)} ${did}`;
   const acc = V.tally?.[s]?.acc;
   const rules = V.settings.rules !== 'standard' ? ` (${RULE_NAMES[V.settings.rules]})` : '';
-  return [`Outrank daily deal, ${dayText(V.daily)}${rules}`, `${said}.${acc != null ? ` Accuracy ${acc}%.` : ''}`, ...boardSquares(V.board)].join('\n');
+  return [`Outrank daily deal, ${dayText(V.daily)}${rules}`, `${said}.${acc != null ? ` Accuracy ${acc}%.` : ''}`, ...boardSquares(V.board),
+    `Paste this into Outrank to compare it with yours (deal ${V.daily}).`].join('\n');
+}
+
+const OUTCOME_WORDS = { won: 'beat the bot', lost: 'lost to the bot', draw: 'drew with the bot', resigned: 'resigned to the bot' };
+
+/** A final board as kept (see daily.js), drawn small: who holds each space, Black's home row at the top. `who` is HTML-safe. */
+function miniBoard(board, who) {
+  const cells = [...board];
+  const held = (c) => cells.filter((x) => x === c).length;
+  return `<div class="miniboard" role="img" aria-label="${who}: the final board, Red ${held('R')} spaces, Black ${held('B')}, ${held('.')} empty">${cells
+    .map((c) => (c === 'R' || c === 'B' ? `<i class="own-${c}"></i>` : '<i></i>')).join('')}</div>`;
+}
+
+/**
+ * A friend's daily deal result beside yours, for the same day's cards: each
+ * final board (who holds each space, no cards), how it went against the bot
+ * and the accuracy. `theirs` came from pasted text (readDaily in daily.js):
+ * its name is escaped like anything else a player typed. `mine` is your own
+ * result for that day, or null if this browser has none.
+ * @param {import('./daily.js').DailyResult & { date: string, name: string }} theirs
+ * @param {import('./daily.js').DailyResult | null} mine
+ */
+export function compareView(theirs, mine, now = Date.now()) {
+  const day = esc(dayText(theirs.date));
+  const them = theirs.name ? esc(theirs.name) : 'Your friend';
+  // the board first, so the two line up whatever their captions say
+  const side = (who, r) => `<figure class="cmpside">${miniBoard(r.board, who)}<figcaption><b>${who}</b> ${OUTCOME_WORDS[r.outcome] || 'played the bot'}, ${esc(r.mine)} to ${esc(r.bot)}${r.acc != null ? ` · Accuracy ${esc(r.acc)}%` : ''}${r.rules !== 'standard' ? `<small>${RULE_NAMES[r.rules] || ''}</small>` : ''}</figcaption></figure>`;
+  if (!mine) {
+    const today = theirs.date === dayKey(now);
+    return `<div class="compare"><h3>The daily deal for ${day}</h3><div class="cmpboards">${side(them, theirs)}</div>
+      <p class="mute">You haven’t played ${today ? 'today’s deal' : 'that day’s deal'} in this browser, so there’s nothing of yours to put beside it${today ? ' yet. Play it, then compare' : ''}.</p></div>`;
+  }
+  const d = mine.mine - theirs.mine;
+  const spaces = (k) => `${k} space${k === 1 ? '' : 's'}`;
+  const verdict = d > 0 ? `You held ${spaces(d)} more than ${them}.` : d < 0 ? `${them} held ${spaces(-d)} more than you.` : `You both held ${spaces(mine.mine)}.`;
+  const rules = mine.rules !== theirs.rules ? ' You played under different rules, so the scores don’t quite compare.' : '';
+  return `<div class="compare"><h3>The daily deal for ${day}, side by side</h3><div class="cmpboards">${side('You', mine)}${side(them, theirs)}</div><p>${verdict}${rules}</p></div>`;
+}
+
+/** What a Compare press found (see readDaily in daily.js), as HTML: the two results side by side, or what's wrong. */
+export function compareFound(found, mine, now = Date.now()) {
+  return found.error ? `<p class="err">${esc(found.error)}</p>` : compareView(found.result, mine, now);
+}
+
+/**
+ * Your own result for a day's deal, to compare: the one on screen if it's that
+ * day's and you played it, otherwise this browser's first for that day.
+ */
+export function myDaily(date) {
+  const V = state.view;
+  return (V && V.daily === date ? dailyResultOf(V) : null) || dailyResults()[date] || null;
+}
+
+/** After a daily deal you played: a box to paste a friend's copied result into, to see it beside yours. */
+function compareBox(/** @type {View} */ V) {
+  const L = state.local;
+  const found = L.cmp && L.cmp.game === V.gameId ? L.cmp : null; // the last Compare, this game
+  const open = L.cmpOpen === V.gameId;
+  return `<details class="recap cmpbox" id="cmpbox"${open ? ' open' : ''}><summary id="cmpsum">Compare with a friend’s result</summary>
+    <p class="mute">Paste the result a friend copied after the same day’s deal: their final board and accuracy go beside yours.</p>
+    <textarea id="cmppaste" rows="4" maxlength="${MAX_PASTE}" data-keep aria-label="A friend’s copied result" placeholder="Outrank daily deal, …">${esc(L.cmppaste || '')}</textarea>
+    <div class="actions"><button class="btn ghost sm" data-act="compare">Compare</button></div>${found ? compareFound(found, found.result ? myDaily(found.result.date) : null) : ''}</details>`;
+}
+
+/**
+ * The first page's daily deal run (see dailyRuns in daily.js), as HTML: days
+ * in a row played and won, up to today, or up to yesterday while today's is
+ * still to play.
+ * @param {Record<string, import('./daily.js').DailyResult>} results
+ */
+export function dailyRunText(results, now = Date.now()) {
+  const { days, wins, today } = dailyRuns(results, now);
+  const start = 'Create a room and press <b>Play today’s daily deal</b>';
+  if (!days) {
+    const last = Object.keys(results).filter((k) => k <= dayKey(now)).sort().pop();
+    return last ? `<p>No run going: you last played the daily deal on ${esc(dayText(last))}. ${start} to start a new one.</p>`
+      : `<p>One shuffle a day against the Hard bot, the same for everyone who plays it. ${start} to start a run.</p>`;
+  }
+  return `<p class="runs"><span class="runfig"><b>${days}</b> played</span> <span class="runfig"><b>${wins}</b> won</span></p>
+    <p class="mute">Days in a row, up to ${today ? 'today. Today’s is played: come back tomorrow to keep the run going.' : 'yesterday. Play today’s to keep the run going.'}</p>`;
 }
 
 /**
  * After a game, its recap to copy for the group chat, and the same text to
  * read (and copy by hand where the browser won't allow copying). After a
- * daily deal, the result to compare instead, which names no cards.
+ * daily deal, the result to compare instead, which names no cards, and for
+ * whoever played it, a box to compare a friend's result with theirs.
  */
 function shareBox(/** @type {View} */ V) {
   if (!replayable(V)) return '';
@@ -1543,7 +1687,7 @@ function shareBox(/** @type {View} */ V) {
   const open = state.local.recapOpen === V.gameId;
   return `<div class="share"><div class="actions"><button class="btn ghost" data-act="recap">${daily ? 'Copy your result' : 'Copy the game recap'}</button>
       <span class="mute">${daily ? 'To compare with friends: it gives away no cards.' : 'To paste into the group chat.'}</span></div>
-    <details class="recap" id="recap"${open ? ' open' : ''}><summary id="recapsum">${daily ? 'Your result as text' : 'The recap as text'}</summary><pre>${esc(daily ? dailyText(V) : recapText(V))}</pre></details></div>`;
+    <details class="recap" id="recap"${open ? ' open' : ''}><summary id="recapsum">${daily ? 'Your result as text' : 'The recap as text'}</summary><pre>${esc(daily ? dailyText(V) : recapText(V))}</pre></details>${daily && dailyResultOf(V) ? compareBox(V) : ''}</div>`;
 }
 
 /** After a game: anyone can sit in an empty seat, or one whose player is offline, for the next game. */
@@ -1579,7 +1723,7 @@ function playerItem(/** @type {View} */ V, id) {
   const place = V.line.indexOf(id); // winner stays on: their place in line
   return `<li><i class="dot${p.online ? ' on' : ''}" title="${p.online ? 'Online' : 'Offline'}"></i>
     <span class="who">${id === V.me ? myMarkButton(p.mark) : markHtml(p.mark)}<span class="pn">${esc(p.name)}</span>${p.bot ? `<em>bot · ${(LEVEL_NAMES[p.level] || 'Medium').toLowerCase()}</em>` : ''}${id === V.me ? '<em>you</em>' : ''}${id === V.host ? '<em>host</em>' : ''}
-      ${turn ? '<em class="hl">to play</em>' : ''}${next ? '<em>next</em>' : ''}${out ? '<em>out of cards</em>' : ''}${place >= 0 ? `<em>${place ? `${ordinal(place + 1)} in line` : 'next in line'}</em>` : ''}${p.online ? '' : '<em>offline</em>'}</span>
+      ${turn ? '<em class="hl">to play</em>' : ''}${next ? '<em>next</em>' : ''}${out ? '<em>out of cards</em>' : ''}${place >= 0 ? `<em>${place ? `${ordinal(place + 1)} in line` : 'next in line'}</em>` : ''}${p.online ? '' : '<em>offline</em>'}${lookHtml(p)}</span>
     ${actions ? `<span class="acts">${actions}</span>` : ''}</li>`;
 }
 
@@ -1627,20 +1771,22 @@ const howTo = (/** @type {View} */ V) => `<section class="card howto"><h3 class=
   <li>Either player can offer a draw, or resign and give the other the win. A draw offer is turned down by an answer, or by a move its player chooses: not by a card the clock discards.</li>
   ${V.settings.partners ? `<li>${PARTNERS_TURNS}</li>` : ''}</ol>
   <p class="mute">With four players, partners share a color: each has their own three cards, drawn from the color’s half deck, and nobody sees their partner’s. Red 1 and Black 1 place the opening cards.</p>
-  <p class="mute">Against the practice bot, Hint shows what the bot would do in your seat, and Undo takes back your last move and the bot’s reply. The daily deal gives everyone the same cards each day, against the Hard bot, with no Hint or Undo. After a game, the replay jumps to your weakest moves and the biggest swing, a chart shows who was ahead after every move, and Copy makes a recap for the group chat.</p>
+  <p class="mute">Against the practice bot, Hint shows what the bot would do in your seat, and Undo takes back your last move and the bot’s reply. The daily deal gives everyone the same cards each day, against the Hard bot, with no Hint or Undo: paste a friend’s copied result under yours to see your final boards side by side, and Outrank’s first page shows how many days in a row you’ve played it and won. After a game, the replay jumps to your weakest moves and the biggest swing, a chart shows who was ahead after every move, and Copy makes a recap for the group chat.</p>
   <p class="mute keys">On a keyboard: 1, 2 and 3 pick a card, the arrow keys move between the glowing spaces, Enter plays (with confirm moves on, Enter on the waiting space plays it; during the other player’s turn, Enter plans it), D discards, and Escape lets go of the card.</p></section>`;
 
 /**
  * Who wins at the end, under the rules and tiebreak in play. Under "Cut-off
- * spaces don’t score" the spaces that count are already the linked ones, so a
+ * spaces don't score" the spaces that count are already the linked ones, so a
  * tie goes straight to the discards.
  */
 function endText(/** @type {View['settings']} */ s) {
   const cutoff = s.rules === 'cutoff';
   const most = cutoff ? 'most spaces still linked to home wins: cut-off spaces don’t count' : 'most spaces wins';
   const tie = !s.tiebreak ? 'A tie is a draw.' : cutoff ? 'On a tie, fewest discards.' : 'On a tie, most spaces linked to home, then fewest discards.';
-  // winner stays on: what happens to the seats after the game
-  const stay = s.stayOn ? ` Then the ${s.partners ? 'losing pair’s seats go' : 'loser’s seat goes'} to the next in line${s.bestOf > 1 ? ', once a match is won' : ''}.` : '';
+  // winner stays on: what happens to the seats after the game, and what starts a run of wins again (rules.js)
+  const stay = s.stayOn
+    ? ` Then the ${s.partners ? 'losing pair’s seats go' : 'loser’s seat goes'} to the next in line${s.bestOf > 1 ? ', once a match is won' : ''}. The header shows the winner’s run of wins, and whoever ends a run of three or more gets confetti. A win by the bot, the winner leaving the table, a change to the number of players, or a switch between single games and matches starts the run again.`
+    : '';
   return `When ${s.partners ? 'both colors' : 'both'} run out of cards, ${most}. ${tie}${stay}`;
 }
 
@@ -1756,6 +1902,8 @@ export function render() {
     const s = $('#lstatus');
     s.textContent = state.status;
     s.hidden = !state.status;
+    const run = $('#dailyrun'); // your daily deal run, from this browser's results
+    if (run) run.innerHTML = dailyRunText(dailyResults());
     return;
   }
   if (!game.hidden && held()) return; // a word is still being typed: catch up after
@@ -1770,6 +1918,9 @@ export function render() {
   // looking back is during one game only; a new game, or its end, takes the player back to it
   if (V.phase !== 'play' || L.catchupGame !== V.gameId) L.catchup = null;
   L.catchupGame = V.gameId;
+  // a friend's result pasted after one daily deal isn't for the next one: a new game empties the box (compareBox)
+  if (L.cmpGame !== V.gameId) L.cmppaste = '';
+  L.cmpGame = V.gameId;
   if ((L.matchAsk != null || L.playersAsk != null) && !(isHost(V) && matchUnderWay(V) && (V.phase === 'lobby' || V.phase === 'over'))) L.matchAsk = L.playersAsk = null;
   // a new phase closes any pile left open, so it can't pop up again by itself in a later game
   if (L.pilePhase !== undefined && L.pilePhase !== V.phase) L.pile = null;
@@ -1791,6 +1942,8 @@ export function render() {
   const reply = V.last?.kind === 'play' && V.last.planned && moveSpot(V.last) !== V.turnAt ? `:${lastN}` : '';
   L.turnFresh = fresh(L, 'turn', `${V.phase}:${V.turnAt}${reply}`, { ms: 1200 });
   L.champFresh = fresh(L, 'champ', V.match?.champ ? `${V.match.champ}:${V.match.games}` : '', { ms: 1600 });
+  // winner stays on: a run of wins the game just ended, celebrated as it ends (not on a first view of the result)
+  L.runFresh = fresh(L, 'ended', V.phase === 'over' && V.ended ? V.gameId : '', { ms: 2600 });
 
   const focus = rememberFocus();
   // the chat stays where it was: at the bottom, following new messages, or wherever the player scrolled up to
@@ -1813,7 +1966,7 @@ export function render() {
 
   // a played card's space or a placed card's button is gone: move on to your hand, or the next button
   restoreFocus(focus, '#game .hand button.hcard:not([disabled]), #game .panel .actions button:not([disabled])');
-  announce($('#game .panel h2')?.textContent);
+  announce(spokenText(V, $('#game .panel h2')?.textContent));
   const newLog = $('#chatlog');
   if (newLog) newLog.scrollTop = chatAtBottom ? newLog.scrollHeight : chatAt;
   if (arrive && arrive.age === 0 && V.phase === 'over') countUp();

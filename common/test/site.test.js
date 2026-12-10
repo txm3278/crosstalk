@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import { MARKS, MARK_NAMES, cleanMark, savedMark, saveMark, markHtml, myMarkButton } from '../profile.js';
 import {
   results, noteResult, resultsSummary, resultsCsv, sawItEnd, MAX_RESULTS, isPractice, tonight, nightSummary, NIGHT_GAP, NIGHT_OVER,
-  playingAs, onNoted, opponents, headToHead,
+  playingAs, onNoted, opponents, headToHead, nameJoins, joinNames, unjoinName, sameAs, withJoins, playedTogether, localDay,
 } from '../records.js';
 import { GAMES, moveRoomBox } from '../games.js';
 import { findRoom, PEER_SCRIPT } from '../probe.js';
@@ -129,6 +129,21 @@ describe('past games', () => {
     assert.equal(head, 'Date,Game,Room,Outcome,Practice,Summary,Players,Winners');
     assert.equal(row, '2026-12-09T20:00:00.000Z,OUTRANK/,ROOMA,won,,"Ana said ""hi"", then won","\'=HYPERLINK(""x""); Bo",\'=Ana');
     assert.equal(practice, '2026-12-09T21:00:00.000Z,OUTRANK/,ROOMA,won,yes,"Red 13, Black 9",Ana; Ben,');
+  });
+
+  test('a saved file is named after the day on this device’s calendar, not the day in UTC', () => {
+    const tz = process.env.TZ;
+    try {
+      process.env.TZ = 'America/Los_Angeles';
+      const evening = new Date(Date.UTC(2026, 11, 10, 5, 30)); // half past nine on the 9th, in California
+      assert.equal(evening.toISOString().slice(0, 10), '2026-12-10', 'already the 10th in UTC');
+      assert.equal(localDay(evening), '2026-12-09');
+      process.env.TZ = 'Pacific/Auckland';
+      assert.equal(localDay(new Date(Date.UTC(2026, 11, 8, 12, 30))), '2026-12-09', 'and the other way round');
+    } finally {
+      if (tz === undefined) delete process.env.TZ;
+      else process.env.TZ = tz;
+    }
   });
 
   test('a result noted again keeps when it ended and how it went, but takes who won and its highlight', () => {
@@ -381,6 +396,152 @@ describe('head to head', () => {
     assert.equal(box.querySelectorAll('.rivals li').length, 1, 'filled in again, not added to');
     assert.equal(box.querySelector('.rivals li').textContent, 'You and Ana: 1 to 0');
     assert.equal(box.querySelector('.note').hidden, true);
+    delete globalThis.document;
+  });
+});
+
+describe('the same person under two names', () => {
+  beforeEach(() => window.localStorage.clear());
+  /** @param {number} n @param {Partial<import('../records.js').Result>} [extra] @returns {import('../records.js').Result} */
+  const game = (n, extra = {}) => ({
+    game: 'outrank/', key: `ROOMA:${n}`, room: 'ROOMA', outcome: 'won', summary: 'Done.', players: ['Me', 'Ana'], winners: ['Me'], at: 1000 + n, ...extra,
+  });
+
+  test('a join counts one name as another, follows on, is kept on this device only, and each undoes on its own', () => {
+    assert.deepEqual(nameJoins(), []);
+    assert.equal(joinNames('Sammy', 'Sam'), true);
+    assert.equal(joinNames(' sammy ', 'SAM'), false, 'one person already');
+    assert.equal(joinNames('Sam', 'sam'), false);
+    assert.equal(joinNames('', 'Sam'), false);
+    assert.equal(joinNames('Samantha', 'Sammy'), true, 'joined to the person Sammy counts as');
+    assert.deepEqual(nameJoins(), [{ name: 'Sammy', as: 'Sam' }, { name: 'Samantha', as: 'Sam' }]);
+    const same = sameAs(nameJoins());
+    assert.equal(same('samantha'), 'Sam');
+    assert.equal(same('Bo'), 'Bo');
+    assert.equal(unjoinName('sammy'), true);
+    assert.deepEqual(nameJoins(), [{ name: 'Samantha', as: 'Sam' }], 'the other join stays');
+    assert.equal(unjoinName('Nobody'), false);
+    // what's kept is checked as it's read
+    window.localStorage.setItem('gn-same', JSON.stringify([{ name: 'A', as: 'a' }, { name: 'x'.repeat(30), as: 'Bo' }, 'nonsense', { name: 'Cy' }, { name: 'X'.repeat(20), as: 'Di' }]));
+    assert.deepEqual(nameJoins(), [{ name: 'x'.repeat(20), as: 'Bo' }], 'each name joined once');
+    // and a loop can't hang anything: the join that would close it isn't kept
+    window.localStorage.setItem('gn-same', JSON.stringify([{ name: 'A', as: 'B' }, { name: 'B', as: 'A' }]));
+    assert.deepEqual(nameJoins(), [{ name: 'A', as: 'B' }]);
+    assert.equal(sameAs(nameJoins())('A'), 'B');
+    window.localStorage.setItem('gn-same', JSON.stringify([{ name: 'A', as: 'B' }, { name: 'B', as: 'C' }, { name: 'c', as: 'a' }, { name: 'D', as: 'A' }]));
+    assert.deepEqual(nameJoins(), [{ name: 'A', as: 'B' }, { name: 'B', as: 'C' }, { name: 'D', as: 'A' }], 'C back to A would be a loop');
+    assert.deepEqual(['A', 'B', 'C', 'D'].map(sameAs(nameJoins())), ['C', 'C', 'C', 'C']);
+  });
+
+  test('two names that played in the same game are two people, and can’t be joined', () => {
+    // Ben (this browser) beat Cy, and Di; Cy and Di never played together
+    const list = [game(2, { players: ['Ben', 'Di'], me: 'Ben' }), game(1, { players: ['Ben', 'Cy'], me: 'Ben' })];
+    assert.equal(playedTogether(list, [], 'cy', 'BEN'), true);
+    assert.equal(playedTogether(list, [], 'Cy', 'Di'), false);
+    assert.equal(joinNames('Cy', 'Ben', list), false);
+    assert.deepEqual(nameJoins(), []);
+    assert.equal(joinNames('Cy', 'Di', list), true);
+    // Di now counts Cy's games as theirs too, so Di and Ben have played together, as have Cy and Ben
+    assert.equal(playedTogether(list, nameJoins(), 'Di', 'Ben'), true);
+    assert.equal(joinNames('Di', 'Ben', list), false);
+  });
+
+  test('results with joins: each name as the person it counts as, each person once; the results themselves as noted', () => {
+    const list = [game(1, { players: ['Me', 'Sammy', 'Sam'], winners: ['Sammy'], me: 'Me' })];
+    const joined = withJoins(list, [{ name: 'Sammy', as: 'Sam' }]);
+    assert.deepEqual([joined[0].players, joined[0].winners], [['Me', 'Sam'], ['Sam']]);
+    assert.deepEqual(list[0].players, ['Me', 'Sammy', 'Sam']);
+    assert.equal(withJoins(list, []), list);
+  });
+
+  test('on the home page, head to head counts them as one, past games show the name they count as, and Undo puts it back', () => {
+    const doc = installDom();
+    const vs = make('section', { id: 'vs', hidden: true }, make('ul', { class: 'rivals' }), make('p', { class: 'note' }), make('div', { class: 'same' }));
+    const past = make('section', { id: 'past', hidden: true }, make('ul', { class: 'tallies' }), make('ul', { class: 'latest' }), make('button', { 'data-act': 'export' }));
+    doc.body.append(vs, past);
+    const list = [game(3, { players: ['Me', 'Bo'] }), game(2, { players: ['Me', 'Sam'], outcome: 'lost', winners: ['Sam'] }), game(1, { players: ['Me', '<b>Sammy</b>'] })];
+    for (const r of [...list].reverse()) noteResult(r);
+    showHeadToHead(vs, list, 'Me');
+    const rows = () => vs.querySelectorAll('.rivals li').map((li) => li.textContent);
+    assert.deepEqual(rows(), ['You and <b>Sammy</b>: 1 to 0', 'You and Bo: 1 to 0', 'You and Sam: 0 to 1']);
+    assert.equal(vs.querySelector('.joins').hidden, true, 'no joins yet');
+    const [count, as] = vs.querySelectorAll('select');
+    assert.deepEqual(count.children.map((o) => o.textContent), ['<b>Sammy</b>', 'Bo', 'Me', 'Sam'], 'every name, as text');
+    const join = vs.querySelector('.samerow button');
+    count.value = 'Sam';
+    as.value = 'Sam';
+    join.click();
+    assert.match(vs.querySelector('[role=status]').textContent, /Pick two different names/);
+    count.value = '<b>Sammy</b>';
+    join.click();
+    assert.deepEqual(rows(), ['You and Sam: 1 to 1Also played as <b>Sammy</b>', 'You and Bo: 1 to 0']);
+    assert.equal(vs.querySelector('.joins li').textContent, '<b>Sammy</b> counts as Sam. Undo');
+    assert.match(vs.querySelector('[role=status]').textContent, /counts as Sam now/);
+    assert.match(past.querySelector('.latest').children[2].textContent, /Done\. · Me, Sam$/, 'past games too');
+    assert.deepEqual(count.children.map((o) => o.textContent), ['Bo', 'Me', 'Sam'], 'Sammy is Sam now');
+    assert.deepEqual(JSON.parse(window.localStorage.getItem('gn-results')).map((r) => r.players[1]), ['Bo', 'Sam', '<b>Sammy</b>'], 'the games stay as noted');
+    // undone: two people again, and focus goes on to the way to join names, not the top of the page
+    vs.querySelector('.joins button').click();
+    assert.equal(rows().length, 3);
+    assert.equal(vs.querySelector('.joins').hidden, true);
+    assert.equal(doc.activeElement, vs.querySelector('summary'));
+    assert.match(past.querySelector('.latest').children[2].textContent, /Me, <b>Sammy<\/b>$/);
+    delete globalThis.document;
+  });
+
+  /** The head-to-head card as the home page has it, with its heading, filled in from `list` for this browser's `me`. */
+  function card(list, me) {
+    const doc = installDom();
+    const vs = make('section', { id: 'vs', hidden: true }, make('h2', { id: 'vs-h' }, 'Head to head'), make('ul', { class: 'rivals' }), make('p', { class: 'note' }), make('div', { class: 'same' }));
+    doc.body.append(vs);
+    for (const r of [...list].reverse()) noteResult(r);
+    showHeadToHead(vs, list, me);
+    const [count, as] = vs.querySelectorAll('select');
+    return {
+      doc, vs, count, as, join: vs.querySelector('.samerow button'),
+      rows: () => vs.querySelectorAll('.rivals li').map((li) => li.textContent),
+      said: () => vs.querySelector('[role=status]').textContent,
+    };
+  }
+
+  test('on the home page, joining two names that played in the same game is refused, saying why', () => {
+    // Ben (this browser) beat Cy, and Di
+    const list = [game(2, { players: ['Ben', 'Di'], me: 'Ben' }), game(1, { players: ['Ben', 'Cy'], me: 'Ben' })];
+    const { vs, count, as, join, rows, said } = card(list, 'Ben');
+    assert.deepEqual(rows(), ['You and Cy: 1 to 0', 'You and Di: 1 to 0']);
+    count.value = 'Cy';
+    as.value = 'Ben';
+    join.click();
+    assert.equal(said(), 'Cy and Ben played in the same game, so they must be two different people.');
+    assert.deepEqual(nameJoins(), [], 'not joined');
+    assert.deepEqual(rows(), ['You and Cy: 1 to 0', 'You and Di: 1 to 0'], 'both games still counted');
+    assert.equal(vs.querySelector('.note').hidden, true, 'nothing left uncounted');
+    as.value = 'Di';
+    join.click();
+    assert.deepEqual(rows(), ['You and Di: 2 to 0Also played as Cy']);
+    delete globalThis.document;
+  });
+
+  test('after a join, the two lists start on two different names, and focus isn’t lost when there’s nothing left to join', () => {
+    const list = [game(3, { players: ['Me', 'Cy'] }), game(2, { players: ['Me', 'Bo'] }), game(1, { players: ['Me', 'Ana'] })];
+    const c = card(list, 'Me');
+    assert.deepEqual([c.count.value, c.as.value], ['Ana', 'Bo'], 'the first two names to start with');
+    c.count.value = 'Bo';
+    c.as.value = 'Ana';
+    c.join.click();
+    assert.match(c.said(), /Bo counts as Ana now/);
+    assert.deepEqual(c.count.children.map((o) => o.textContent), ['Ana', 'Cy', 'Me']);
+    assert.deepEqual([c.count.value, c.as.value], ['Cy', 'Ana'], 'Bo is gone: the first list moves on to a name the other hasn’t got');
+    delete globalThis.document;
+    window.localStorage.clear();
+    // two names from games of one player each (as a browser can have from before games kept who was in them):
+    // once they're joined there's nothing left to join, and focus goes to the card's heading
+    const d = card([game(2, { players: ['Ana'], me: 'Ana' }), game(1, { players: ['Bo'], me: 'Bo' })], 'Ana');
+    d.join.focus();
+    d.join.click();
+    assert.match(d.said(), /Ana counts as Bo now/);
+    assert.equal(d.vs.querySelector('details').hidden, true);
+    assert.equal(d.doc.activeElement, d.vs.querySelector('h2'), 'on the card’s heading, not the top of the page');
     delete globalThis.document;
   });
 });

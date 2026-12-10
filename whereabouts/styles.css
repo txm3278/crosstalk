@@ -35,7 +35,13 @@
 .tag::before{content:"";position:absolute;left:13px;top:50%;width:13px;height:13px;margin-top:-6px;border-radius:50%;background:var(--bg);box-shadow:inset 0 0 0 3px color-mix(in srgb,var(--paperink) 25%,transparent)}
 .tag .lbl{font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:color-mix(in srgb,var(--paperink) 60%,transparent)}
 .tag .where{font:400 clamp(30px,4.4vw,44px)/1.05 var(--disp);margin:0 0 6px}
-.tag .role{font-size:20px;font-weight:700}
+.tag .role{font-size:20px;font-weight:700;line-height:1.25}
+/* In a round, the place and the role each take two lines' room, wrapped or not: a long place ("Hot air
+   balloon festival") or role wraps on a phone and at some desktop widths, and "the outsider" never does, so
+   a shorter card would give the outsider away. No place or role in places.js takes three lines at any width
+   from 320px up (with the phone sizes below) */
+.panel .tag .where{min-height:2.1em}
+.panel .tag .role{min-height:2.5em}
 .tag p{margin:4px 0 0;font-weight:600}
 .tagtop{display:flex;justify-content:space-between;align-items:center;gap:10px}
 .tag .btn{min-height:44px;padding:2px 12px;font-size:14px;border-color:currentColor;color:inherit}
@@ -65,6 +71,10 @@
 /* words for screen readers only, such as "asked" for the arrow */
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .asks .btn{border-color:var(--t,var(--ink))}
+/* by each name, on the Ask buttons and in the players card: how many questions they've had this round */
+.asks .qn,.ppl .qn{display:inline-grid;place-items:center;min-width:22px;height:22px;padding:0 6px;border-radius:99px;background:color-mix(in srgb,var(--ink) 12%,transparent);font-size:13px;font-weight:700;font-style:normal;font-variant-numeric:tabular-nums}
+.asks .qn{margin-left:8px}
+.pgroup h4{flex-wrap:wrap;row-gap:0}.pgroup h4 small{font-size:13px;font-weight:500;color:var(--mute)}
 .qlog{margin-top:10px}
 .qlog summary{cursor:pointer;font-weight:600;font-size:15px;min-height:32px}
 .qlog ol{margin:6px 0 0;padding-left:1.3em;font-size:15px;color:var(--mute)}
@@ -80,20 +90,34 @@
 p.note{margin-top:12px}
 .votebar .btn{min-width:88px}
 
-/* the places that could be in play, folded during a round (the same for everyone): chips, or for the outsider
-   buttons that look just like them, so the list doesn't give them away either */
+/* the places that could be in play, folded during a round (the same for everyone). Each is a chip: a circle
+   to mark it for yourself, then its name. For an outsider the name is a button that looks just the same,
+   so the list doesn't give them away either */
 .placelist{margin-top:16px;padding:14px;border-radius:16px;background:color-mix(in srgb,var(--ink) 4%,transparent);border:1px solid var(--line)}
 .placelist h3,.placelist>summary{margin:0 0 2px;font-size:18px;font-weight:700}
 .placelist small{font-size:14px;font-weight:500;color:var(--mute)}
+.placelist p.note+p.note{margin-top:0}
 details.placelist{padding:4px 14px}details.placelist[open]{padding-bottom:14px}
 .placelist>summary{cursor:pointer;min-height:44px;padding:9px 0;margin:0}
 .plgroup h4{margin:10px 0 6px;font-size:14px;text-transform:uppercase;letter-spacing:.05em;color:var(--mute)}
 .places{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px}
-.places li,.pl{display:flex;align-items:center;min-height:40px;padding:4px 12px;border-radius:99px;background:var(--panel);border:1px solid var(--line);color:var(--ink);font:inherit;font-size:15px;font-weight:600}
-.guessing .places li{padding:0;border:0;background:none}
-.pl{cursor:pointer;text-align:left}
-.pl:hover{background:color-mix(in srgb,var(--ink) 8%,var(--panel))}
+.pl{display:flex;align-items:stretch;min-height:40px;border-radius:99px;background:var(--panel);border:1px solid var(--line);color:var(--ink);font-size:15px;font-weight:600;overflow-wrap:anywhere}
+.plmark,.plname{display:flex;align-items:center;margin:0;border:0;background:none;color:inherit;font:inherit;text-align:left}
+.plmark{flex:none;justify-content:center;width:40px;padding:0 0 0 2px;border-radius:99px 0 0 99px}
+.plname{padding:4px 14px 4px 0;border-radius:0 99px 99px 0}
+button.plmark,button.plname{cursor:pointer}
+button.plmark:hover,button.plname:hover{background:color-mix(in srgb,var(--ink) 8%,transparent)}
+.plmark:focus-visible,.plname:focus-visible{outline-offset:-3px}
+.ring{display:grid;place-items:center;width:22px;height:22px;border-radius:50%;border:2px solid color-mix(in srgb,var(--ink) 35%,transparent);font-size:13px;font-weight:800;line-height:1}
+/* your marks: ruled out is muted and struck through (the line says it; the name stays easy to read); maybe
+   stands out, in the same colours for everyone */
+.pl.out{background:transparent;border-style:dashed}
+.pl.out .plname{color:var(--mute);text-decoration:line-through;text-decoration-thickness:2px}
+.pl.out .ring{background:var(--ink);border-color:var(--ink);color:var(--bg)}
+.pl.maybe{border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink)}
+.pl.maybe .ring{background:var(--sun);border-color:#1b1526;color:#1b1526}
 .pl.sure{background:var(--ink);border-color:var(--ink);color:var(--bg)}
+.pl.sure .plname{color:inherit;text-decoration:none}
 
 /* someone watching */
 .watchbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;padding:10px 14px;border-radius:14px;background:color-mix(in srgb,var(--ink) 6%,transparent);font-weight:600}
@@ -101,7 +125,21 @@ details.placelist{padding:4px 14px}details.placelist[open]{padding-bottom:14px}
 /* a round's result */
 .banner.tO,.banner.tG{background:var(--t);color:var(--tink)}
 .banner .you{font:400 26px/1.1 var(--disp);margin:2px 0 6px}
-.reveal{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:14px;margin-top:14px;align-items:start}
+/* the place, who was who, and beside them the round's questions */
+.reveal{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);grid-template-areas:"place roles" "chain roles";gap:14px;margin-top:14px;align-items:start}
+.reveal .placecard{grid-area:place}.reveal .rolelist{grid-area:roles}.reveal .chain{grid-area:chain}
+.chain{padding:12px 14px;border-radius:16px;background:color-mix(in srgb,var(--ink) 5%,transparent)}
+.chain h3{margin:0 0 6px;font-size:18px}
+.chain h3 small{font-size:14px;font-weight:500;color:var(--mute)}
+.chain ol{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px;overflow-wrap:anywhere}
+.chain i{font-style:normal;margin:0 6px;color:var(--mute)}
+.chain .o{color:var(--Otext)}
+/* a long run goes on over lines of a few names each. Every line after a run's first is set in a little,
+   whether it's the next few names or a line too long for a phone, which breaks before an arrow */
+.chain li{padding-left:14px;text-indent:-14px}
+.chain .leg{display:block}.chain .leg+.leg{text-indent:0}.chain .st{white-space:nowrap}
+/* why a run starts afresh: a turn taken or passed on */
+.chain .why{font-size:13px;font-weight:600;color:var(--mute)}
 .placecard{display:flex;flex-direction:column;gap:4px;padding:16px 18px;border-radius:16px;background:var(--paper);color:var(--paperink);box-shadow:0 5px 0 color-mix(in srgb,var(--G) 60%,#000);transform:rotate(-1.5deg)}
 .placecard .lbl{font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:color-mix(in srgb,var(--paperink) 60%,transparent)}
 .placecard b{font:400 clamp(30px,4vw,42px)/1.05 var(--disp);overflow-wrap:anywhere}
@@ -185,12 +223,14 @@ details.howto:not([open])>summary{margin:0}
 }
 @media (max-width:600px){
   .demo-tags,.seats,.reveal{grid-template-columns:minmax(0,1fr)}
+  .reveal{grid-template-areas:"place" "roles" "chain"}
   /* a short header: during a round, the round where the room code was (the code is back between games) */
   .bar{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px 10px;padding:10px 14px}.brand{font-size:24px;grid-row:1;grid-column:1}.meta{gap:8px;grid-row:1;grid-column:3}.meta .round{display:none}
   .rm{display:block;grid-row:2;grid-column:1/-1;font-size:14px;font-weight:700;color:var(--mute)}
   .bar.playing .chip{display:none}.bar.playing .rm{grid-row:1;grid-column:2;align-self:center;text-align:right;line-height:1.2}
   .bar .chip{min-height:34px;padding:2px 8px;font-size:14px}.bar .chip b{font-size:17px}
-  .tag{padding:12px 14px 14px 34px}.tag .role{font-size:18px}
+  /* the place's size shrinks a little on phones narrower than 375px, so the longest still takes two lines */
+  .tag{padding:12px 14px 14px 34px}.tag .where{font-size:clamp(26px,8vw,30px)}.tag .role{font-size:18px}
   .qline{font-size:19px}
   .clockctl{margin-left:0}
   .tonight table{font-size:14px}

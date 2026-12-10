@@ -181,7 +181,7 @@ class Element {
     });
   }
   matchesOne(sel) {
-    const m = /^([a-z]*)((?:[#.][\w-]+|\[[\w-]+(?:="?[^\]"]*"?)?\])*)$/i.exec(sel.trim());
+    const m = /^([a-z][a-z0-9]*|)((?:[#.][\w-]+|\[[\w-]+(?:="?[^\]"]*"?)?\])*)$/i.exec(sel.trim());
     if (!m) throw new Error(`the fake page can't match ${sel}`);
     if (m[1] && m[1].toUpperCase() !== this.tagName) return false;
     for (const [, kind, name, , value] of m[2].matchAll(/([#.]|\[)([\w-]+)(="?([^\]"]*)"?)?\]?/g)) {

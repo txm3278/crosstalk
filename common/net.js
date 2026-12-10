@@ -24,13 +24,16 @@
 // connect as them. The host keeps the token → id map in S.secrets.
 //
 // Messages
-//   player → host:  { t: 'hello', cid, name, mark, b } | { t: 'act', a } | { t: 'ping' } | { t: 'bye' }
+//   player → host:  { t: 'hello', cid, name, mark, b, elsewhere } | { t: 'act', a } | { t: 'ping' } | { t: 'bye' }
 //                   | { t: 'handoff-ok', n } | { t: 'mark', mark } | { t: 'react', e } | { t: 'vote', g }
+//                   | { t: 'elsewhere', on }
 //   host → player:  { t: 'state', v, b } | { t: 'err', msg } | { t: 'pong' } | { t: 'kicked' } | { t: 'full' }
 //                   | { t: 'replaced' } | { t: 'outdated', who } | { t: 'handoff', s, n, at, b }
 //                   | { t: 'handoff-go', n } | { t: 'handoff-cancel', n } | { t: 'moving', name }
 //                   | { t: 'go-soon', game, room, name, wait } | { t: 'go-off' } | { t: 'go', game, room, name }
 //                   | { t: 'react', e, from, name, mark } | { t: 'votes', v, mine } | { t: 'night', n }
+//   either way:     { t: 'part', k, i, n, d }: a message too big to send whole, in parts (see deliver below);
+//                   the host keeps none from a player before their hello, and fewer of them than a player keeps
 //
 // A hello's mark is the symbol the player picked (profile.js). The host keeps
 // it on their player record only if it's one the site offers, so a game can
@@ -47,6 +50,17 @@
 // teams and the watchers, in Crosstalk), and nothing of it is saved. The host
 // passes on at most REACT_MAX from each player in REACT_WINDOW ms, and each
 // page holds back its own past that (react() says how long until the next).
+//
+// Who's looking: a page out of sight (another app or tab in front) only hears a nudge as a flashing title
+// or a notification, if at all, so the room is shown who that is. Each page says when it goes out of sight
+// and when it's back ('elsewhere', on: true or false; setup.js calls lookAway as the page's visibility
+// changes), and says it in its hello too (elsewhere: true, or nothing). The host keeps it on the player's
+// record (elsewhere: true, or nothing; an offline player has none) and sends everyone new views, where every
+// game shows a small mark by the name (common/looking.js). The host sends new views for at most LOOK_MAX
+// changes from each player in LOOK_WINDOW ms; a change past that is still on the record, and goes out with
+// the next views, LOOK_WINDOW ms later at most. Each page sends at most as many, and past that sends how it
+// is once it can. A host that's new (a reload, a hand-off) starts with nobody marked but itself: each page
+// says again as it connects.
 //
 // Votes for what's next: on a game's result (its phase is 'over'), each player can say which game
 // they'd like to play next ('vote', g being a game's folder, such as 'outrank/', this game's own for
@@ -118,6 +132,10 @@
 // the game, while the others reconnect) waits up to LEAVE_WAIT for someone to
 // hand the game to, so it isn't lost. A player whose host stays missing is
 // told the host's page seems closed, and that the game is saved there.
+// A host who leaves while a hand-off is under way waits for it. If the
+// hand-off as they leave fails, they're still the host; Leave again tries
+// someone who hasn't failed in the last LEAVE_AGAIN ms, and the host goes
+// whether or not that one works (with nobody else to try, at once).
 //
 // Closing and reopening: the host's page notes in localStorage when it last
 // had its room open (keys.hostOpen: at every save, every heartbeat, and as the
@@ -200,6 +218,10 @@ export const REACT_MAX = 4;
 // past that still counts, and goes out with the next views (at the latest when MARK_WINDOW is up).
 const MARK_WINDOW = 10000;
 const MARK_MAX = 4;
+// The host sends new views for at most LOOK_MAX changes in whether a player's page is in sight in LOOK_WINDOW ms
+// (see Who's looking), and each page sends at most as many: someone flicking between apps changes it often.
+export const LOOK_WINDOW = 10000;
+export const LOOK_MAX = 4;
 const VOTES_EVERY = 250; // the host sends the count of votes at most this often, however fast they come
 // The host takes at most VOTE_MAX votes from each player in VOTE_WINDOW ms (more than anyone changes their
 // mind), so a page sending nothing but votes can't keep everyone's count changing.
@@ -212,6 +234,9 @@ const GAME_PATH = /^[a-z]{1,30}\/$/; // a game's folder, as setup.js names games
 const VOTES_MAX = 99; // what a page believes of one game's count, whatever the host says
 const HOST_GONE_AFTER = 20000; // a host missing this long has probably closed their page
 const LEAVE_WAIT = 15000; // a host leaving with nobody connected waits this long for someone to hand the game to
+// After a hand-off that failed as the host left, how long Leave skips that player, and goes even if the next
+// hand-off fails too (see leaveRoom).
+const LEAVE_AGAIN = 120000;
 const BACK_SOON = 60000; // a player who dropped this recently is likely to reconnect
 const RECENT = 15000; // a player heard from this recently is a good pick to hand the game to
 const TOKEN = /^[A-Za-z0-9]{8,40}$/; // a player's secret token
@@ -256,6 +281,8 @@ let movingAt = 0; // player: when we heard the host is handing the game to someo
 let movingTo = ''; // … and the new host's name
 let hostMissing = 0; // player: when the host's room code stopped answering (0: it answers)
 let leaveWait = null; // host: { timer } while waiting for someone to hand the game to before leaving
+/** @type {{ id: string, at: number }[]} */
+let leaveFailed = []; // host: each hand-off to `id` that never got through as the host left, and when (see leaveRoom)
 let hostTipShown = false; // host: this tab has explained that it runs the game
 let attempt = 0; // player: counts tries to reach the host, so an older try's timeout does nothing
 let tryingAt = 0; // player: when the latest try to reach the host started, until it opens or times out (0: none)
@@ -274,6 +301,12 @@ let votesTimer = null; // host: sends the count, a moment after the votes change
 let myVote = ''; // this tab's vote for the next game, sent again whenever it connects
 let myVoteAt = 0; // … when this page last sent it (0: not in this page's life, as after a reload)
 const myVotes = []; // when this page last sent votes, so it holds back the ones the host would drop
+let elsewhere = false; // this page is out of sight just now (lookAway); kept from room to room, as the page is
+let lookSent = null; // player: what the host last heard of it on this link (true: out of sight), null before the hello
+const myLooks = []; // when this page last told the host, so it holds back what the host would hold back
+let lookTimer = null; // player: tells the host a change held back by the limit, once it can go
+const lookTimes = new Map(); // host: player id → when the host last sent views for their page going out of sight or back
+let lookLater = null; // host: sends the views held back by the limit on those
 const ROOM_GONE = 'That room isn’t open any more.';
 
 const rnd = (n) => Math.floor(Math.random() * n);
@@ -285,10 +318,65 @@ const setMark = (p, mark) => {
   if (m) p.mark = m;
   else delete p.mark;
 };
+// PeerJS won't send a message of MSG_LIMIT bytes or more on these (JSON) connections: it fires an error
+// event, and the message is lost. A room's whole game, sent on a hand-off, or a long view can be bigger, so
+// a big message goes in parts ({ t: 'part', k, i, n, d }: part i of n of message k, d a slice of its JSON)
+// and the other end joins them (joinPart). Each part holds at most PART_CHARS characters, which come to at
+// most 3 bytes each once encoded and quoted again: well under the limit.
+const MSG_LIMIT = 16300;
+const PART_CHARS = 4000;
+const PARTS_MAX = 256; // a megabyte: far more than any game needs, and a cap on what a page will keep
+// Only actions go from a player to the host in parts, and an action is a few hundred characters at most, so
+// the host keeps far fewer parts of a player's message: a page sending nonsense can't make it hold much.
+const PARTS_FROM_PLAYER = 8;
+let partsSent = 0;
+
+/**
+ * Sends a message, in parts if it's too big for one. Throws if the connection is broken, or if the message
+ * is too big even for PARTS_MAX parts (the other end wouldn't keep it), so a caller with a way to fail
+ * (a hand-off) takes it. Exported for the tests.
+ * @param {PeerDataConnection} c @param {PlayerMsg | HostMsg} m
+ */
+export function deliver(c, m) {
+  const text = JSON.stringify(m);
+  const big = text.length * 3 >= MSG_LIMIT - 200 && new TextEncoder().encode(text).byteLength >= MSG_LIMIT - 200;
+  if (!big) return c.send(m);
+  const n = Math.ceil(text.length / PART_CHARS);
+  if (n > PARTS_MAX) throw new Error('too big to send');
+  const k = ++partsSent;
+  for (let i = 0; i < n; i++) c.send({ t: 'part', k, i, n, d: text.slice(i * PART_CHARS, (i + 1) * PART_CHARS) });
+}
+
+/**
+ * Keeps one part of a message that came in parts. Returns the whole message once its last part is in,
+ * otherwise null. Parts arrive in order on a connection, so a part of another message means the one before
+ * was cut short: it's dropped. A message in more than `most` parts is dropped too.
+ * @param {PeerDataConnection} c @param {import('./types').PartMsg} m @param {number} [most]
+ * @returns {any} the message, checked like any other by whoever handles it, or null
+ */
+function joinPart(c, m, most = PARTS_MAX) {
+  const { k, i, n, d } = m;
+  if (!Number.isInteger(n) || n < 2 || n > most || !Number.isInteger(i) || i < 0 || i >= n) return null;
+  if (typeof d !== 'string' || d.length > PART_CHARS) return null;
+  if (!c.parts || c.parts.k !== k || c.parts.n !== n) c.parts = { k, n, got: new Array(n), count: 0 };
+  const P = c.parts;
+  if (P.got[i] === undefined) {
+    P.got[i] = d;
+    P.count++;
+  }
+  if (P.count < n) return null;
+  c.parts = null;
+  try {
+    return JSON.parse(P.got.join(''));
+  } catch {
+    return null;
+  }
+}
+
 /** @type {(c: PeerDataConnection, m: PlayerMsg | HostMsg) => void} */
 const tell = (c, m) => {
   try {
-    c.send(m);
+    deliver(c, m);
   } catch {
     // a broken connection is cleaned up by its close event or the heartbeat
   }
@@ -365,6 +453,7 @@ function teardown() {
   handoff = null;
   incoming = null;
   leaveWait = null;
+  leaveFailed = [];
   moveSoon = null;
   reopenHost = null;
   tryingAt = 0;
@@ -373,6 +462,13 @@ function teardown() {
   markTimes.clear();
   clearTimeout(markTimer);
   markTimer = null;
+  lookTimes.clear();
+  clearTimeout(lookLater);
+  lookLater = null;
+  clearTimeout(lookTimer);
+  lookTimer = null;
+  lookSent = null;
+  myLooks.length = 0; // a host this page connects to from here on hasn't counted them
   votes.clear();
   voteTimes.clear();
   myVotes.length = 0; // a host this page connects to from here on hasn't counted them (its own start afresh too)
@@ -441,7 +537,9 @@ export function host(player, room, resume, given = null) {
     p.online = pid === id;
     if (pid !== id && p.offlineAt == null) p.offlineAt = now;
     if (pid === id) delete p.offlineAt;
+    delete p.elsewhere; // each page says again as it connects (see Who's looking)
   }
+  if (elsewhere) S.players[id].elsewhere = true;
   me.room = S.room;
   me.host = true;
   rememberMe();
@@ -587,6 +685,9 @@ function apply(id, a) {
 /** @param {PeerDataConnection} c @param {PlayerMsg} m */
 function onHostMessage(c, m) {
   if (!S || !m || typeof m !== 'object') return;
+  // a hello is small enough to come whole: until it has, nothing in parts is kept (see PARTS_FROM_PLAYER)
+  if (m.t === 'part') m = c.cid ? joinPart(c, m, PARTS_FROM_PLAYER) : null;
+  if (!m || typeof m !== 'object' || m.t === 'part') return;
   if (m.t === 'hello') return hello(c, m);
 
   const id = c.cid;
@@ -614,8 +715,9 @@ function onHostMessage(c, m) {
     return;
   }
   if (m.t === 'mark') {
-    // while a hand-off is under way the new host already has the game: the player's next hello carries it there
-    if (handoff || !changeMark(id, m.mark)) return;
+    // While a hand-off is under way the new host already has the game: the player's next hello carries it
+    // there. It still goes on the record here, which counts if the hand-off fails (abortHandoff sends it).
+    if (!changeMark(id, m.mark) || handoff) return;
     if (allowed(markTimes, id, Date.now(), MARK_MAX, MARK_WINDOW)) commit();
     else if (!markTimer) {
       // too many at once: the change is on their record, and goes out a little later, with any others
@@ -628,6 +730,7 @@ function onHostMessage(c, m) {
     return;
   }
   if (m.t === 'react') return passOnReaction(id, m.e);
+  if (m.t === 'elsewhere') return setLook(id, m.on === true);
   if (m.t === 'vote') return allowed(voteTimes, id, Date.now(), VOTE_MAX, VOTE_WINDOW) && castVote(id, m.g);
   if (m.t === 'act') {
     if (handoff) return tell(c, { t: 'err', msg: 'The host is changing. Try again in a moment.' });
@@ -682,6 +785,8 @@ function hello(c, m) {
     if (name) S.players[id].name = name;
   }
   setMark(S.players[id], m.mark); // a player coming back may have picked another symbol, or none
+  if (m.elsewhere === true) S.players[id].elsewhere = true; // connecting with the page out of sight (see Who's looking)
+  else delete S.players[id].elsewhere;
   const old = conns.get(id);
   if (old && old !== c) {
     // the same player connected again (a reload, or the same room in another tab): keep the newest
@@ -720,6 +825,34 @@ function allowed(times, id, now, max, windowMs) {
   return ok;
 }
 const reactionAllowed = (id, now) => allowed(reactTimes, id, now, REACT_MAX, REACT_WINDOW);
+
+/**
+ * Host: a player's page went out of sight (out: true) or came back (see Who's looking). It goes on their
+ * record, and everyone gets new views, for at most LOOK_MAX changes from each player in LOOK_WINDOW ms; past
+ * that, it goes out with the next views. While a hand-off is under way the new host has the game already:
+ * the player's next hello carries it there. It still goes on the record here, without new views, since a
+ * hand-off that fails leaves the game here, and sends everyone views then (abortHandoff).
+ */
+function setLook(id, out) {
+  if (!S || !has(S.players, id) || !S.players[id].online || !!S.players[id].elsewhere === out) return;
+  if (out) S.players[id].elsewhere = true;
+  else delete S.players[id].elsewhere;
+  if (handoff) return;
+  if (allowed(lookTimes, id, Date.now(), LOOK_MAX, LOOK_WINDOW)) commit();
+  else if (!lookLater) {
+    const g = gen;
+    lookLater = setTimeout(() => {
+      lookLater = null;
+      if (g === gen && S && !handoff) commit();
+    }, LOOK_WINDOW);
+  }
+}
+
+/** A player gone offline: whether their page was in sight no longer means anything. */
+const notHere = (p) => {
+  p.online = false;
+  delete p.elsewhere;
+};
 
 /** Host: sends a player's reaction to everyone in the room, this page included. Nothing of it is kept. */
 function passOnReaction(id, e) {
@@ -865,7 +998,7 @@ function dropPlayer(state, id) {
 function markLeft(state, id) {
   if (!has(state.players, id)) return;
   if (G.removable?.(state, id)) return dropPlayer(state, id);
-  state.players[id].online = false;
+  notHere(state.players[id]);
   state.players[id].offlineAt = 0;
 }
 
@@ -897,7 +1030,7 @@ function dropConnection(c) {
   if (c.cid && conns.get(c.cid) === c) {
     conns.delete(c.cid);
     if (S && has(S.players, c.cid)) {
-      S.players[c.cid].online = false;
+      notHere(S.players[c.cid]);
       S.players[c.cid].offlineAt = c.seen || Date.now(); // gone since we last heard from them
       commit();
     }
@@ -907,8 +1040,10 @@ function dropConnection(c) {
 /**
  * Host: moves the game to another player's browser. With `leaving`, this
  * browser leaves the room afterwards; otherwise it rejoins as a player.
+ * `again`: the host is leaving after a hand-off that failed, so if this one
+ * fails too, the host goes without handing the game on (see leaveRoom).
  */
-export function handOff(id, leaving = false) {
+export function handOff(id, leaving = false, again = false) {
   if (!me || !me.host || !S || handoff) return;
   const c = conns.get(id);
   if (!c || !c.open) return ui.onError('That player isn’t connected right now.');
@@ -924,7 +1059,7 @@ export function handOff(id, leaving = false) {
   leaveWait = null;
   const n = newPlayerId(); // ties the answers to this hand-off
   clearTimeout(expiryTimer); // the new host runs the clock from here
-  handoff = { id, name, leaving, n, timer: setTimeout(abortHandoff, HANDOFF_TIMEOUT) };
+  handoff = { id, name, leaving, again: leaving && again, n, timer: setTimeout(abortHandoff, HANDOFF_TIMEOUT) };
   status(`Handing the game to ${name}…`);
   // Leaving for good: hand the game over with this player already gone, so their seat is free at once.
   let s = S;
@@ -933,7 +1068,7 @@ export function handOff(id, leaving = false) {
     markLeft(s, myId());
   }
   try {
-    c.send({ t: 'handoff', s, n, at: Date.now(), b: BUILD });
+    deliver(c, { t: 'handoff', s, n, at: Date.now(), b: BUILD });
   } catch {
     abortHandoff();
   }
@@ -942,14 +1077,23 @@ export function handOff(id, leaving = false) {
 function abortHandoff() {
   if (!handoff || !S || handoff.going) return;
   clearTimeout(handoff.timer);
-  const { id, name, n } = handoff;
+  const { id, name, n, leaving, again } = handoff;
   handoff = null;
   const c = conns.get(id);
   if (c) tell(c, { t: 'handoff-cancel', n });
   S.host = myId();
   status('');
-  commit();
-  ui.onError(`Couldn’t reach ${name}. You’re still the host.`);
+  commit(); // with whatever changed meanwhile (a symbol, a page out of sight), which waited for this
+  if (!leaving) return ui.onError(`Couldn’t reach ${name}. You’re still the host.`);
+  if (again) {
+    // The second in a row: the host has asked twice to go, so they go. (A player who had the game and whose
+    // answer went astray still takes it over once this page lets go of the room code: see takeOver.)
+    leave();
+    return ui.onError(`Couldn’t hand the game to ${name} either, so you left anyway.`);
+  }
+  // the host wanted to go: the next Leave tries someone not tried yet, or goes without handing the game on
+  leaveFailed.push({ id, at: Date.now() });
+  ui.onError(`Couldn’t hand the game to ${name}, so you’re still the host. Leave again to go anyway.`);
 }
 
 /** The new host has the game: let go of the room code so they can claim it. */
@@ -987,18 +1131,30 @@ function backSoon(now = Date.now()) {
 /**
  * Leaves the room. A host with someone online to take over hands the game to
  * them first; with nobody connected yet but someone likely to reconnect, the
- * host waits up to LEAVE_WAIT for them. Leave again to go at once.
+ * host waits up to LEAVE_WAIT for them. Leave again to go at once. After a
+ * hand-off that failed, Leave again tries someone not tried yet, and goes
+ * whether or not that works; with nobody else to try, it goes at once. While
+ * a hand-off is under way, Leave waits for it.
  */
 export function leaveRoom() {
-  if (me && me.host && S && !handoff && !leaveWait) {
+  if (me && me.host && S && handoff) {
+    // Going now would close the room while the player it's going to may be about to take it, or think they
+    // have. Once it's going, a host who's leaving goes as soon as it's done.
+    if (!handoff.going || !handoff.leaving) ui.onError(`Still handing the game to ${handoff.name}…`);
+    return;
+  }
+  if (me && me.host && S && !leaveWait) {
     const now = Date.now();
     const self = myId();
+    // after hand-offs that never got through (in the last LEAVE_AGAIN ms), not those players again
+    leaveFailed = leaveFailed.filter((f) => now - f.at < LEAVE_AGAIN);
+    const failed = new Set(leaveFailed.map((f) => f.id));
     const ready = Object.keys(S.players)
-      .filter((id) => id !== self && S.players[id].online && conns.get(id)?.open)
+      .filter((id) => id !== self && !failed.has(id) && S.players[id].online && conns.get(id)?.open)
       .sort((a, b) => (conns.get(b).seen || 0) - (conns.get(a).seen || 0)); // the most recently heard from first
     const next = ready.find((id) => now - (conns.get(id).seen || 0) < RECENT) || ready[0];
-    if (next) return handOff(next, true);
-    if (backSoon(now).length) {
+    if (next) return handOff(next, true, failed.size > 0);
+    if (!failed.size && backSoon(now).length) {
       const g = gen;
       leaveWait = { timer: setTimeout(() => g === gen && leave(), LEAVE_WAIT) };
       status('Waiting for another player to reconnect, so the game can carry on without you. Leave again to go now.');
@@ -1062,7 +1218,7 @@ export function setMyMark(mark) {
   me.mark = cleanMark(mark);
   if (me.room) save(session, KEYS.me, me);
   if (me.host) {
-    if (S && !handoff && changeMark(myId(), me.mark)) commit();
+    if (S && changeMark(myId(), me.mark) && !handoff) commit(); // on the record even during a hand-off, as a player's is
   } else if (hostConn && hostConn.open) tell(hostConn, { t: 'mark', mark: me.mark });
 }
 
@@ -1080,6 +1236,37 @@ export function react(e) {
   if (me.host) passOnReaction(myId(), e);
   else if (hostConn && hostConn.open) tell(hostConn, { t: 'react', e });
   return 0;
+}
+
+/**
+ * Says whether this page is out of sight just now (setup.js calls it as the page's visibility changes): the
+ * host marks it on this player's record, for everyone to see (see Who's looking). On the host's own page it
+ * goes straight on the record. A player connected to the host tells it, for at most LOOK_MAX changes in
+ * LOOK_WINDOW ms; past that, this page tells it how things are once it can. Not in a room, it's kept for the
+ * next hello.
+ */
+export function lookAway(out) {
+  elsewhere = !!out;
+  if (!me) return;
+  if (me.host) setLook(myId(), elsewhere);
+  else tellLook();
+}
+
+/** Player: tells the host whether this page is out of sight, if that's news to it and the limit allows; or later. */
+function tellLook() {
+  clearTimeout(lookTimer);
+  lookTimer = null;
+  if (!me || me.host || !hostConn || !hostConn.open || lookSent === null || lookSent === elsewhere) return;
+  const now = Date.now();
+  while (myLooks.length && now - myLooks[0] >= LOOK_WINDOW) myLooks.shift();
+  if (myLooks.length >= LOOK_MAX) {
+    const g = gen;
+    lookTimer = setTimeout(() => g === gen && tellLook(), myLooks[0] + LOOK_WINDOW - now);
+    return;
+  }
+  myLooks.push(now);
+  lookSent = elsewhere;
+  tell(hostConn, { t: 'elsewhere', on: elsewhere });
 }
 
 // ---------------------------------------------------------------- player
@@ -1182,7 +1369,8 @@ function connectToHost() {
     hostConn = c;
     lastHeard = Date.now();
     pingAt = 0;
-    tell(c, { t: 'hello', cid: me.cid, name: me.name, mark: cleanMark(me.mark), b: BUILD });
+    tell(c, { t: 'hello', cid: me.cid, name: me.name, mark: cleanMark(me.mark), b: BUILD, ...(elsewhere ? { elsewhere: true } : {}) });
+    lookSent = elsewhere;
     const again = voteToResend(); // a host that's new, or reloaded, hasn't heard it
     if (again) tell(c, again);
   });
@@ -1190,6 +1378,8 @@ function connectToHost() {
     if (g !== gen || c !== hostConn) return;
     lastHeard = Date.now();
     if (!m || typeof m !== 'object') return;
+    if (m.t === 'part') m = joinPart(c, m);
+    if (!m || typeof m !== 'object' || m.t === 'part') return;
     if (m.t === 'state' && m.v) {
       if (m.b !== BUILD) {
         // an older host, from before hosts checked: its views may not suit this page
@@ -1385,7 +1575,7 @@ export function send(a, { quiet = false } = {}) {
     else afterAction(a);
   } else if (hostConn && hostConn.open) {
     try {
-      hostConn.send({ t: 'act', a });
+      deliver(hostConn, { t: 'act', a });
     } catch {
       ui.onError('Couldn’t send that. Reconnecting…');
     }
@@ -1495,7 +1685,7 @@ function heartbeat() {
         conns.delete(id);
         shut(c);
         if (has(S.players, id)) {
-          S.players[id].online = false;
+          notHere(S.players[id]);
           S.players[id].offlineAt = c.seen || now; // gone since we last heard from them
           changed = true;
         }

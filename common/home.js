@@ -3,12 +3,16 @@
 // that's over; the link's ?rejoin tells the game page to go straight back in,
 // see setup.js), the box for joining with just a room code, the summary of
 // tonight's games to send to the group, your record against each friend (head
-// to head), and the card of this browser's past games with its export. The
+// to head, where a friend who played under two names can be joined into one
+// person), and the card of this browser's past games with its export. The
 // cards are filled in again when Back brings the page back as it was left
 // (showCards), since games may have been played since.
 import { roomToOffer, local, remove, savedName } from './storage.js';
 import { GAMES } from './games.js';
-import { results, resultsSummary, resultsCsv, isPractice, tonight, nightSummary, headToHead } from './records.js';
+import {
+  results, resultsSummary, resultsCsv, isPractice, tonight, nightSummary, headToHead, nameJoins, sameAs, joinNames, unjoinName, withJoins,
+  playedTogether, localDay,
+} from './records.js';
 import { takePastedCodes } from './page.js';
 
 /** Fills in (or again) the Still playing, Tonight, head to head and past-games cards, from what this browser has now. */
@@ -155,13 +159,17 @@ const score = (x) => `${x.won} to ${x.lost}${x.drawn ? `, ${x.drawn} drawn` : ''
  * Fills in the head-to-head card (the element with id "vs"): this browser's player's record against each
  * person they've played, from the games it remembers ("You and Ana: 5 to 3"), most games together first,
  * game by game under it when they've played more than one. Games that can't say who was on the other
- * side aren't counted, and the card says how many. Hidden while there's nothing to say. Built with text
- * nodes: names came from other players.
+ * side aren't counted, and the card says how many. Hidden while there's nothing to say. Names this browser
+ * joined into one person (records.js) count as that person, and under the card are the joins, each with a
+ * way to undo it, and a way to join two more (in its `.same` box, if it has one). Built with text nodes:
+ * names came from other players.
  * @param {any} [box] @param {import('./records.js').Result[]} [list] @param {string} [me] the name this browser last played under
+ * @param {import('./records.js').Join[]} [joins] names joined into one person
  */
-export function showHeadToHead(box = document.getElementById('vs'), list = results(), me = savedName() || '') {
+export function showHeadToHead(box = document.getElementById('vs'), list = results(), me = savedName() || '', joins = nameJoins()) {
   if (!box) return;
-  const { rows, uncounted } = headToHead(list, typeof me === 'string' ? me : '');
+  const same = sameAs(joins);
+  const { rows, uncounted } = headToHead(withJoins(list, joins), same(typeof me === 'string' ? me : ''));
   box.hidden = !rows.length && !uncounted;
   const ul = box.querySelector('.rivals');
   empty(ul);
@@ -177,6 +185,13 @@ export function showHeadToHead(box = document.getElementById('vs'), list = resul
       by.textContent = games.map(([g, x]) => `${titleOf(g)} ${score(x)}`).join(' · ');
       li.append(by);
     }
+    const aka = joins.filter((j) => key(same(j.name)) === key(r.name)).map((j) => j.name);
+    if (aka.length) {
+      const also = document.createElement('small');
+      also.className = 'mute';
+      also.textContent = `Also played as ${aka.join(', ')}`;
+      li.append(also);
+    }
     ul.append(li);
   }
   const note = box.querySelector('.note');
@@ -184,6 +199,170 @@ export function showHeadToHead(box = document.getElementById('vs'), list = resul
     ? `Not counted: ${plural(uncounted, 'game')} that ${uncounted === 1 ? 'doesn’t' : 'don’t'} say who was on the other side (older games, and drawn team games).`
     : '';
   note.hidden = !uncounted;
+  afterJoin = () => {
+    showHeadToHead(box, list, me);
+    showResults();
+  };
+  showJoins(box.querySelector('.same'), list, joins);
+}
+
+// ---------------------------------------------------------------- the same person under two names
+
+const key = (s) => String(s ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+
+/**
+ * Every name in this browser's games, as the person it counts as (see sameAs in records.js), each once, in
+ * alphabetical order: the names that can be joined.
+ * @param {import('./records.js').Result[]} list @param {import('./records.js').Join[]} joins
+ */
+export function joinableNames(list, joins) {
+  const names = new Map();
+  for (const r of withJoins(list, joins)) {
+    for (const n of [...(r.players || []), ...(r.me ? [r.me] : [])]) {
+      const s = String(n).replace(/\s+/g, ' ').trim();
+      if (s && !names.has(key(s))) names.set(key(s), s);
+    }
+  }
+  return [...names.values()].sort((a, b) => a.localeCompare(b)).slice(0, 300);
+}
+
+/**
+ * Fills in the joins under the head-to-head card (`box`, its `.same`): each join, "Sammy counts as Sam",
+ * with Undo; and, folded away, two lists of names and Join, to count one name as another (but not two
+ * names that played in the same game, which are two people: Join says so). They're built
+ * once and kept, so the folded part stays open and the Join button keeps focus as the card is filled in
+ * again around them.
+ * @param {any} box @param {import('./records.js').Result[]} list @param {import('./records.js').Join[]} joins
+ */
+function showJoins(box, list, joins) {
+  if (!box) return;
+  if (!box.querySelector('details')) buildJoins(box);
+  const made = box.querySelector('.joins');
+  empty(made);
+  made.hidden = !joins.length;
+  for (const j of joins) {
+    const li = document.createElement('li');
+    const name = document.createElement('b');
+    name.textContent = j.name;
+    const as = document.createElement('b');
+    as.textContent = j.as;
+    const undo = document.createElement('button');
+    undo.type = 'button';
+    undo.className = 'x';
+    undo.textContent = 'Undo';
+    undo.setAttribute('aria-label', `Undo: count ${j.name} as someone else again`);
+    undo.setAttribute('data-name', j.name);
+    undo.onclick = () => {
+      const next = li.nextElementSibling || li.previousElementSibling;
+      const nextName = next?.querySelector('button')?.getAttribute('data-name');
+      unjoinName(j.name);
+      afterJoin();
+      box.querySelector('[role=status]').textContent = `${j.name} counts as someone of their own again.`;
+      // focus goes on to the next join's Undo, or else to the way to join two names, not back to the top of the page
+      const to = nextName ? [...box.querySelectorAll('.joins button')].find((b) => b.getAttribute('data-name') === nextName) : null;
+      (to || box.querySelector('summary'))?.focus();
+    };
+    li.append(name, ' counts as ', as, '. ', undo);
+    made.append(li);
+  }
+  joinList = list;
+  const names = joinableNames(list, joins);
+  const details = box.querySelector('details');
+  const hide = names.length < 2;
+  // the last two names just joined: focus was on Join, which goes, so it moves to the card's heading rather
+  // than the top of the page
+  const lost = hide && !details.hidden && document.activeElement?.closest?.('details') === details;
+  details.hidden = hide;
+  if (lost) {
+    const heading = box.closest('section')?.querySelector('h2');
+    if (heading) {
+      heading.tabIndex = -1;
+      heading.focus();
+    }
+  }
+  // The two lists keep the names picked while they're still there. One that's gone (just joined into
+  // another) goes to the first name that isn't the other list's, so the two never start on the same name.
+  const sels = [...box.querySelectorAll('select')];
+  const picked = sels.map((sel) => (names.includes(sel.value) ? sel.value : ''));
+  for (const sel of sels) {
+    empty(sel);
+    for (const n of names) {
+      const o = document.createElement('option');
+      o.value = n;
+      o.textContent = n;
+      sel.append(o);
+    }
+  }
+  if (!picked[0]) picked[0] = names.find((n) => n !== picked[1]) || '';
+  if (!picked[1]) picked[1] = names.find((n) => n !== picked[0]) || '';
+  sels.forEach((sel, i) => {
+    sel.value = picked[i];
+  });
+}
+
+/** Fills in head to head (as last shown) and the past games again, after a join changed who's who. */
+let afterJoin = () => {};
+/**
+ * The games head to head was last shown from: Join checks the two names weren't both in one of them.
+ * @type {import('./records.js').Result[]}
+ */
+let joinList = [];
+
+/** The folded part of the joins box: "Same person, two names?", two lists of names and Join, and a line saying what happened. */
+function buildJoins(box) {
+  const made = document.createElement('ul');
+  made.className = 'joins';
+  made.setAttribute('aria-label', 'Names joined');
+  const details = document.createElement('details');
+  const summary = document.createElement('summary');
+  summary.textContent = 'Same person, two names?';
+  const p = document.createElement('p');
+  p.className = 'mute';
+  p.textContent = 'If a friend played under two names, join them here and they count as one person. This is only on this device, and you can undo it.';
+  const row = document.createElement('div');
+  row.className = 'samerow';
+  /** @returns {[HTMLLabelElement, HTMLSelectElement]} */
+  const pick = (text, id) => {
+    const label = document.createElement('label');
+    label.htmlFor = id;
+    label.textContent = text;
+    const sel = document.createElement('select');
+    sel.id = id;
+    return [label, sel];
+  };
+  const [countL, count] = pick('Count', 'same-name');
+  const [asL, as] = pick('as', 'same-as');
+  const join = document.createElement('button');
+  join.type = 'button';
+  join.className = 'btn sm';
+  join.textContent = 'Join';
+  row.append(countL, count, asL, as, join);
+  const status = document.createElement('p');
+  status.className = 'mute';
+  status.setAttribute('role', 'status');
+  status.setAttribute('aria-live', 'polite');
+  details.append(summary, p, row);
+  box.append(made, details, status);
+  join.onclick = () => {
+    const a = count.value, b = as.value;
+    if (!a || !b || key(a) === key(b)) {
+      status.textContent = 'Pick two different names.';
+      return;
+    }
+    const joins = nameJoins();
+    const same = sameAs(joins);
+    if (key(same(a)) !== key(same(b)) && playedTogether(joinList, joins, a, b)) {
+      // two players in one game are two people: joined, head to head would lose one of them from that game
+      status.textContent = `${a} and ${b} played in the same game, so they must be two different people.`;
+      return;
+    }
+    if (!joinNames(a, b, joinList)) {
+      status.textContent = `${a} and ${b} count as one person already.`;
+      return;
+    }
+    afterJoin();
+    status.textContent = `${a} counts as ${b} now, here and in your games below.`;
+  };
 }
 
 // ---------------------------------------------------------------- past games
@@ -203,12 +382,14 @@ export function tallyText(t) {
 
 /**
  * Fills in the card of past games (the element with id "past"), or hides it when this browser has
- * none. Built with text nodes: names and summaries came from other players.
+ * none. A name joined to another (see head to head) shows as the person it counts as. The export has the
+ * games as they were noted. Built with text nodes: names and summaries came from other players.
  */
-export function showResults(box = document.getElementById('past'), list = results()) {
+export function showResults(box = document.getElementById('past'), list = results(), joins = nameJoins()) {
   if (!box) return;
   box.hidden = !list.length;
   if (!list.length) return;
+  const shown = withJoins(list, joins);
   const tallies = box.querySelector('.tallies');
   empty(tallies);
   for (const t of resultsSummary(list)) {
@@ -221,7 +402,7 @@ export function showResults(box = document.getElementById('past'), list = result
   }
   const latest = box.querySelector('.latest');
   empty(latest);
-  for (const r of list.slice(0, LATEST)) {
+  for (const r of shown.slice(0, LATEST)) {
     const li = document.createElement('li');
     const outcome = document.createElement('span');
     outcome.className = `out ${r.outcome}`;
@@ -241,7 +422,7 @@ export function showResults(box = document.getElementById('past'), list = result
     const blob = new Blob([resultsCsv(results(), titleOf)], { type: 'text/csv;charset=utf-8' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `game-night-results-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `game-night-results-${localDay()}.csv`;
     document.body.append(a);
     a.click();
     a.remove();

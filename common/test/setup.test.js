@@ -507,13 +507,48 @@ describe('between games', () => {
     assert.ok(dockShown());
   });
 
+  test('“Pick for us” goes where the most votes are, after “Sure?” and the heads-up; a tie is tossed once; the same again stays', async () => {
+    const { page, pat } = await hosting();
+    playOne(pat);
+    $('#game').append(h('button', { 'data-act': 'pick-voted' })); // as moveRoomBox draws it, once someone has voted
+    $('[data-act=pick-voted]').click();
+    assert.match($('#toast').textContent, /Nobody has voted yet/);
+    // Pat wants Crosstalk, the host Whereabouts: a tie, and the toss says Whereabouts
+    pat.net.vote('crosstalk/');
+    voteFor('whereabouts/').click();
+    tick(300);
+    const toss = mock.method(Math, 'random', () => 0.99);
+    $('[data-act=pick-voted]').click();
+    assert.equal(page.state.local.arm.key, 'pick:whereabouts/');
+    assert.match(moveRoomBox('outrank/', page.state.local.arm), /Sure\? Take everyone to Whereabouts/);
+    // asked again after "Sure?" has gone by, it doesn't toss again (its time set back, rather than waited out: a
+    // tab left from the test before would reconnect as Pat after a few seconds)
+    toss.mock.mockImplementation(() => 0);
+    page.state.local.arm.at -= 3500;
+    assert.doesNotMatch(moveRoomBox('outrank/', page.state.local.arm), /Sure\?/);
+    $('[data-act=pick-voted]').click();
+    assert.equal(page.state.local.arm.key, 'pick:whereabouts/');
+    tick(500);
+    $('[data-act=pick-voted]').click();
+    assert.ok(headsUpShown());
+    assert.match($('.headsup .hu-msg').textContent, /Taking everyone to Whereabouts/);
+    $('.headsup button').click(); // Call it off
+    // the most votes for the same again: nobody goes, and the host is told to start the next game
+    voteFor('outrank/').click();
+    pat.net.vote('outrank/');
+    tick(300);
+    $('[data-act=pick-voted]').click();
+    assert.equal(headsUpShown(), false);
+    assert.match($('#toast').textContent, /The most votes are for the same again/);
+    toss.mock.restore();
+  });
+
   test('tonight’s standings: the host’s page adds each game, everyone sees them, and they go along to the next game', async () => {
     const { pat } = await hosting();
     assert.equal(pat.nights.at(-1) ?? null, null);
     playOne(pat);
-    assert.deepEqual(pat.nights.at(-1), {
-      games: { 'outrank/': 1 }, rows: [{ name: 'Ana', played: 1, won: 1, drawn: 0 }, { name: 'Pat', played: 1, won: 0, drawn: 0 }],
-    });
+    const both = [{ name: 'Ana', played: 1, won: 1, drawn: 0 }, { name: 'Pat', played: 1, won: 0, drawn: 0 }];
+    assert.deepEqual(pat.nights.at(-1), { games: { 'outrank/': 1 }, rows: both, by: { 'outrank/': both } });
     const button = $('.dock [data-dock=standings]');
     assert.equal(button.hidden, false);
     button.click();
@@ -521,7 +556,7 @@ describe('between games', () => {
     const rows = doc.querySelectorAll('.nightdlg tbody tr').map((tr) => tr.textContent);
     assert.deepEqual(rows, ['Ana (you)11', 'Pat01']);
     assert.equal($('.nightdlg p').textContent, '1 game: Outrank 1');
-    $('.nightdlg .btn').click();
+    $('.nightdlg [data-night=close]').click();
     assert.equal(standingsOpen(), false);
     assert.equal(doc.activeElement, $('.dock [data-dock=standings]'), 'focus back on its button');
     // the host takes everyone to Crosstalk, where a new room opens with the night so far
@@ -541,6 +576,56 @@ describe('between games', () => {
     assert.deepEqual(doc.querySelectorAll('.nightdlg tbody tr').map((tr) => tr.textContent), ['Ana (you)11', 'Pat01']);
     const saved = JSON.parse(window.localStorage.getItem('ct-host-' + go.room));
     assert.deepEqual(saved.night.games, { 'outrank/': 1 }, 'kept with the new room');
+  });
+
+  test('the picture of the standings: what became of it is said in their window, and it’s named after the day where the player is', async () => {
+    const { pat } = await hosting();
+    // a canvas that draws nothing, and a record of the links the page clicks to save a file
+    const saves = [];
+    let blank = false; // the canvas fails to make the picture
+    const create = doc.createElement;
+    doc.createElement = (tag) => {
+      if (tag === 'canvas') {
+        const ctx = new Proxy({ measureText: (s) => ({ width: String(s).length * 10 }) }, { get: (o, k) => (k in o ? o[k] : () => {}), set: () => true });
+        return { getContext: () => ctx, toBlob: (done) => done(blank ? null : new Blob(['png'])) };
+      }
+      const el = create(tag);
+      if (tag === 'a') saves.push(el);
+      return el;
+    };
+    // an evening in California: the day there is the 31st, though in UTC it's already New Year's Day
+    const tz = process.env.TZ;
+    process.env.TZ = 'America/Los_Angeles';
+    try {
+      playOne(pat);
+      $('.dock [data-dock=standings]').click();
+      const said = () => $('.nightdlg [role=status]').textContent;
+      assert.equal(said(), '');
+      $('.nightdlg [data-night=picture]').click();
+      await settled();
+      assert.match(said(), /Saved a picture of tonight’s standings/, 'said in the window, where it can be read');
+      assert.doesNotMatch($('#toast').textContent, /picture/, 'not in a toast behind it');
+      assert.equal(saves.find((a) => a.download)?.download, 'game-night-standings-1969-12-31.png');
+      // closed before the picture is saved: a toast says it, since the window can't
+      $('.nightdlg [data-night=picture]').click();
+      $('.nightdlg [data-night=close]').click();
+      await settled();
+      assert.equal($('#toast').hidden, false);
+      assert.match($('#toast').textContent, /Saved a picture/);
+      // opened again, the line starts empty; a picture that can't be made is said there too
+      $('.dock [data-dock=standings]').click();
+      assert.equal(said(), '');
+      blank = true;
+      playOne(pat); // the standings change, so the picture is made again
+      $('.nightdlg [data-night=picture]').click();
+      await settled();
+      assert.match(said(), /couldn’t make the picture/);
+      $('.nightdlg [data-night=close]').click();
+    } finally {
+      doc.createElement = create;
+      if (tz === undefined) delete process.env.TZ;
+      else process.env.TZ = tz;
+    }
   });
 
   test('where the browser has notifications, the first page and the dock have a switch for them, which asks only when switched on', async () => {

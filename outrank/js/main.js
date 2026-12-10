@@ -4,8 +4,9 @@ import * as net from '../../common/net.js';
 import * as rules from './rules.js';
 import {
   state, render, cleanView, moveText, clockText, pageTitle, confirmOn, setConfirm, hintFor, keyTargets, keysLive, pickLive, screenPlace, replayStep, resultFor, matchUnderWay,
-  planTargets, bankShown, recapText, dailyText, myTurn, leadAt,
+  planTargets, bankShown, recapText, dailyText, myTurn, leadAt, compareFound, myDaily,
 } from './ui.js';
+import { noteDaily, readDaily, dailyResultOf } from './daily.js';
 import { toast, copyText } from '../../common/page.js';
 import { startPage } from '../../common/setup.js';
 import { announceMessage } from '../../common/dom.js';
@@ -19,6 +20,7 @@ import { KEYS } from './keys.js';
 const $ = (s) => document.querySelector(s);
 
 let kept = ''; // the finished game last noted, so each view of the same result doesn't read storage again
+let keptDaily = ''; // … and the daily deal last noted
 const { clean, SEATS, SPOTS, OTHER, colorOf, moveSpot } = rules;
 
 const { confirmThen } = startPage({
@@ -45,6 +47,7 @@ const { confirmThen } = startPage({
     readOutMoves(before, v);
     setTitle(pageTitle(v));
     keepResult(before, v);
+    keepDaily(v);
   },
 });
 
@@ -57,6 +60,36 @@ function keepResult(before, v) {
   if (!r || r.key === kept) return;
   kept = r.key;
   noteResult(r);
+}
+
+/**
+ * Notes how a daily deal you played went, for your run on the first page and to compare with friends
+ * (daily.js). Any view of its result will do, a reload's too; only the first try at a day's deal is kept.
+ */
+function keepDaily(v) {
+  if (!v || v.phase !== 'over' || !v.daily || keptDaily === `${v.room}:${v.gameId}`) return;
+  const r = dailyResultOf(v);
+  if (!r) return;
+  keptDaily = `${v.room}:${v.gameId}`;
+  noteDaily(v.daily, r);
+}
+
+/**
+ * Compare: reads a friend's copied daily deal result, and puts it beside yours. On the first page from the box
+ * there; after a daily deal, from the box under your result (state.local.cmppaste, kept as it's typed).
+ */
+function compareDaily() {
+  const V = state.view;
+  const found = readDaily(V ? state.local.cmppaste : $('#dailypaste')?.value);
+  const r = found.result;
+  if (V) {
+    Object.assign(state.local, { cmp: { ...found, game: V.gameId }, cmpOpen: V.gameId });
+    render();
+  } else {
+    const out = $('#dailyout');
+    if (out) out.innerHTML = compareFound(found, r ? myDaily(r.date) : null);
+  }
+  announceMessage(found.error || `${r.name || 'Your friend'}’s result is ${myDaily(r.date) ? 'beside yours' : 'below'}.`);
 }
 
 // ---------------------------------------------------------------- sound cues
@@ -215,7 +248,8 @@ document.addEventListener('click', (e) => {
     const daily = !!state.view.daily;
     copyText(daily ? dailyText(state.view) : recapText(state.view), daily ? 'Your result is copied. Paste it to friends to compare.' : 'Game recap copied. Paste it into your group chat.',
       `Your browser didn’t allow copying. Open “${daily ? 'Your result as text' : 'The recap as text'}” and copy it from there.`);
-  } else if (a === 'autoplay') toggleAutoplay();
+  } else if (a === 'compare') compareDaily();
+  else if (a === 'autoplay') toggleAutoplay();
   else if (a === 'catchup') lookBack(b.dataset.v !== 'off');
   else if (a === 'matchlen') {
     // the answer to "End the current match?" (see matchAsk in ui.js): a new length, or a new number of players
@@ -282,11 +316,12 @@ function planAt(cell, P = state.view?.plan) {
   else net.send({ type: 'plan', card, cell });
 }
 
-// Folding sections stay open or shut across redraws: the recap as text, for this game. The toggle event doesn't
-// bubble, so it's caught on its way down.
+// Folding sections stay open or shut across redraws: the recap as text, and comparing with a friend, for this
+// game. The toggle event doesn't bubble, so it's caught on its way down.
 document.addEventListener('toggle', (e) => {
   const el = /** @type {HTMLDetailsElement} */ (e.target);
   if (el.id === 'recap') state.local.recapOpen = el.open ? state.view?.gameId : null;
+  if (el.id === 'cmpbox') state.local.cmpOpen = el.open ? state.view?.gameId : null;
 }, true);
 
 document.addEventListener('change', (e) => {

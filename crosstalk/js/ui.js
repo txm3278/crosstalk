@@ -12,6 +12,7 @@ import { rememberFocus, restoreFocus, announce, holdWhileBusy, coerceView, esc, 
 import { armed, inviteBox, signal, confetti } from '../../common/page.js';
 import { reactionsBar } from '../../common/chat.js';
 import { markHtml, myMarkButton } from '../../common/profile.js';
+import { lookHtml } from '../../common/looking.js';
 import { moveRoomBox } from '../../common/games.js';
 /** @import { View, Local, PageState } from './types.d.ts' */
 
@@ -31,13 +32,14 @@ export const VIEW_SHAPE = {
   numbers: ['round', 'maxRounds', 'deadlineIn', 'intercepts', 'fumbles', 'code', 'decode', 'intercept', 'r', 'n', 'ts',
     'timer', 'customCount', 'poolSize', 'games', 'draws', 'won', 'played', 'clued', 'decoded', 'intercepted', 'A', 'B', 'soloIn', 'nudges', 'pausedLeft',
     'stakes', 'unused', 'right', 'tried', 'gameNo', 'takeoverIn', 'awayIn', 'written'],
-  oneOf: { myTeam: TEAMS, team: TEAMS, myAsk: TEAMS, winner: TEAMS, turn: TEAMS, phase: ['lobby', 'clue', 'guess', 'reveal', 'tiebreak', 'over'], after: ['next', 'tiebreak', 'over'], clockFrom: CLOCK_FROM },
+  oneOf: { myTeam: TEAMS, team: TEAMS, myAsk: TEAMS, winner: TEAMS, turn: TEAMS, phase: ['lobby', 'clue', 'guess', 'reveal', 'tiebreak', 'over'], after: ['next', 'tiebreak', 'over'], clockFrom: CLOCK_FROM,
+    why: ['pick', 'lock', 'tb', 'name', 'chat', 'clue'] },
   text: ['room', 'host', 'me', 'id', 'name', 'spectators', 'seers', 'members', 'enc', 'words', 'clues', 'notes', 'guess', 'packs', 'custom', 'reason', 'from', 'text',
     'readyBy', 'nudgeBy', 'by', 'dec', 'icp', 'tbLast', 'mark', 'clue', 'myVote', 'capA', 'capB', 'pool'],
-  flags: ['online', 'sent', 'locked', 'decOk', 'icpOk', 'late', 'tbIn', 'm', 'typo', 'ready', 'pause', 'okA', 'okB', 'held', 'away', 'skip', 'missed'],
+  flags: ['online', 'sent', 'locked', 'decOk', 'icpOk', 'late', 'tbIn', 'm', 'typo', 'ready', 'pause', 'okA', 'okB', 'held', 'away', 'skip', 'missed', 'elsewhere'],
   maps: ['players', 'teams', 'result', 'tbResult'],
   groups: ['settings', 'stats', 'wins', 'chat', 'history', 'draft', 'pickBy', 'myLock', 'tb', 'asks', 'myPred', 'predRound', 'predTally', 'votes', 'gone',
-    'named', 'picking'],
+    'named', 'picking', 'myBack'],
 };
 /** Cleans a view from the host before anything is drawn from it. */
 export const cleanView = (view) => coerceView(view, VIEW_SHAPE);
@@ -190,7 +192,7 @@ function ticket(code, words, small = false) {
 /**
  * Be right back, for anyone in the room: by your name in a list of players, or in the waiting room, beside
  * "Watch instead" for someone watching or waiting to be picked. Its id brings focus back to it as it turns
- * into "I’m back", and the reminder's own "I’m back" (awayBar) hands focus here as that goes (focusAfter).
+ * into "I'm back", and the reminder's own "I'm back" (awayBar) hands focus here as that goes (focusAfter).
  */
 function awayButton(/** @type {View} */ V, cls) {
   const away = !!V.players[V.me]?.away;
@@ -230,7 +232,7 @@ function playerItem(/** @type {View} */ V, id, cls = '') {
     <i class="dot${p.online ? ' on' : ''}" title="${p.online ? 'Online' : 'Offline'}"></i>
     <span class="who"><span class="pn">${mark}${esc(p.name)}</span>
       ${id === V.me ? '<em>you</em>' : ''}${id === V.host ? '<em>host</em>' : ''}${captain ? '<em class="captain">captain</em>' : ''}
-      ${encrypting ? '<em class="enc">encryptor</em>' : ''}${sees ? '<em class="seer" title="The host lets them see both teams’ words this game">sees all</em>' : ''}${p.online ? '' : '<em>offline</em>'}${p.away ? '<em class="away" title="Be right back: not picked to write clues until they’re back">away</em>' : ''}</span>
+      ${encrypting ? '<em class="enc">encryptor</em>' : ''}${sees ? '<em class="seer" title="The host lets them see both teams’ words this game">sees all</em>' : ''}${p.online ? '' : '<em>offline</em>'}${lookHtml(p)}${p.away ? '<em class="away" title="Be right back: not picked to write clues until they’re back">away</em>' : ''}</span>
     ${actions ? `<span class="acts">${actions}</span>` : ''}
   </li>`;
 }
@@ -1099,7 +1101,21 @@ export function resultRecord(/** @type {View} */ V) {
     players: TEAMS.flatMap(names),
     winners: w ? names(w) : [],
     ...(highlight ? { highlight } : {}),
+    ...namedBy(V, names),
   };
+}
+
+/**
+ * For tonight's standings: how many of the other team's words each player's team named, in the tiebreak or
+ * in its go after the game, for each team that has had it. Nothing while neither has.
+ * @param {(t: string) => string[]} names @returns {{ named?: { name: string, n: number }[] }}
+ */
+function namedBy(/** @type {View} */ V, names) {
+  const named = TEAMS.flatMap((t) => {
+    const n = V.tbResult?.[t]?.n ?? V.teams[t].named?.n;
+    return Number.isInteger(n) ? names(t).map((name) => ({ name, n })) : [];
+  });
+  return named.length ? { named } : {};
 }
 
 /**
@@ -1126,12 +1142,13 @@ export function clueHighlight(/** @type {View} */ V) {
 
 /**
  * What the picture of a finished game shows (card.js draws it): the result and why, each team's score,
- * players and words, how each team did at naming the other's, and the game's clue worth retelling
- * (clueHighlight). Only what this player can see: words still hidden from them are left out (null), and
- * the card says they aren't revealed yet. Plain text: a canvas draws it as it is.
+ * players and words, how each team did at naming the other's, each round's intercepts and fumbles, and the
+ * game's clue worth retelling (clueHighlight). Only what this player can see: words still hidden from them
+ * are left out (null), and the card says they aren't revealed yet. Plain text: a canvas draws it as it is.
  */
 export function cardContent(/** @type {View} */ V) {
   const best = clueHighlight(V);
+  const rounds = playedRounds(V);
   return {
     room: V.room,
     gameNo: V.gameNo,
@@ -1145,6 +1162,10 @@ export function cardContent(/** @type {View} */ V) {
       return {
         t, name: TN[t], players: T.members.map((id) => nameOf(V, id)), words: T.words ? T.words.slice(0, 4) : null,
         intercepts: T.intercepts, fumbles: T.fumbles, named,
+        // round by round: whether the team intercepted the other team's code (it's in that team's history), and whether it fumbled its own
+        rounds: rounds.map((r) => ({
+          r, intercept: V.teams[o].history.some((h) => h.r === r && h.icpOk), fumble: T.history.some((h) => h.r === r && !h.decOk),
+        })),
       };
     }),
     best: best ? { label: best.size ? 'Best clue' : 'Trickiest clue', text: best.text } : null,
@@ -1154,14 +1175,16 @@ export function cardContent(/** @type {View} */ V) {
 /**
  * The record to note again, or null. `noted` is the finished game this tab noted when it saw it end
  * (main.js); while that game's result is up, the best-clue vote can change its highlight (another clue
- * leads, or the leader gains a vote), and the night's summary should have the latest. A tab that
- * didn't see the game end noted nothing, so it has nothing to note again.
+ * leads, or the leader gains a vote), and the night's summary should have the latest; and each team's go
+ * at naming the other team's words comes in, which tonight's standings count. A tab that didn't see the
+ * game end noted nothing, so it has nothing to note again.
  * @param {import('../../common/records.js').Result | null} noted
  */
 export function resultAgain(noted, /** @type {View | null} */ V) {
   if (!noted || V?.phase !== 'over') return null;
   const r = resultRecord(V);
-  return r.key === noted.key && JSON.stringify(r.highlight) !== JSON.stringify(noted.highlight) ? r : null;
+  const changed = (k) => JSON.stringify(r[k]) !== JSON.stringify(noted[k]);
+  return r.key === noted.key && (changed('highlight') || changed('named')) ? r : null;
 }
 
 /**
@@ -1264,8 +1287,41 @@ function awayBar(/** @type {View} */ V) {
     : T.takeoverIn != null ? ` ${esc(nameOf(V, T.enc))} ${V.players[T.enc]?.online ? 'is away' : 'is offline'}, so once you’re back you can take over this round’s clues.`
     : '';
   const what = k ? 'you won’t be picked to write clues until you’re back' : 'everyone sees an “away” badge by your name until you’re back';
-  return `<div class="watchbar awaybar"><span>You’re away: ${what}.${note}</span>
+  return `<div class="watchbar awaybar"><span>You’re away: ${what}.${note} ${awayToo(V)} brings you back too.</span>
     <button class="btn sm" id="imback" data-act="away" data-to="0">I’m back</button></div>`;
+}
+
+/**
+ * For the away reminder (awayBar): what else says you're back (BACK_ON in rules.js), so that a "back in five
+ * minutes" in chat doesn't come as a surprise (backNote). Only what you could do at this step: in the tiebreak
+ * and after a game, a team's guesses at the other team's words while it still has them to give, and chatting.
+ */
+function awayToo(/** @type {View} */ V) {
+  const T = V.myTeam ? V.teams[V.myTeam] : null;
+  if (V.phase === 'lobby' || seesAll(V)) return 'Chatting';
+  if (V.phase === 'tiebreak') return T && !T.tbIn ? 'Locking in your team’s guesses or chatting' : 'Chatting';
+  if (V.phase === 'over') return T && !V.tbResult && !T.named ? 'Having your team’s go at naming their words, or chatting' : 'Chatting';
+  return T ? 'Picking a number, locking in, chatting or writing a clue' : 'Chatting or guessing a code';
+}
+
+/**
+ * What to tell a player whom the host has just marked as back (rules.js): they had said they'd be right back, then
+ * picked a number, locked in, named the other team's words, sent a message or wrote a clue. As plain text, or null
+ * if that didn't just happen. Tapping "I'm back" isn't counted there, so it says nothing: they know. Nor does a
+ * first view, after a reload, say.
+ */
+export function backNote(/** @type {View | null} */ before, /** @type {View | null} */ after) {
+  const b = after?.myBack;
+  if (!before || !b || before.room !== after.room || before.me !== after.me || b.n <= (before.myBack?.n || 0)) return null;
+  const did = {
+    pick: 'you picked a number',
+    lock: 'you locked in',
+    tb: 'you locked in your team’s guesses',
+    name: 'you took your team’s go at naming their words',
+    chat: 'you sent a message',
+    clue: 'you wrote a clue',
+  }[b.why] || 'you joined in';
+  return `You’re back: ${did}. Still away? Tap “Be right back” again.`;
 }
 
 /** For the host during a game: end it and go back to the waiting room (two clicks). */
@@ -1378,9 +1434,9 @@ const howToBody = (/** @type {View} */ V) => `<ol>
   <li>If the rounds run out, or both teams finish in the same round, the score is intercepts minus fumbles. Still tied? Each team names the other team’s four words. If everyone on a team has gone, the host can settle it without them.</li></ol>
   <p class="mute">While an encryptor writes, everyone waiting sees how many of the three clues they’ve written, never the clues themselves.</p>
   <p class="mute">On a keyboard, when guessing: click a clue and type its number, 1 to 4. The next clue is then ready for its number, so 3, 1, 4 puts in a whole code, and Enter locks in.</p>
-  <p class="mute">Stepping away? Tap “Be right back” by your name: anyone can, playing or watching. You won’t be picked to write clues until you tap “I’m back”, and if you’re writing this round’s, the job goes to a teammate who’s here. If nobody is, the clues stay yours until a teammate comes back and takes them over.</p>
+  <p class="mute">Stepping away? Tap “Be right back” by your name: anyone can, playing or watching. You won’t be picked to write clues until you’re back: tap “I’m back”, or just pick a number, lock in, name the other team’s words, send a message or write a clue. If you’re writing this round’s clues, the job goes to a teammate who’s here. If nobody is, they stay yours until a teammate comes back and takes them over.</p>
   <p class="mute">In the waiting room, the host can shuffle the teams, or name two captains who take turns picking the players.</p>
-  <p class="mute">People watching can guess both codes each round, just for fun. After the game come the awards: the trickiest clue (one its own team got and the other team put on the wrong number; if several did, the one whose word already had the most clues), the most intercepted encryptor, and everyone’s vote for the best clue. Each team also gets one go at naming the other team’s words, for bragging rights: it doesn’t change who won. A team with nobody here misses its go, so the other team’s words still come out. Then you can replay the game round by round, and share a picture of the result.</p>`;
+  <p class="mute">People watching can guess both codes each round, just for fun. After the game come the awards: the trickiest clue (one its own team got and the other team put on the wrong number; if several did, the one whose word already had the most clues), the most intercepted encryptor, and everyone’s vote for the best clue. Each team also gets one go at naming the other team’s words, for bragging rights: it doesn’t change who won. A team with nobody here misses its go, so the other team’s words still come out. Then you can replay the game round by round, and share a picture of the result, which shows the round each intercept and fumble came in.</p>`;
 
 /** The rules, in the waiting room. */
 const howTo = (/** @type {View} */ V) => `<section class="card howto"><h3 class="ct">How a round works</h3>${howToBody(V)}</section>`;
@@ -1444,7 +1500,7 @@ export const chatScrollTop = (was, log) => (was && !was.atBottom && was.ch === l
  *   the naming form below it.
  * - A captain's pick, or naming the captains: the picking box, not "Stop picking"; once the picking is
  *   over, the host's choice of captains.
- * - "I’m back" at the top, gone with the reminder: your own Be right back button, not Lock in or Send clues.
+ * - "I'm back" at the top, gone with the reminder: your own Be right back button, not Lock in or Send clues.
  * Otherwise, the panel's next button along (Lock in → Unlock, say).
  */
 export function focusAfter(key, lockBar) {

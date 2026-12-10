@@ -51,6 +51,11 @@ select{width:auto}
 /* the symbol shown by your name (setup.js adds it under the name field), folded away until opened */
 .marks summary{cursor:pointer;font-weight:600;font-size:15px;min-height:32px;display:flex;flex-wrap:wrap;align-items:center;gap:0 6px}
 .marks summary small{font-weight:500}
+/* display:flex takes away the fold's own arrow, so it's drawn here: pointing right, and down when open */
+.marks summary::-webkit-details-marker{display:none}
+.marks summary::before{content:'';border:5px solid transparent;border-left:6px solid currentColor;border-right:0;margin-right:4px}
+.marks[open] summary::before{transform:rotate(90deg)}
+@media (prefers-reduced-motion:no-preference){.marks summary::before{transition:transform .15s}}
 /* … and under it, the switch for notifications on your turn (setup.js adds it where the browser has them) */
 .notifyme{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
 .notifyme small{font-size:14px}
@@ -143,6 +148,11 @@ select{width:auto}
    room's votes for what's next on a line of their own under the buttons */
 .moveroom{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;margin-top:16px}
 .moveroom .nextvotes{flex:1 1 100%;margin:0;font-weight:600;overflow-wrap:anywhere}
+/* … and with a vote in, "Pick for us" beside them */
+.nextvotes .btn{margin:4px 0 0;vertical-align:middle}
+/* by the name of a player whose page is out of sight just now (lookHtml in looking.js): a nudge reaches them
+   only as a flashing title or a notification */
+.ppl em.look{background:none;padding:0 2px;font-size:15px;line-height:1;cursor:help}
 
 /* chat */
 .chat{display:flex;flex-direction:column;height:min(420px,60vh);padding:0;overflow:hidden}
@@ -170,16 +180,17 @@ select{width:auto}
 .prefs{display:flex;justify-content:flex-end}
 
 /* at the top in every game, where a phone's keyboard can't cover it; a tap or Escape closes it, as the ×
-   in its corner says (toast() in page.js) */
-#toast{cursor:pointer;position:fixed;left:50%;top:max(16px,env(safe-area-inset-top));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:12px 12px 12px 18px;border-radius:12px;font-weight:600;max-width:min(92vw,480px);z-index:20;box-shadow:0 10px 30px rgba(0,0,0,.3);display:flex;align-items:flex-start;gap:10px}
+   in its corner says (toast() in page.js). Centred with auto margins rather than left:50%, which would
+   squeeze it to half a phone's width */
+#toast{cursor:pointer;position:fixed;left:0;right:0;margin:0 auto;width:fit-content;top:max(16px,env(safe-area-inset-top));background:var(--ink);color:var(--bg);padding:12px 12px 12px 18px;border-radius:12px;font-weight:600;max-width:min(92vw,480px);z-index:20;box-shadow:0 10px 30px rgba(0,0,0,.3);display:flex;align-items:flex-start;gap:10px}
 #toast .tx{flex:none;margin:-4px 0 -4px auto;padding:0 6px;border:0;border-radius:8px;background:none;color:inherit;font:400 24px/1.2 var(--body);opacity:.7;cursor:pointer}
 #toast:hover .tx{opacity:1;background:color-mix(in srgb,var(--bg) 14%,transparent)}
 @media (prefers-reduced-motion:no-preference){
   #toast:not([hidden]){animation:toastin .22s ease-out}
   #toast.out{animation:toastout .2s ease-in both}
 }
-@keyframes toastin{from{opacity:0;transform:translateX(-50%) scale(.94)}}
-@keyframes toastout{to{opacity:0;transform:translateX(-50%) scale(.96)}}
+@keyframes toastin{from{opacity:0;transform:scale(.94)}}
+@keyframes toastout{to{opacity:0;transform:scale(.96)}}
 footer{max-width:1220px;margin:0 auto;padding:0 max(5vw,16px) 32px;font-size:14px;color:var(--mute)}
 
 /* What's drawn over a game, outside #game (common/overlays.js), so the game's rebuilds leave it alone. */
@@ -269,7 +280,12 @@ footer{max-width:1220px;margin:0 auto;padding:0 max(5vw,16px) 32px;font-size:14p
 .nightbox>p{margin:0 0 12px;font-size:15px}
 .nightbox .dk-note{margin:12px 0 0}
 .nightbox tr.you td{font-weight:700}
+/* with more than one game tonight, a table for each game under the night's: its name, and how many were played */
+.nightbox h3{margin:20px 0 4px;font-size:17px;display:flex;flex-wrap:wrap;align-items:baseline;gap:0 8px}
+.nightbox h3 small{font-size:14px;font-weight:500}
+.nighttables .dk-note{margin:6px 0 0;font-size:14px}
 .nightbox .actions{justify-content:flex-end;margin-top:16px}
+.nightbox .dk-said{margin:8px 0 0;font-size:14px;text-align:right}
 /* on the landing page after staying behind: where the others went, and a way to join them (setup.js);
    first in the form, invited or not */
 .enter>.joinothers,.enter.invited>.joinothers{order:-1;display:flex;flex-direction:column;align-items:flex-start;gap:10px;padding:12px 14px;border-radius:14px;background:color-mix(in srgb,var(--sun) 35%,var(--panel))}

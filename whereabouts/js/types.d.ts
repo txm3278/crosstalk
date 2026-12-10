@@ -9,8 +9,10 @@ export interface Accusation { by: string; target: string; yes: string[]; no: str
 export interface PastRound {
   r: number;
   place: string;
-  outsider: string;
-  name: string; // the outsider's name
+  outsider: string; // the outsider the round's story is about: caught, or who named a place
+  name: string; // … and their name
+  others: string[]; // the other outsider, in a round with two ([] with one)
+  caught: string[]; // the outsiders the vote caught when time was up
   end: End;
   by: string | null; // who made the accusation that ended it
   target: string | null; // … and who it accused
@@ -19,12 +21,16 @@ export interface PastRound {
   left: number; // ms left on the round's clock as it ended
 }
 export interface RoundView {
+  deal: number; // the round's number among every round dealt in the room, called-off ones too
   ids: string[]; // the players in the round
-  who: { id: string; name: string }[]; // … with the names they had in it
+  who: { id: string; name: string; asked: number }[]; // … with the names they had in it, and how many questions each has had
+  outsiders: number; // how many outsiders the round has: 1 or 2
   list: string[]; // the places that could be in play
   asker: string | null; // whose turn it is to ask
   from: string | null; // who asked them, so can't be asked straight back
-  log: { n: number; from: string; to: string }[]; // the latest questions
+  // the latest questions; all of them, once the round is over. turn: on the first question after a turn
+  // was taken from someone who dropped out, or passed on by the host
+  log: { n: number; from: string; to: string; turn?: 'taken' | 'passed' | null }[];
   nudges: number;
   nudgeBy: string | null;
   nudgeIn: number | null; // ms until the asker can be nudged
@@ -37,10 +43,12 @@ export interface RoundView {
   voted: string[] | null; // when time's up: who has voted
   myPick: string | null; // … and who you voted for
   suspects: { from: string; to: string }[] | null; // that vote, once counted
-  caught: string | null; // the outsider the vote caught, who has a last guess
+  caught: string[] | null; // the outsiders the vote caught, who have a last guess
   result: {
     place: string;
-    outsider: string;
+    outsider: string; // the outsider the round's story is about
+    others: string[]; // the other outsider, with two
+    caught: string[]; // the outsiders the vote caught when time was up
     cards: { id: string; role: string }[];
     end: End;
     by: string | null;
@@ -58,8 +66,9 @@ export interface View {
   roundNo: number;
   rounds: number;
   gameNo: number;
-  settings: { packs: string[]; minutes: number; rounds: number; withRoles: boolean; listSize: number };
-  players: Record<string, { name: string; mark: string; online: boolean; plays: boolean }>; // mark: a symbol the player picked, or ''
+  settings: { packs: string[]; minutes: number; rounds: number; withRoles: boolean; outsiders: number; listSize: number };
+  // mark: a symbol the player picked, or ''; elsewhere: their page is out of sight (common/looking.js)
+  players: Record<string, { name: string; mark: string; online: boolean; plays: boolean; elsewhere?: boolean }>;
   upNext: string[]; // who'd play if a round started now
   deadlineIn: number | null; // ms left on the round's clock, or on a vote's (or a last guess's)
   roundLeft: number | null;

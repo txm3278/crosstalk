@@ -32,11 +32,30 @@ export function votesLine(here, votes = tally) {
   return parts.length ? `Votes for what’s next: ${parts.join(', ')}` : '';
 }
 
+/** The games with the most votes in `votes` (their folders, in the site's order), or none while nobody has voted. */
+export function mostVoted(votes = tally) {
+  const top = Math.max(0, ...GAMES.map((g) => votesFor(votes, g.path)));
+  return top ? GAMES.filter((g) => votesFor(votes, g.path) === top).map((g) => g.path) : [];
+}
+
+/**
+ * The game "Pick for us" takes the room to: the one with the most votes, a tie settled at random. A pick
+ * made a moment ago (`before`) stands while it's still one of the most voted, so asking again doesn't toss
+ * again. '' while nobody has voted.
+ * @param {Record<string, number>} votes @param {string} [before] @param {() => number} [rnd]
+ */
+export function votedPick(votes, before = '', rnd = Math.random) {
+  const top = mostVoted(votes);
+  if (!top.length) return '';
+  return top.includes(before) ? before : top[Math.min(top.length - 1, Math.floor(rnd() * top.length))];
+}
+
 /**
  * For the host, between games: a button for each other game, which takes everyone in the room to
  * a new room in that game (setup.js does the moving, on a second click), and under them the room's
- * votes for what's next (see Votes in net.js), so the host picks what the group wants. Show it to the
- * host only.
+ * votes for what's next (see Votes in net.js), so the host picks what the group wants; with a vote in,
+ * "Pick for us" beside them, which goes to the game with the most (setup.js: votedPick, a tie settled at
+ * random), the same way and on a second click too. Show it to the host only.
  * @param {string} here this game's folder, e.g. 'outrank/'
  * @param {{ key: string, at: number } | null | undefined} arm the page's state.local.arm (two-click confirms)
  * @param {Record<string, number>} [votes] the room's votes, by game; the latest setup.js noted, if not given
@@ -47,7 +66,10 @@ export function moveRoomBox(here, arm, votes = tally) {
     return `<button class="btn ghost sm" type="button" data-act="move-game" data-game="${g.path}">${sure ? `Sure? Take everyone to ${g.title}` : g.title}</button>`;
   });
   const line = votesLine(here, votes);
-  return `<div class="moveroom"><span class="mute">Play something else, all together:</span> ${buttons.join(' ')}${line ? `<p class="nextvotes">${line}</p>` : ''}</div>`;
+  // armed: its first click picked a game (the key says which)
+  const picked = arm && typeof arm.key === 'string' && arm.key.startsWith('pick:') && armed(arm, arm.key) ? GAMES.find((g) => 'pick:' + g.path === arm.key) : null;
+  const pick = `<button class="btn sm" type="button" data-act="pick-voted" title="Takes everyone to the game with the most votes. A tie is settled at random.">${picked ? `Sure? Take everyone to ${picked.title}` : 'Pick for us'}</button>`;
+  return `<div class="moveroom"><span class="mute">Play something else, all together:</span> ${buttons.join(' ')}${line ? `<p class="nextvotes">${line} ${pick}</p>` : ''}</div>`;
 }
 
 const TOKEN = /^[A-Za-z0-9]{8,40}$/; // a player's secret token, as net.js checks it
