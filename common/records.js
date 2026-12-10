@@ -182,6 +182,14 @@ const cell = (v) => {
 };
 
 /**
+ * The day as this device's calendar has it, as "2026-12-09", for a saved file's name. Not toISOString(),
+ * whose day is the one in UTC: a file saved on an evening in America would be named after tomorrow.
+ * @param {Date} [d]
+ */
+export const localDay = (d = new Date()) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+/**
  * Every result as a CSV file's text, newest first, for the home page's Export button.
  * @param {Result[]} list @param {(game: string) => string} [titleOf] the game's name from its folder
  */
@@ -335,20 +343,43 @@ const cleanName = (s) => (typeof s === 'string' ? s : '').replace(/\s+/g, ' ').t
 
 /** @typedef {{ name: string, as: string }} Join one name (`name`) that counts as another (`as`) */
 
-/** The joins this browser keeps, cleaned: each name joined to one other at most. @returns {Join[]} */
+/**
+ * The joins this browser keeps, cleaned: each name joined to one other at most, and none that would lead
+ * back round to itself (A counts as B, B as A), which would make neither name the person.
+ * @returns {Join[]}
+ */
 export function nameJoins() {
   const list = load(local, JOINS_KEY);
   if (!Array.isArray(list)) return [];
   /** @type {Join[]} */
   const out = [];
-  const seen = new Set();
+  const to = new Map(); // name → the name it counts as, for the joins kept so far
   for (const j of list.slice(-JOINS_MAX)) {
     const name = cleanName(j?.name), as = cleanName(j?.as);
-    if (!name || !as || nameKey(name) === nameKey(as) || seen.has(nameKey(name))) continue;
-    seen.add(nameKey(name));
+    if (!name || !as || to.has(nameKey(name))) continue;
+    // where `as` leads, through the joins kept so far: back to `name` makes a loop
+    let k = nameKey(as);
+    for (let steps = 0; to.has(k) && k !== nameKey(name) && steps <= out.length; steps++) k = nameKey(to.get(k));
+    if (k === nameKey(name)) continue;
+    to.set(nameKey(name), as);
     out.push({ name, as });
   }
   return out;
+}
+
+/**
+ * Whether two names (or the people they count as, through `joins`) were both in one of the games in
+ * `list`: then they're two people, and can't be joined into one.
+ * @param {Result[]} list @param {Join[]} joins @param {string} a @param {string} b
+ */
+export function playedTogether(list, joins, a, b) {
+  const same = sameAs(joins);
+  const x = nameKey(same(a)), y = nameKey(same(b));
+  return list.some((r) => {
+    const names = [...(Array.isArray(r.players) ? r.players : []), ...(typeof r.me === 'string' ? [r.me] : [])];
+    const keys = new Set(names.map((n) => nameKey(same(String(n)))));
+    return keys.has(x) && keys.has(y);
+  });
 }
 
 /**
@@ -371,13 +402,15 @@ export function sameAs(joins) {
 
 /**
  * Joins two names into one person on this browser: from now on `name` counts as `as` (and so does any name
- * that counted as `name`). False if they're one person already, or either is empty.
+ * that counted as `name`). False if they're one person already, if either is empty, or if they were both
+ * in one of the games in `list` (see playedTogether).
+ * @param {string} name @param {string} as @param {Result[]} [list]
  */
-export function joinNames(name, as) {
+export function joinNames(name, as, list = results()) {
   const joins = nameJoins();
   const same = sameAs(joins);
   const from = same(cleanName(name)), to = same(cleanName(as));
-  if (!from || !to || nameKey(from) === nameKey(to)) return false;
+  if (!from || !to || nameKey(from) === nameKey(to) || playedTogether(list, joins, from, to)) return false;
   save(local, JOINS_KEY, [...joins, { name: from, as: to }].slice(-JOINS_MAX));
   return true;
 }

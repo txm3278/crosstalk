@@ -164,7 +164,7 @@ describe('who’s looking, on the screen', () => {
     assert.deepEqual(lookOf({ online: true, elsewhere: true, bot: true }), {});
     assert.deepEqual(lookOf(null), {});
     assert.equal(lookHtml({ online: true }), '');
-    assert.match(lookHtml({ online: true, elsewhere: true }), new RegExp(`<em class="look" role="img" aria-label="not looking" title="${LOOK_TEXT}">💤</em>`));
+    assert.match(lookHtml({ online: true, elsewhere: true }), new RegExp(`<em class="look" role="img" aria-label="${LOOK_TEXT}" title="${LOOK_TEXT}">💤</em>`), 'one text, heard and seen');
   });
 
   /** Draws a game's screen for player `me`, with player `out` out of sight, through the game's own cleaning. */

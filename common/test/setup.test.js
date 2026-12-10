@@ -578,6 +578,56 @@ describe('between games', () => {
     assert.deepEqual(saved.night.games, { 'outrank/': 1 }, 'kept with the new room');
   });
 
+  test('the picture of the standings: what became of it is said in their window, and it’s named after the day where the player is', async () => {
+    const { pat } = await hosting();
+    // a canvas that draws nothing, and a record of the links the page clicks to save a file
+    const saves = [];
+    let blank = false; // the canvas fails to make the picture
+    const create = doc.createElement;
+    doc.createElement = (tag) => {
+      if (tag === 'canvas') {
+        const ctx = new Proxy({ measureText: (s) => ({ width: String(s).length * 10 }) }, { get: (o, k) => (k in o ? o[k] : () => {}), set: () => true });
+        return { getContext: () => ctx, toBlob: (done) => done(blank ? null : new Blob(['png'])) };
+      }
+      const el = create(tag);
+      if (tag === 'a') saves.push(el);
+      return el;
+    };
+    // an evening in California: the day there is the 31st, though in UTC it's already New Year's Day
+    const tz = process.env.TZ;
+    process.env.TZ = 'America/Los_Angeles';
+    try {
+      playOne(pat);
+      $('.dock [data-dock=standings]').click();
+      const said = () => $('.nightdlg [role=status]').textContent;
+      assert.equal(said(), '');
+      $('.nightdlg [data-night=picture]').click();
+      await settled();
+      assert.match(said(), /Saved a picture of tonight’s standings/, 'said in the window, where it can be read');
+      assert.doesNotMatch($('#toast').textContent, /picture/, 'not in a toast behind it');
+      assert.equal(saves.find((a) => a.download)?.download, 'game-night-standings-1969-12-31.png');
+      // closed before the picture is saved: a toast says it, since the window can't
+      $('.nightdlg [data-night=picture]').click();
+      $('.nightdlg [data-night=close]').click();
+      await settled();
+      assert.equal($('#toast').hidden, false);
+      assert.match($('#toast').textContent, /Saved a picture/);
+      // opened again, the line starts empty; a picture that can't be made is said there too
+      $('.dock [data-dock=standings]').click();
+      assert.equal(said(), '');
+      blank = true;
+      playOne(pat); // the standings change, so the picture is made again
+      $('.nightdlg [data-night=picture]').click();
+      await settled();
+      assert.match(said(), /couldn’t make the picture/);
+      $('.nightdlg [data-night=close]').click();
+    } finally {
+      doc.createElement = create;
+      if (tz === undefined) delete process.env.TZ;
+      else process.env.TZ = tz;
+    }
+  });
+
   test('where the browser has notifications, the first page and the dock have a switch for them, which asks only when switched on', async () => {
     let asked = 0;
     /** @type {any} */ (globalThis).Notification = class {

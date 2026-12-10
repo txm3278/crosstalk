@@ -280,6 +280,7 @@ footer{max-width:1220px;margin:0 auto;padding:0 max(5vw,16px) 32px;font-size:14p
 .nightbox h3 small{font-size:14px;font-weight:500}
 .nighttables .dk-note{margin:6px 0 0;font-size:14px}
 .nightbox .actions{justify-content:flex-end;margin-top:16px}
+.nightbox .dk-said{margin:8px 0 0;font-size:14px;text-align:right}
 /* on the landing page after staying behind: where the others went, and a way to join them (setup.js);
    first in the form, invited or not */
 .enter>.joinothers,.enter.invited>.joinothers{order:-1;display:flex;flex-direction:column;align-items:flex-start;gap:10px;padding:12px 14px;border-radius:14px;background:color-mix(in srgb,var(--sun) 35%,var(--panel))}

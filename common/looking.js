@@ -14,7 +14,7 @@
  */
 export const lookOf = (p) => (p && p.online && p.elsewhere === true && !p.bot ? { elsewhere: true } : {});
 
-/** What the mark by their name says, on hover and to screen readers. */
+/** What the mark by their name says, on hover and to screen readers: the same words both ways. */
 export const LOOK_TEXT = 'Not looking at the game just now';
 
 /**
@@ -23,4 +23,4 @@ export const LOOK_TEXT = 'Not looking at the game just now';
  * @param {{ online?: boolean, elsewhere?: boolean } | null | undefined} p the player's entry in the view
  */
 export const lookHtml = (p) =>
-  p && p.online && p.elsewhere === true ? `<em class="look" role="img" aria-label="not looking" title="${LOOK_TEXT}">💤</em>` : '';
+  p && p.online && p.elsewhere === true ? `<em class="look" role="img" aria-label="${LOOK_TEXT}" title="${LOOK_TEXT}">💤</em>` : '';
