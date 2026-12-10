@@ -244,6 +244,12 @@ describe('random games', () => {
             // so do when each page went out of sight, and who the game marked away for it (only "away" goes out)
             assert.ok(!/"(hiddenAt|awayAuto)"/.test(JSON.stringify(v)), `${where}: sent what stays with the host about who's looking`);
             for (const k of TEAMS) if (v.teams[k].next) assert.ok(members(S, k).includes(v.teams[k].next), `${where}: ${k} writes next with someone off the team`);
+            // who writes next later on, as a page out of sight is skipped, is who a view then would say, if nothing else happens
+            if (id === S.host) {
+              for (const k of TEAMS) {
+                for (const x of v.teams[k].nextLater) assert.equal(viewFor(structuredClone(S), id, now + x.ms).teams[k].next, x.id, `${where}: ${k} writes next in ${x.ms} ms`);
+              }
+            }
             // a picking shown is one that can go on: both captains in the room, and someone left to pick
             if (v.picking) assert.ok(v.picking.pool.length && v.players[v.picking.capA] && v.players[v.picking.capB], `${where}: a picking that's over`);
             for (const k of TEAMS) if (k !== my && !sees) assert.equal(v.teams[k].draft, null, `${where}: sent the other team’s picks`);
@@ -284,6 +290,8 @@ describe('random games', () => {
     for (const why of ['chat', 'lock', 'name', 'look']) has('why', `s:${why}`); // look: marked away by the game, and looking again
     has('elsewhere', 'boolean');
     assert.ok([...(reached.get('next') || [])].some((k) => k.startsWith('s:')), 'no view said who writes next');
+    has('nextLater', 'object'); // and who would later, as someone's page out of sight is skipped
+    has('ms', 'number');
     has('named', 'object');
     has('skip', 'boolean');
     has('missed', 'boolean');

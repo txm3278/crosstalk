@@ -462,6 +462,29 @@ describe('word packs and custom words', () => {
     }
   });
 
+  // A word inside another (fork in forklift, crow in crowbar) all but names the other when both are dealt. The older packs
+  // have some, kept so their words stay as people know them; every pack since, and any word added to an older one, has none.
+  test('no word holds another word of four letters or more from any pack, but for a few kept in the older packs', () => {
+    const KEPT = new Set(['butterfly>butter', 'cello>cell', 'clock>lock', 'crown>crow', 'rainbow>rain', 'scarecrow>crow', 'cupcake>cake', 'lemonade>lemon',
+      'marshmallow>mall', 'mustard>star', 'pancake>cake', 'pineapple>apple', 'pineapple>pine', 'dragonfly>dragon', 'jellyfish>jelly', 'porcupine>pine',
+      'bookstore>book', 'cellar>cell', 'planetarium>planet', 'shipyard>ship', 'skatepark>park', 'supermarket>market', 'meteorite>meteor', 'warlock>lock', 'werewolf>wolf']);
+    const all = Object.values(PACKS).flatMap((p) => p.words);
+    const clashes = [];
+    for (const a of all) for (const b of all) if (a !== b && b.length >= 4 && a.includes(b) && !KEPT.has(`${a}>${b}`)) clashes.push(`${a} holds ${b}`);
+    assert.deepEqual(clashes, []);
+    const newer = new Set(['house', 'sports', 'music', 'workshop'].flatMap((id) => PACKS[id].words));
+    for (const k of KEPT) {
+      const [a, b] = k.split('>');
+      assert.ok(all.includes(a) && a.includes(b) && all.includes(b), `${k} is still in the packs (or comes off this list)`);
+      assert.ok(!newer.has(a) && !newer.has(b), `${k}: none kept in the newer packs`);
+    }
+    // pairs too close to deal together, one inside the other or the same thing twice: one of each has gone
+    for (const [a, b] of [['fork', 'forklift'], ['wheel', 'wheelbarrow'], ['key', 'keyboard'], ['hedge', 'hedgehog'], ['crow', 'crowbar'], ['rug', 'rugby'],
+      ['quilt', 'blanket'], ['duvet', 'blanket'], ['rug', 'carpet'], ['oar', 'paddle'], ['shovel', 'spade'], ['kayak', 'canoe'], ['skateboard', 'skatepark']]) {
+      assert.ok(!(all.includes(a) && all.includes(b)), `${a} and ${b}`);
+    }
+  });
+
   test('the newer packs: home, sport, music and the workshop, each dealt on its own or with the rest', () => {
     for (const id of ['house', 'sports', 'music', 'workshop']) {
       assert.ok(PACKS[id], id);
@@ -2357,6 +2380,47 @@ describe('away by itself', () => {
     assert.equal(viewFor(T, 'p3').players.p3.away, true);
   });
 
+  test('a teammate the game marked away doesn’t leave the encryptor to decode alone at once: only once the clues have been in a little while', () => {
+    const S = started();
+    playRound(S);
+    assert.equal(S.teams.B.enc, 'p2');
+    lookAway(S, 'p4', AWAY_AFTER + 1000); // Alex, due to write next, hasn't looked at the game during the results
+    moveOn(S);
+    assert.equal(S.players.p4.away, true, 'marked away as round 2 started');
+    assert.equal(S.teams.B.enc, 'p2', 'so Pat writes again');
+    const t = Date.now() + 1000;
+    for (const k of ['A', 'B']) assert.equal(act(S, S.teams[k].enc, { type: 'clues', clues: ['zqa', 'zqb', 'zqc'] }, { now: t }), null);
+    assert.equal(S.phase, 'guess');
+    assert.equal(viewFor(S, 'p2', t).teams.B.soloIn, TAKEOVER_AFTER, 'Pat waits, as for a teammate who dropped out just as the clues went in');
+    const pick = (i, now) => act(S, 'p2', { type: 'pick', k: 'decode', i, v: S.teams.B.code[i] }, { now });
+    assert.equal(pick(0, t + 1000), 'Your teammates aren’t looking at the game. If they’re not back in 19 seconds, you can decide for your team.');
+    assert.match(act(S, 'p2', { type: 'lock' }, { now: t + 1000 }), /aren’t looking at the game/);
+    // the old save and the hand-off keep the wait where it was
+    const moved = structuredClone(S);
+    shiftClock(moved, 5000);
+    assert.equal(viewFor(moved, 'p2', t + 5000).teams.B.soloIn, TAKEOVER_AFTER, 'a hand-off moves it onto the new host’s clock');
+    delete moved.cluesInAt;
+    normalizeState(moved);
+    assert.equal(viewFor(moved, 'p2', t).teams.B.soloIn, 0, 'a save from before waits for nobody');
+    // Alex looks again in time: he's back, and Pat stays quiet
+    const back = structuredClone(S);
+    delete back.players.p4.elsewhere;
+    assert.equal(viewFor(back, 'p2', t + 5000).teams.B.soloIn, null);
+    assert.match(act(back, 'p2', { type: 'pick', k: 'decode', i: 0, v: 1 }, { now: t + TAKEOVER_AFTER }), /You wrote these clues/);
+    // he doesn't: once the clues have been in a while, Pat decides for the team
+    for (const i of [0, 1, 2]) {
+      assert.equal(pick(i, t + TAKEOVER_AFTER), null);
+      assert.equal(act(S, 'p2', { type: 'pick', k: 'intercept', i, v: i + 1 }, { now: t + TAKEOVER_AFTER }), null);
+    }
+    assert.equal(act(S, 'p2', { type: 'lock' }, { now: t + TAKEOVER_AFTER }), null);
+    assert.ok(S.teams.B.locked);
+    // someone who taps "Be right back" said so: no wait for them
+    const T = started();
+    ok(T, 'p4', { type: 'away', away: true });
+    for (const k of ['A', 'B']) ok(T, T.teams[k].enc, { type: 'clues', clues: ['zqa', 'zqb', 'zqc'] });
+    assert.equal(viewFor(T, 'p2').teams.B.soloIn, 0);
+  });
+
   test('someone offline keeps their time; it goes with them, and older saves and a hand-off are looked after', () => {
     const S = three();
     ok(S, 'h', { type: 'start' });
@@ -2415,6 +2479,42 @@ describe('who writes next', () => {
     moveOn(S);
     assert.equal(S.teams.A.enc, 'p3', 'as it said');
     assert.equal(nextUp(viewFor(S, 'w')).A, 'p5');
+  });
+
+  test('a page out of sight: the view says when its player stops being next, and who is then, so it never names someone the round won’t pick', () => {
+    const S = lobby();
+    addPlayer(S, 'p5', 'Jo'); // Coral: h, p3 (Sam), p5 (Jo)
+    ok(S, 'h', { type: 'start' });
+    playRound(S);
+    const t = Date.now();
+    assert.deepEqual([viewFor(S, 'p2', t).teams.A.next, viewFor(S, 'p2', t).teams.A.nextLater], ['p3', []], 'Sam, and nothing to change by itself');
+    // Sam's page has been out of sight for 1:50, and Jo's for 1:30: each is skipped once it has been two minutes
+    S.players.p3.elsewhere = true;
+    viewFor(S, 'h', t - (AWAY_AFTER - 10000));
+    S.players.p5.elsewhere = true;
+    viewFor(S, 'h', t - (AWAY_AFTER - 30000));
+    const v = viewFor(S, 'p2', t);
+    assert.equal(v.teams.A.next, 'p3');
+    assert.deepEqual(v.teams.A.nextLater, [{ ms: 10000, id: 'p5' }, { ms: 30000, id: 'h' }], 'everyone’s page can switch as each is due');
+    assert.deepEqual(v.teams.B.nextLater, []);
+    const later = viewFor(S, 'p2', t + 15000).teams.A;
+    assert.deepEqual([later.next, later.nextLater], ['p5', [{ ms: 15000, id: 'h' }]], 'and a later view agrees');
+    // nobody does anything until the round starts, 40 seconds on: the host writes, as the view said by then
+    for (const id of ['h', 'p2']) assert.equal(act(S, id, { type: 'next' }, { now: t + 40000 }), null);
+    assert.equal(S.round, 2);
+    assert.equal(S.teams.A.enc, 'h');
+    // someone away by their own say isn't counted, being skipped already, and nor is anyone in the last round
+    const T = started(6);
+    ok(T, 'p3', { type: 'away', away: true });
+    T.players.p3.elsewhere = true;
+    assert.deepEqual(viewFor(T, 'h').teams.A.nextLater, []);
+    ok(T, 'p3', { type: 'away', away: false });
+    for (let r = 1; r < 6; r++) {
+      playRound(T);
+      moveOn(T);
+    }
+    T.players.p4.elsewhere = true;
+    assert.deepEqual([viewFor(T, 'h').teams.B.next, viewFor(T, 'h').teams.B.nextLater], [null, []], 'round 6 of 6');
   });
 
   test('only when there’s a round to come: none in the last round, nor once the game is over', () => {

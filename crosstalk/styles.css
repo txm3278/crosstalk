@@ -365,7 +365,8 @@ details.howto:not([open])>summary{margin:0}
 .rn{justify-self:center;font:400 17px/1 var(--disp);color:var(--mute);padding:3px 6px;border-radius:99px}
 .rn.best{background:var(--sun);color:#1b1526}
 .ln{font-size:14px;font-weight:700;color:var(--ttext);padding-right:10px}
-.cell{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:3px;min-height:30px;padding:4px 2px;background:var(--tsoft)}
+/* a cell fills its lane's height: on a screen too narrow for two marks side by side, they stack and the whole lane grows, without a bump */
+.cell{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;align-self:stretch;gap:3px;min-height:30px;padding:4px 2px;background:var(--tsoft)}
 .cell.s{border-radius:99px 0 0 99px}.cell.e{border-radius:0 99px 99px 0}.cell.s.e{border-radius:99px}
 .mk{display:inline-block;width:14px;height:14px;border-radius:50%;flex:none}
 .mk.i{background:var(--sun);box-shadow:inset 0 0 0 2px #b8870c}

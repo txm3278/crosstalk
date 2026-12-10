@@ -31,7 +31,7 @@ const $ = (s) => document.querySelector(s);
 export const VIEW_SHAPE = {
   numbers: ['round', 'maxRounds', 'deadlineIn', 'intercepts', 'fumbles', 'code', 'decode', 'intercept', 'r', 'n', 'ts',
     'timer', 'customCount', 'poolSize', 'games', 'draws', 'won', 'played', 'clued', 'decoded', 'intercepted', 'A', 'B', 'soloIn', 'nudges', 'pausedLeft',
-    'stakes', 'unused', 'right', 'tried', 'gameNo', 'takeoverIn', 'awayIn', 'written'],
+    'stakes', 'unused', 'right', 'tried', 'gameNo', 'takeoverIn', 'awayIn', 'written', 'ms'],
   oneOf: { myTeam: TEAMS, team: TEAMS, myAsk: TEAMS, winner: TEAMS, turn: TEAMS, phase: ['lobby', 'clue', 'guess', 'reveal', 'tiebreak', 'over'], after: ['next', 'tiebreak', 'over'], clockFrom: CLOCK_FROM,
     why: ['pick', 'lock', 'tb', 'name', 'chat', 'clue', 'look'] },
   text: ['room', 'host', 'me', 'id', 'name', 'spectators', 'seers', 'members', 'enc', 'next', 'words', 'clues', 'notes', 'guess', 'packs', 'custom', 'reason', 'from', 'text',
@@ -39,7 +39,7 @@ export const VIEW_SHAPE = {
   flags: ['online', 'sent', 'locked', 'decOk', 'icpOk', 'late', 'tbIn', 'm', 'typo', 'ready', 'pause', 'okA', 'okB', 'held', 'away', 'skip', 'missed', 'elsewhere'],
   maps: ['players', 'teams', 'result', 'tbResult'],
   groups: ['settings', 'stats', 'wins', 'chat', 'history', 'draft', 'pickBy', 'myLock', 'tb', 'asks', 'myPred', 'predRound', 'predTally', 'votes', 'gone',
-    'named', 'picking', 'myBack'],
+    'named', 'picking', 'myBack', 'nextLater'],
 };
 /** Cleans a view from the host before anything is drawn from it. */
 export const cleanView = (view) => coerceView(view, VIEW_SHAPE);
@@ -129,6 +129,20 @@ const waitSecs = (ms) => {
   return left > 0 ? `<b data-wait="${esc(state.viewAt + ms)}">${Math.ceil(left / 1000)}</b>` : '';
 };
 
+/** A team's changes to come in who writes its clues next (nextLater in rules.js): [{ ms, id }], none if the view holds none. */
+export const nextChanges = (/** @type {View['teams']['A'] | undefined} */ T) =>
+  (Array.isArray(T?.nextLater) ? T.nextLater.filter((x) => x && typeof x === 'object') : []);
+
+/**
+ * Who writes team t's clues next round, as things stand (rules.js): the view's `next`, or who it is by now if a
+ * page out of sight has since been out of sight long enough to be skipped (nextLater; main.js redraws then).
+ */
+function nextWriter(/** @type {View} */ V, t) {
+  let id = V.teams[t].next;
+  for (const x of nextChanges(V.teams[t])) if (waitLeft(x.ms) === 0) id = x.id;
+  return id;
+}
+
 /** Seconds as m:ss. */
 export const clockText = (secs) => `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
 
@@ -210,7 +224,7 @@ function playerItem(/** @type {View} */ V, id, cls = '') {
   const t = V.teams[p.team];
   const encrypting = t && ['clue', 'guess', 'reveal'].includes(V.phase) && t.enc === id;
   // next round's encryptor, as things stand (rules.js); the one writing this round's too, if nobody else on the team is here
-  const writesNext = !!t && t.next === id;
+  const writesNext = !!t && nextWriter(V, p.team) === id;
   const canRemove = isHost(V) && id !== V.me && (V.phase === 'lobby' || !p.online || !p.team);
   const canHost = isHost(V) && id !== V.me && p.online;
   // the host picks a team's encryptor while its clues are still to come (not someone who's away)
@@ -658,13 +672,15 @@ function guessPhase(/** @type {View} */ V, /** @type {Local} */ L) {
   const { encryptor: iAmEncryptor, soloLeft, alone, decides } = guessRole(V);
   const locked = T.myLock;
   const canIntercept = V.round >= INTERCEPT_FROM;
+  // waiting to decide alone: teammates who dropped out, or whom the game marked away for not looking at it (rules.js)
+  const dropped = T.members.every((id) => id === V.me || !V.players[id]?.online);
 
   const decodeNote = !iAmEncryptor
     ? 'Which of your words does each clue point to? Your teammates see your picks live.'
     : alone
       ? 'Your teammates are all away or offline, so you decode and lock in for your team this round.'
       : soloLeft
-        ? `Your teammates just dropped out. If they’re not back in about ${Math.ceil(soloLeft / 1000)} seconds, you can decode and lock in for your team.`
+        ? `Your teammates ${dropped ? 'just dropped out' : 'aren’t looking at the game'}. If they’re not back in about ${Math.ceil(soloLeft / 1000)} seconds, you can decode and lock in for your team.`
         : 'You wrote these, so stay quiet and let your team work it out.';
   const decode = `<div class="tx t${k}"><h3><span class="sw"></span>Decode your team’s clues</h3>
     <p class="note">${decodeNote}</p>
@@ -811,7 +827,7 @@ function revealPhase(/** @type {View} */ V) {
     moveOn = `${mine || force ? `<div class="actions">${mine}${force}</div>` : ''}${statusLine(V, (X) => [X.ready ? 'ready' : 'reading', X.ready])}`;
   }
   // who writes your team's clues next round, as things stand (rules.js), so they can be ready; the player list says it too
-  const up = k && V.after === 'next' ? V.teams[k].next : null;
+  const up = k && V.after === 'next' ? nextWriter(V, k) : null;
   const nextUp = !up ? '' : `<p class="nextup">${up === V.me ? 'Next round, you write your team’s clues.' : `Next round, ${nameHtml(V, up)} writes your team’s clues.`}</p>`;
   return `<h2>Round ${V.round} results</h2>
     <div class="results">${order.map((t) => resultCard(V, t)).join('')}</div>
@@ -1204,7 +1220,8 @@ export function cardContent(/** @type {View} */ V) {
   };
 }
 
-const STRIP_ROW = 7; // rounds to a row of the strip at most, so a phone has room for two marks in each
+// Rounds to a row of the strip at most, so a phone 375 px wide has room for an intercept and a fumble side by side in each.
+const STRIP_ROW = 6;
 
 /**
  * After a game: its rounds in a strip, as on the picture of the result (cardContent, card.js). In each team's lane,
@@ -1219,7 +1236,8 @@ function roundsStrip(/** @type {View} */ V, /** @type {Local} */ L) {
   const rounds = playedRounds(V);
   if (!rounds.length) return '';
   const best = c.best;
-  const key = `${V.gameNo}:${best ? `${best.t}${best.r}` : ''}`;
+  // keyed on the round alone: a best clue from the other team in the same round leaves the pill where it is
+  const key = `${V.gameNo}:${best ? best.r : ''}`;
   const f = fresh(L, 'bestround', key, { ms: 700 });
   const moved = !!best && !!f && (f.before || '').split(':')[0] === String(V.gameNo);
   const num = (r) => (r === best?.r ? `<b class="rn best${moved ? ' new' : ''}"${moved ? f.style : ''}>${esc(r)}</b>` : `<b class="rn">${esc(r)}</b>`);
