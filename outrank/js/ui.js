@@ -3,8 +3,8 @@
 // focus and the chat scroll position intact across rebuilds.
 // Anything another player typed (names, chat) goes through esc() first.
 import {
-  SEATS, OTHER, SEAT_NAMES as SN, SIZE, HAND, HOME, RULES, TIMER_CHOICES, MATCH_CHOICES, BOT_ID, BOT2_ID, BOT_LEVELS, GRADES, legalCells, linked, cellAt, rankOf, suitOf, rankName,
-  cardName, cardLabel, score, boardAfterMoves, botChoice, whyMove, SUIT_SYMBOLS,
+  SEATS, OTHER, SEAT_NAMES as SN, SIZE, HAND, HOME, RULES, TIMER_CHOICES, BANK_CHOICES, BANK_GRACE, MATCH_CHOICES, BOT_ID, BOT2_ID, BOT_LEVELS, GRADES, legalCells, linked, cellAt, rankOf, suitOf, rankName,
+  cardName, cardLabel, score, boardAfterMoves, botChoice, whyMove, beats, SUIT_SYMBOLS,
 } from './rules.js';
 import { soundOn } from '../../common/sound.js';
 import { rememberFocus, restoreFocus, announce, holdWhileBusy, coerceView, esc, fresh } from '../../common/dom.js';
@@ -43,18 +43,20 @@ const armed = (key) => armedFor(state.local.arm, key);
 // What the fields of a view may hold, so a doctored view can't put markup on the page or break it (see coerceView).
 export const VIEW_SHAPE = {
   numbers: ['depth', 'held', 'deck', 'discards', 'cell', 'cells', 'round', 'cols', 'games', 'draws', 'won', 'played', 'spaces', 'ts', 'n', 'wait', 'turnIn', 'timer', 'bestOf', 'of', 'need',
-    'nudges', 'nudgeIn', 'acc', 'grades', 'others'],
+    'nudges', 'nudgeIn', 'acc', 'grades', 'others', 'bank', 'ms', 'due'],
   oneOf: {
     seat: SEATS, mySeat: SEATS, turn: SEATS, winner: [...SEATS, 'draw'], phase: ['lobby', 'opening', 'play', 'over'], kind: ['open', 'play', 'discard'], rules: RULES, level: BOT_LEVELS,
     mark: MARKS, grade: GRADES, how: ['resign', 'agreed'], nudgeTo: SEATS,
   },
-  text: ['room', 'host', 'me', 'name', 'watchers', 'hand', 'mine', 'reason', 'card', 'took', 'from', 'text', 'R', 'B', 'gameId', 'champ', 'id', 'why', 'nudgeBy'],
-  flags: ['online', 'bot', 'left', 'late', 'underdog', 'tiebreak', 'practice', 'declined', 'mayOffer'],
-  maps: ['players', 'seats', 'counts', 'down', 'spaces', 'cards', 'names', 'rematch', 'tally'],
-  groups: ['board', 'opening', 'last', 'log', 'history', 'final', 'stats', 'chat', 'under', 'settings', 'match', 'who', 'better', 'drawOffer'],
+  text: ['room', 'host', 'me', 'name', 'watchers', 'hand', 'mine', 'reason', 'card', 'took', 'from', 'text', 'R', 'B', 'gameId', 'champ', 'id', 'why', 'nudgeBy', 'daily', 'line'],
+  flags: ['online', 'bot', 'left', 'late', 'underdog', 'tiebreak', 'practice', 'declined', 'mayOffer', 'stayOn', 'mayUndo', 'planned'],
+  maps: ['players', 'seats', 'counts', 'down', 'spaces', 'cards', 'names', 'rematch', 'tally', 'banks'],
+  groups: ['board', 'opening', 'last', 'log', 'history', 'final', 'stats', 'chat', 'under', 'settings', 'match', 'who', 'better', 'drawOffer', 'plan', 'planGone', 'streak'],
 };
 const CARD = /^(?:[2-9]|1[0-4])[hdsc]$/; // rank 2 to 14 (ace), then the suit
 const realCard = (c) => (typeof c === 'string' && CARD.test(c) ? c : null);
+const onBoard = (cell) => Number.isInteger(cell) && cell >= 0 && cell < SIZE * SIZE;
+const DAY = /^\d{4}-\d{2}-\d{2}$/; // a daily deal's date
 
 /** Cleans a view from the host before anything is drawn from it: numbers, set values, and real cards only. */
 export function cleanView(view) {
@@ -91,6 +93,17 @@ export function cleanView(view) {
     if (!object(v.tally)) v.tally = null;
     else for (const s of SEATS) if (!object(v.tally[s]) || !Array.isArray(v.tally[s].grades)) v.tally[s] = null;
   }
+  // a planned move, and one that couldn't be made: a real card on a real space
+  for (const k of ['plan', 'planGone']) if (v[k] && (!object(v[k]) || !realCard(v[k].card) || !onBoard(v[k].cell))) v[k] = null;
+  // the time banks: ms left and ms until due, never less than nothing
+  if (v.banks) {
+    const ms = (x) => (Number.isFinite(x) ? Math.max(0, x) : 0);
+    v.banks = object(v.banks) ? Object.fromEntries(SEATS.map((s) => [s, { ms: ms(v.banks[s]?.ms), due: v.banks[s]?.due == null ? null : ms(v.banks[s].due) }])) : null;
+  }
+  if (v.daily != null && !DAY.test(v.daily)) v.daily = null;
+  const ids = object(v.players) ? v.players : {};
+  v.line = Array.isArray(v.line) ? v.line.filter((id) => Object.hasOwn(ids, id)) : [];
+  if (v.streak && (!object(v.streak) || !Object.hasOwn(ids, v.streak.id))) v.streak = null;
   return v;
 }
 
@@ -168,7 +181,8 @@ export function moveText(V, m, spoken = false) {
   if (m.kind === 'discard') return `${who}${m.late ? ' ran out of time and' : ''} discarded ${m.card ? 'the ' + card(m.card) : 'a card'}.`;
   const where = spoken && Number.isInteger(m.cell) ? ` on ${placeOf(V, m.cell)}` : '';
   const took = m.took ? `, taking ${seatId(V, OTHER[m.seat]) === V.me ? 'your' : SN[OTHER[m.seat]] + '’s'} ${card(m.took)}` : '';
-  return `${who} played the ${card(m.card)}${where}${took}.`;
+  // a move planned during the other player's turn, made the moment this one began
+  return `${who} played the ${card(m.card)}${where}${took}${m.planned ? ', planned ahead' : ''}.`;
 }
 
 // ---------------------------------------------------------------- header
@@ -278,11 +292,13 @@ function matchLine(/** @type {View} */ V) {
  * The 5×5 board, turned so your home row is at the bottom (Red's for people
  * watching). `targets` are spaces the selected card can go; `openSpots` are
  * the home-row spaces your next opening card can go; `plans` are spaces it
- * could go once it's your turn (shown, not clickable); `better` is a space the
- * replay marks as where a better move went. Each space is labelled by row and
- * column as they appear on screen, for screen readers.
+ * could go once it's your turn, during the other player's (a tap plans the
+ * move there); `planned` is the move you've planned, its card shown faintly
+ * on its space; `better` is a space the replay marks as where a better move
+ * went. Each space is labelled by row and column as they appear on screen,
+ * for screen readers.
  */
-function boardView(/** @type {View} */ V, { targets = [], openSpots = [], plans = [], moved = state.local.moveFresh, better = null } = {}) {
+function boardView(/** @type {View} */ V, { targets = [], openSpots = [], plans = [], planned = null, moved = state.local.moveFresh, better = null } = {}) {
   const flip = V.mySeat === 'B';
   const bottom = flip ? 'B' : 'R';
   const live = { R: linked(V.board, 'R'), B: linked(V.board, 'B') };
@@ -330,7 +346,9 @@ function boardView(/** @type {View} */ V, { targets = [], openSpots = [], plans 
     const cls = `cell${home}${top ? ' own-' + top.seat : ''}${isLast ? ' last' : ''}${lands ? ' fresh' : ''}${lands && V.last.kind === 'play' && V.last.took ? ' took' : ''}${flips ? ' reveal s' + top.seat : ''}${cut ? ' cut' : ''}${hint === i ? ' hinted' : ''}${better === i ? ' better' : ''}`;
     const style = (lands || flips) ? moved.style : '';
     const waiting = pending && sel && pending.cell === i && pending.card === sel;
-    const ghost = waiting ? face(sel, 'ghost') : '';
+    const isPlanned = !!planned && planned.cell === i;
+    const ghost = waiting ? face(sel, 'ghost') : isPlanned ? face(planned.card, 'ghost planned') : '';
+    const plannedText = isPlanned ? `. Your planned move: the ${cardName(planned.card)} goes here as your turn starts` : '';
     if (sel && targets.includes(i)) {
       const label = `${waiting ? `Tap again to play ${cardName(sel)} here` : `Play ${cardName(sel)} here`}${hint === i ? ' (the hint)' : ''}`;
       return `<button class="${cls} can${waiting ? ' pending' : ''}" data-cell="${i}"${style} aria-label="${label}. ${place}: ${what}">${content}${ghost}</button>`;
@@ -340,14 +358,18 @@ function boardView(/** @type {View} */ V, { targets = [], openSpots = [], plans 
       return `<button class="${cls} can${waiting ? ' pending' : ''}" data-act="open" data-col="${i % SIZE}" data-spot="${i}"${style} aria-label="${label}. ${place}">${content}${ghost}</button>`;
     }
     const plan = sel && plans.includes(i) ? ' plan' : '';
-    const planText = plan ? `. The ${cardName(sel)} could go here` : '';
+    if (plan) {
+      // during the other player's turn: a tap plans the selected card here, for the moment your turn starts
+      const label = isPlanned && planned.card === sel ? `The ${cardName(sel)} is planned for here: tap to drop the plan` : `Plan to play ${cardName(sel)} here as your turn starts`;
+      return `<button class="${cls} plan${isPlanned ? ' planned' : ''}" data-act="plan" data-spot="${i}"${style} aria-label="${label}. ${place}: ${what}">${content}${ghost}</button>`;
+    }
     if (under.length) {
       // a pile: click it to see every card in it
       const open = state.local.pile === i;
-      return `<button class="${cls}${plan} stack" data-act="pile" data-pile="${i}"${style} aria-pressed="${open}" aria-label="${place}: ${what}${planText}. Show the pile" title="${cardName(top.card)} on top of ${under.length === 1 ? 'one card' : under.length + ' cards'}. Click to see them">${content}</button>`;
+      return `<button class="${cls} stack${isPlanned ? ' planned' : ''}" data-act="pile" data-pile="${i}"${style} aria-pressed="${open}" aria-label="${place}: ${what}${plannedText}. Show the pile" title="${cardName(top.card)} on top of ${under.length === 1 ? 'one card' : under.length + ' cards'}. Click to see them">${content}${ghost}</button>`;
     }
     const betterText = better === i ? '. A better move went here' : '';
-    return `<div class="${cls}${plan}"${style} role="img" aria-label="${place}: ${what}${planText}${betterText}"${top ? ` title="${cardName(top.card)}${cut ? ': ' + cutText : ''}"` : ''}>${content}</div>`;
+    return `<div class="${cls}${isPlanned ? ' planned' : ''}"${style} role="img" aria-label="${place}: ${what}${plannedText}${betterText}"${top ? ` title="${cardName(top.card)}${cut ? ': ' + cutText : ''}"` : ''}>${content}${ghost}</div>`;
   });
   const label = (s, where) => `<div class="rowlabel s${s}"><span class="sw"></span>${SN[s]}’s home row${V.seats[s] === V.me ? ' (yours)' : ''} ${where}</div>`;
   return `<div class="boardwrap">${label(OTHER[bottom], '')}<div class="grid" role="group" aria-label="Board, ${SN[OTHER[bottom]]}’s home row at the top">${cells.join('')}</div>${label(bottom, '')}${pileView(V, order)}</div>`;
@@ -384,10 +406,11 @@ function handView(/** @type {View} */ V, selectable, dim = false) {
   const cards = V.hand.map((c) => {
     const stuck = dim && !!V.mySeat && !legalCells(V.board, V.mySeat, rankOf(c), V.settings.rules).length;
     const dealt = !!before && !before.includes(c);
-    const cls = `hcard${stuck ? ' stuck' : ''}${dealt ? ' dealt' : ''}${L.hint?.card === c ? ' hinted' : ''}`;
+    const isPlanned = V.plan?.card === c; // the card you've planned to play next
+    const cls = `hcard${stuck ? ' stuck' : ''}${dealt ? ' dealt' : ''}${L.hint?.card === c ? ' hinted' : ''}${isPlanned ? ' planned' : ''}`;
     const style = dealt ? ` style="--age:-${drawn.age}ms;--i:${k++}"` : '';
     const key = selectable ? ` (key ${V.hand.indexOf(c) + 1})` : ''; // keyboard play: 1, 2 and 3 pick a card
-    return `<button class="${cls}"${style} data-card="${esc(c)}" aria-pressed="${c === sel}" aria-label="${cardName(c)}${stuck ? ', nowhere to go' : ''}"${selectable ? '' : ' disabled'} title="${cardName(c)}${key}">${face(c)}</button>`;
+    return `<button class="${cls}"${style} data-card="${esc(c)}" aria-pressed="${c === sel}" aria-label="${cardName(c)}${stuck ? ', nowhere to go' : ''}${isPlanned ? ', planned for your next move' : ''}"${selectable ? '' : ' disabled'} title="${cardName(c)}${key}">${face(c)}</button>`;
   });
   for (let i = V.hand.length; i < HAND; i++) cards.push('<span class="hcard none" aria-hidden="true"><span class="pc"></span></span>');
   const pulse = L.turnFresh && V.phase === 'play' && V.turn === V.mySeat;
@@ -429,6 +452,18 @@ function headToHead(/** @type {View} */ V) {
   return `<p class="h2h" title="Games won tonight">Tonight: ${ids.map((id) => `<span class="pn">${esc(nameOf(V, id))}</span> <b>${esc(won(id))}</b>`).join(' · ')}${draws}</p>`;
 }
 
+/** A time bank's length in words: "5 minutes". */
+const bankWords = (secs) => `${Math.round(secs / 60)} minutes`;
+const GRACE_SECS = Math.round(BANK_GRACE / 1000);
+
+/** The clock in play, in words, for everyone but the host (who has the dropdown). */
+function clockLine(/** @type {View['settings']} */ S) {
+  if (S.bank) {
+    return `<p><b>Time bank:</b> ${bankWords(S.bank)} each for the whole game, used only while it’s your move. Once yours is empty, you have ${GRACE_SECS} seconds a move, then your lowest card is discarded.</p>`;
+  }
+  return `<p><b>Turn timer:</b> ${S.timer ? `${esc(S.timer)} seconds a turn, then the lowest card in hand is discarded; the same to choose an opening card, then the middle card is placed` : 'off'}.</p>`;
+}
+
 /** Between games, the host chooses whether a game level on spaces is broken by a tiebreak. */
 function settingsLine(/** @type {View} */ V) {
   const S = V.settings;
@@ -436,18 +471,58 @@ function settingsLine(/** @type {View} */ V) {
   if (!isHost(V)) {
     return `<div class="setline mute"><p><b>Rules:</b> ${RULE_NAMES[S.rules] || RULE_NAMES.standard}: ${RULE_HELP[S.rules] || RULE_HELP.standard}.</p>
       <p><b>A tie on spaces:</b> ${on ? 'more spaces linked to home wins, then fewer discards' : 'stays a draw'}.</p>
-      <p><b>Turn timer:</b> ${S.timer ? `${esc(S.timer)} seconds a turn, then the lowest card in hand is discarded; the same to choose an opening card, then the middle card is placed` : 'off'}.</p>
-      <p><b>Match:</b> ${S.bestOf > 1 ? `best of ${esc(S.bestOf)}: the first to win ${esc(Math.floor(S.bestOf / 2) + 1)} games takes the match, colors swap each game, and a drawn game doesn’t count` : 'single games'}.</p></div>`;
+      ${clockLine(S)}
+      <p><b>Match:</b> ${S.bestOf > 1 ? `best of ${esc(S.bestOf)}: the first to win ${esc(Math.floor(S.bestOf / 2) + 1)} games takes the match, colors swap each game, and a drawn game doesn’t count` : 'single games'}.</p>
+      <p><b>Winner stays on:</b> ${S.stayOn ? `on: after each ${S.bestOf > 1 ? 'match' : 'game'}, the loser’s seat goes to the next person in line` : 'off'}.</p></div>`;
   }
   const select = (id, label, options, chosen) => `<label class="sel setline">${label} <select id="${id}">${options
     .map(([v, text]) => `<option value="${v}"${v === chosen ? ' selected' : ''}>${text}</option>`).join('')}</select></label>`;
+  // one dropdown for both kinds of clock, since a game has one or the other: a bank's value starts with "b"
+  const clocks = [...TIMER_CHOICES.map((t) => [String(t), t ? `${t} seconds a turn` : 'Off']), ...BANK_CHOICES.filter(Boolean).map((b) => [`b${b}`, `Time bank: ${bankWords(b)} each`])];
   return `<div class="setrows">
     ${select('rules', 'Rules', RULES.map((r) => [r, RULE_NAMES[r]]), S.rules)}
     ${select('tiebreak', 'A tie on spaces', [['0', 'Leave it as a draw'], ['1', 'Break it: more spaces linked to home, then fewer discards']], on ? '1' : '0')}
-    ${select('turnTimer', 'Turn timer', TIMER_CHOICES.map((t) => [String(t), t ? `${t} seconds` : 'Off']), String(S.timer))}
+    ${select('turnTimer', 'Clock', clocks, S.bank ? `b${S.bank}` : String(S.timer))}
     ${select('bestOf', 'Match', MATCH_CHOICES.map((n) => [String(n), MATCH_NAMES[n]]), String(S.bestOf || 1))}
+    ${select('stayOn', 'Winner stays on', [['0', 'Off'], ['1', 'On: the loser’s seat goes to the next in line']], S.stayOn ? '1' : '0')}
     ${matchAsk(V)}
-    <p class="mute hint">${RULE_NAMES[S.rules]}: ${RULE_HELP[S.rules]}. With a turn timer, a player who runs out of time discards their lowest card, and one who doesn’t choose an opening card in time has their middle card placed. In a match, colors swap each game and a drawn game doesn’t count.</p></div>`;
+    <p class="mute hint">${RULE_NAMES[S.rules]}: ${RULE_HELP[S.rules]}. With a turn timer, a player who runs out of time discards their lowest card, and one who doesn’t choose an opening card in time has their middle card placed. With a time bank, each player has that much thinking time for the whole game; once it’s empty, ${GRACE_SECS} seconds a move. In a match, colors swap each game and a drawn game doesn’t count. With winner stays on, people watching get in line, and after each game (or match) the loser’s seat goes to whoever is first.</p></div>`;
+}
+
+const ordinal = (n) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th'}`;
+
+/**
+ * Winner stays on: who holds the table and how many they've won in a row,
+ * who's in line to play next, and for someone watching, a button to get in
+ * line or leave it. After a game, who comes on in the loser's place.
+ */
+function lineView(/** @type {View} */ V) {
+  if (!V.settings.stayOn) return '';
+  const who = (id) => (id === V.me ? 'You' : esc(nameOf(V, id)));
+  const parts = [];
+  if (V.streak && V.streak.n > 0) {
+    const n = Math.max(1, Math.floor(V.streak.n) || 1);
+    const what = V.settings.bestOf > 1 ? (n === 1 ? 'the last match' : `${n} matches in a row`) : n === 1 ? 'the last game' : `${n} games in a row`;
+    parts.push(`${who(V.streak.id)} ${V.streak.id === V.me ? 'have' : 'has'} won ${what}.`);
+  }
+  // after a game: whoever came on in the loser's place
+  if (V.phase === 'over' && V.final) {
+    for (const s of SEATS) {
+      const now = V.seats[s];
+      if (now && V.final[s] && now !== V.final[s] && !V.players[now]?.bot) parts.push(`${who(now)} ${now === V.me ? 'take' : 'takes'} ${SN[s]}’s seat for the next game.`);
+    }
+  }
+  const line = V.line.filter((id) => V.players[id]);
+  const mine = line.indexOf(V.me);
+  if (line.length) {
+    const names = line.map((id, i) => `<span class="pn">${who(id)}</span>${V.players[id].online ? '' : ' (offline)'}${i ? '' : ' first'}`);
+    parts.push(`In line: ${names.join(', ')}.${mine > 0 ? ` You’re ${ordinal(mine + 1)}.` : ''}`);
+  } else parts.push('Nobody is waiting in line.');
+  const watching = !V.mySeat && V.players[V.me] && !V.players[V.me].bot;
+  const button = !watching ? ''
+    : mine >= 0 ? '<button class="btn ghost sm" data-act="line" data-v="leave">Leave the line</button>'
+      : '<button class="btn team sm" data-act="line" data-v="join">Get in line to play</button>';
+  return `<div class="stayon"><p><b>Winner stays on.</b> ${parts.join(' ')}</p>${button}</div>`;
 }
 
 /** A match with a game played and no winner yet: a new length would throw its score away. */
@@ -529,8 +604,15 @@ function lobby(/** @type {View} */ V) {
     </div>
     <div class="seats">${seat('R')}${seat('B')}</div>
     <div class="watchers"><b>Watching:</b> ${watching || '<span class="mute">nobody</span>'}</div>
-    ${headToHead(V)}${matchLine(V)}${settingsLine(V)}
-    ${isHost(V) ? `<div class="actions">${hostControls}</div>${moveRoomBox('outrank/', state.local.arm)}` : ''}`;
+    ${lineView(V)}${headToHead(V)}${matchLine(V)}${settingsLine(V)}
+    ${isHost(V) ? `<div class="actions">${hostControls}</div>${dailyBox(V)}${moveRoomBox('outrank/', state.local.arm)}` : ''}`;
+}
+
+/** For the host, between games: today's daily deal, the same cards for everyone today, against the bot. */
+function dailyBox(/** @type {View} */ V) {
+  if (matchUnderWay(V)) return '';
+  return `<div class="daily"><button class="btn ghost" data-act="daily">Play today’s daily deal</button>
+    <span class="mute">Everyone who plays it today gets the same cards. You play Red against the Hard bot, with no Hint or Undo, then copy your result to compare with friends.</span></div>`;
 }
 
 const endMatchButton = () => `<button class="btn ghost" data-act="endmatch">${armed('endmatch') ? 'Sure? End the match' : 'End the match'}</button>`;
@@ -575,7 +657,7 @@ export const hintKey = (/** @type {View} */ V) =>
  * @param {View} V
  */
 export function hintFor(V, random = Math.random) {
-  if (!V || !V.practice || !V.mySeat) return null;
+  if (!V || !V.practice || !V.mySeat || V.daily) return null; // the daily deal is played without help
   const c = botChoice(V, random, 'hard');
   if (!c) return null;
   const cell = c.type === 'play' ? c.cell : c.type === 'open' ? cellAt(HOME[V.mySeat], c.col) : null;
@@ -586,8 +668,34 @@ export function hintFor(V, random = Math.random) {
 
 const OPENING_WHY = 'a middling card, low enough to have a chance of going first and high enough to hold its space';
 
-/** The Hint button, in a practice game when it's your move. */
-const hintButton = (/** @type {View} */ V) => (V.practice && V.mySeat ? '<button class="btn ghost" data-act="hint" title="What the bot would do in your seat">Hint</button>' : '');
+/** The Hint button, in a practice game when it's your move (not in the daily deal). */
+const hintButton = (/** @type {View} */ V) => (V.practice && V.mySeat && !V.daily ? '<button class="btn ghost" data-act="hint" title="What the bot would do in your seat">Hint</button>' : '');
+
+/** Against the practice bot: Undo takes back your latest move, and the bot's reply with it. */
+const undoButton = (/** @type {View} */ V) =>
+  (V.mayUndo ? '<button class="btn ghost" id="undo" data-act="undo" title="Take back your last move, and the bot’s reply">Undo</button>' : '');
+
+/**
+ * Plan your next move: during the other player's turn, the move you've
+ * planned and a way to drop it. On your turn, a short note if your plan
+ * couldn't be made: what the other player's move changed.
+ */
+function planLine(/** @type {View} */ V) {
+  if (!V.mySeat || V.phase !== 'play') return '';
+  if (V.turn === V.mySeat) {
+    const g = V.planGone;
+    if (!g) return '';
+    const top = V.board[g.cell];
+    const why = top && !beats(rankOf(g.card), rankOf(top.card), V.settings.rules)
+      ? `${top.seat === V.mySeat ? 'your' : SN[top.seat] + '’s'} ${short(top.card)} is on that space now`
+      : 'that space doesn’t link back to your home row any more';
+    return `<p class="planline gone" role="status">Your planned ${short(g.card)} wasn’t played: ${why}. Choose again.</p>`;
+  }
+  const p = V.plan;
+  if (!p) return '';
+  return `<p class="planline"><b>Planned:</b> the ${short(p.card)} on the faint card, played the moment your turn starts if it still can be.
+    <button class="btn ghost sm" data-act="plan" data-v="off">Drop the plan</button></p>`;
+}
 
 /** What the hint says, once asked for. */
 function hintLine(/** @type {View} */ V) {
@@ -613,6 +721,17 @@ export function keyTargets(V) {
   if (V.phase === 'play') return V.turn === V.mySeat ? legalCells(V.board, V.mySeat, rankOf(sel), V.settings.rules) : [];
   if (V.phase === 'opening' && V.opening && !V.opening.mine) return V.opening.cols.map((c) => cellAt(HOME[V.mySeat], c));
   return [];
+}
+
+/**
+ * During the other player's turn, the spaces the selected card could be
+ * planned on, for the arrow keys (Enter plans it there). Empty otherwise.
+ * @param {View} V @returns {number[]}
+ */
+export function planTargets(V) {
+  const sel = state.local.selected;
+  if (!V || !V.mySeat || V.phase !== 'play' || V.turn === V.mySeat || !sel || !(V.hand || []).includes(sel)) return [];
+  return legalCells(V.board, V.mySeat, rankOf(sel), V.settings.rules);
 }
 
 /** Whether the keys play now: on your turn, or while you choose an opening card. */
@@ -673,7 +792,7 @@ function drawLine(/** @type {View} */ V) {
 }
 
 /**
- * With no turn timer, a player keeping the game waiting can be nudged: a
+ * With no clock (turn timer or time bank), a player keeping the game waiting can be nudged: a
  * button for everyone else once they've had a while to move (the host says
  * when), and who sent the latest nudge. The nudged player sees a message.
  */
@@ -714,19 +833,20 @@ function play(/** @type {View} */ V) {
         : `The ${short(sel)} has nowhere to go. Pick another card, or discard it.`;
   } else {
     title = V.seats[V.turn] ? `${esc(nameOf(V, V.seats[V.turn]))}’s turn` : `${SN[V.turn]}’s turn`;
+    // while waiting, a card picked can be planned on a space, to be played the moment your turn starts
     hint = !sel
-      ? `${signal()}Waiting for ${SN[V.turn]} to play. Pick a card to see where it could go.`
-      : `${signal()}Waiting for ${SN[V.turn]}. ${reach.length ? `The ${short(sel)} could go on the outlined spaces, if they stay free.` : `The ${short(sel)} has nowhere to go right now.`}`;
+      ? `${signal()}Waiting for ${SN[V.turn]} to play. Pick a card to see where it could go, and plan your next move.`
+      : `${signal()}Waiting for ${SN[V.turn]}. ${reach.length ? `Tap an outlined space to plan the ${short(sel)} there: it’s played the moment your turn starts, if the space is still open to it.` : `The ${short(sel)} has nowhere to go right now.`}`;
   }
   const away = opponentNote(V);
   const watchBar = !mine ? takeOverBar(V) : '';
   const turnNow = myTurn && state.local.turnFresh;
   const discard = discarding ? `Press again to discard the ${short(sel)}` : `Discard ${sel ? 'the ' + short(sel) : 'a card'}`;
   const longest = confirmOn() ? 'Press again to discard the 10♦' : 'Discard the 10♦';
-  return `${watchBar}<h2${turnNow ? ` class="yourturn"${state.local.turnFresh.style}` : ''}>${title}</h2><p class="mute">${hint}</p>${turnClock(V)}${nudgeLine(V)}${drawLine(V)}${away}${myTurn ? hintLine(V) : ''}${lastMove(V)}
-    ${boardView(V, { targets, plans: myTurn ? [] : reach })}
+  return `${watchBar}<h2${turnNow ? ` class="yourturn"${state.local.turnFresh.style}` : ''}>${title}</h2><p class="mute">${hint}</p>${turnClock(V)}${nudgeLine(V)}${drawLine(V)}${away}${planLine(V)}${myTurn ? hintLine(V) : ''}${lastMove(V)}
+    ${boardView(V, { targets, plans: myTurn ? [] : reach, planned: myTurn ? null : V.plan })}
     ${mine ? `<div class="handbar">${handView(V, true, true)}
-      ${myTurn ? `<button class="btn ghost steady${discarding ? ' pending' : ''}" data-act="discard" ${sel ? '' : 'disabled'}>${steady(discard, longest)}</button>${hintButton(V)}` : ''}</div>` : ''}
+      ${myTurn ? `<button class="btn ghost steady${discarding ? ' pending' : ''}" data-act="discard" ${sel ? '' : 'disabled'}>${steady(discard, longest)}</button>${hintButton(V)}` : ''}${undoButton(V)}</div>` : ''}
     ${gameOptions(V)}`;
 }
 
@@ -757,6 +877,7 @@ function catchupView(/** @type {View} */ V) {
  * every quarter second, from when the latest view said it would run out.
  */
 function turnClock(/** @type {View} */ V) {
+  if (V.banks) return bankClock(V);
   if (V.turnIn == null || state.turnAt == null) return '';
   const secs = Math.max(0, Math.ceil((state.turnAt - Date.now()) / 1000));
   if (V.phase === 'opening' && V.opening) {
@@ -775,15 +896,50 @@ function turnClock(/** @type {View} */ V) {
     ${mine ? '<small>When time runs out, your lowest card is discarded.</small>' : ''}</p>`;
 }
 
+/**
+ * What a time bank shows `elapsed` ms after the view arrived: the time left
+ * in it (m:ss), counting down while that seat is on the clock; once it's
+ * empty, the grace left for the move (`grace`). `urgent` in the last ten
+ * seconds before a discard. main.js calls this every quarter second.
+ * @param {NonNullable<View['banks']>} B @param {'R' | 'B'} s @param {number} elapsed
+ */
+export function bankShown(B, s, elapsed) {
+  const b = B[s];
+  const running = b.due != null;
+  const left = running ? Math.max(0, b.ms - elapsed) : b.ms;
+  const due = running ? Math.max(0, b.due - elapsed) : null;
+  const grace = running && left === 0;
+  const secs = Math.ceil((grace ? due : left) / 1000);
+  return { text: clockText(secs), running, grace, urgent: running && due <= 10000, due };
+}
+
+/**
+ * The time banks during a game: each player's thinking time left for the
+ * whole game, the one on the clock counting down (main.js keeps the
+ * [data-bank] times going). Once a bank is empty, the grace for each move.
+ */
+function bankClock(/** @type {View} */ V) {
+  const B = V.banks;
+  const elapsed = Date.now() - state.viewAt;
+  const order = /** @type {('R' | 'B')[]} */ (V.mySeat ? [V.mySeat, OTHER[V.mySeat]] : SEATS);
+  const items = order.map((s) => {
+    const b = bankShown(B, s, elapsed);
+    return `<span class="bank s${s}${b.running ? ' run' : ''}${b.grace ? ' grace' : ''}${b.urgent ? ' urgent' : ''}" data-bank="${s}"><span class="sw"></span>${esc(whoPlays(V, s))} <b>${b.text}</b><i>${b.grace ? ' to move' : ''}</i></span>`;
+  });
+  const mineRuns = !!V.mySeat && B[V.mySeat].due != null;
+  const note = mineRuns ? `<small>Your time bank runs only while it’s your move. Once it’s empty, you have ${GRACE_SECS} seconds a move, then your lowest card is discarded.</small>` : '';
+  return `<p class="clock banks" role="timer" aria-label="Time banks">${items.join('')}${note}</p>`;
+}
+
 /** Someone watching can step in for a player who left, once they've been gone TAKEOVER_AFTER (or at once if they left on purpose). */
 function takeOverBar(/** @type {View} */ V) {
   const open = SEATS.filter((s) => seatState(V, s));
-  if (!open.length) return `<p class="mute">You’re watching.${V.phase === 'play' && replayable(V) ? ' <button class="btn ghost sm" id="catchupw" data-act="catchup">Catch up on the moves so far</button>' : ''}</p>`;
+  if (!open.length) return `<p class="mute">You’re watching.${V.phase === 'play' && replayable(V) ? ' <button class="btn ghost sm" id="catchupw" data-act="catchup">Catch up on the moves so far</button>' : ''}</p>${lineView(V)}`;
   return `<div class="watchers">${open.map((s) => {
     const st = seatState(V, s);
     return `<div class="offer"><span>${seatText(st)}</span>
       ${st.open ? `<button class="btn team sm s${s}" data-act="seat" data-seat="${s}">Take over ${SN[s]}</button>` : ''}</div>`;
-  }).join('')}</div>`;
+  }).join('')}</div>${lineView(V)}`;
 }
 
 function over(/** @type {View} */ V) {
@@ -807,14 +963,16 @@ function over(/** @type {View} */ V) {
     <button class="btn ghost" data-act="reset">Back to the waiting room</button>`;
   const rematch = rematchLine(V);
   const replay = replayView(V);
+  const daily = V.daily ? `<p class="dailytag">The daily deal for ${esc(dayText(V.daily))}: everyone who plays it today gets these same cards.</p>` : '';
   return `<div class="banner ${w === 'draw' ? '' : 's' + esc(w)}">${mine && mine === w ? confetti() : ''}<h2>${title}</h2>${lost ? '<p class="lost">You lost.</p>' : ''}<p>${esc(V.reason)}</p>
-      ${V.underdog ? '<span class="underdog">Underdog finish: won on a 2 or a 3!</span>' : ''}${m?.champ ? matchLine(V) : ''}</div>
-    ${midMatch ? matchLine(V) : ''}${headToHead(V)}
-    ${replay ? `${replay.bar}${replay.text}${replay.board}` : `${lastMove(V)}${boardView(V)}`}
+      ${V.underdog ? '<span class="underdog">Underdog finish: won on a 2 or a 3!</span>' : ''}${m?.champ ? matchLine(V) : ''}${daily}</div>
+    ${midMatch ? matchLine(V) : ''}${headToHead(V)}${lineView(V)}
+    ${replay ? `${replay.bar}${replay.turns}${replay.text}${replay.board}${replay.chart}` : `${lastMove(V)}${boardView(V)}`}
     ${tallyView(V)}
+    ${shareBox(V)}
     ${nextSeats(V)}
     ${rematch && (V.mySeat && !isHost(V)) ? `<div class="actions">${rematch}</div>` : `<div class="actions">${isHost(V) ? hostControls : `<p class="mute">${esc(nameOf(V, V.host))} can start another game.</p>`}${rematch}</div>`}
-    ${isHost(V) ? moveRoomBox('outrank/', state.local.arm) : ''}`;
+    ${isHost(V) && !midMatch ? dailyBox(V) : ''}${isHost(V) ? moveRoomBox('outrank/', state.local.arm) : ''}`;
 }
 
 // ---------------------------------------------------------------- replay
@@ -877,13 +1035,129 @@ function replayView(/** @type {View} */ V) {
   const btn = (v, label, text, off) => `<button class="btn ghost sm" type="button" data-act="replay" data-v="${v}" aria-label="${label}"${off ? ' aria-disabled="true"' : ''}>${text}</button>`;
   const auto = ended ? `<button class="btn sm" id="replayplay" type="button" data-act="autoplay" aria-pressed="${!!L.autoplay}" title="Step through the game by itself">${L.autoplay ? 'Pause' : 'Play'}</button>` : '';
   const toGame = ended ? '' : '<button class="btn sm" id="catchupoff" type="button" data-act="catchup" data-v="off">Back to the game</button>';
+  // after a game: the turning points to jump to, and who was ahead after every move
+  const leads = ended ? leadsOf(V) : null;
   return {
+    turns: leads ? turnsView(V, leads) : '',
+    chart: leads ? leadChart(V, leads, k) : '',
     text: `<div class="replaytexts"><p class="lastmove replaytext mute"><b>Move ${k} of ${n}:</b> ${esc(moveText(V, m))}${gradeTag(m.grade)} <small>Red ${esc(sp.R)} · Black ${esc(sp.B)} spaces.</small></p>${better ? betterLine(V, better) : ''}</div>`,
     board: boardView(at, { moved, better: better ? better.cell : null }),
     bar: `<div class="replay" role="group" aria-label="${ended ? 'Replay the game' : 'Look back through the game'}">
       ${btn('first', 'First move', '⏮', k === 1)}${btn('prev', 'Previous move', '◀', k === 1)}${auto}${btn('next', 'Next move', '▶', k === n)}${btn('last', 'Last move', '⏭', k === n)}
       <span class="mute">${ended ? 'Step through the game (or use the ← and → keys).' : 'Use the ← and → keys too.'}</span>${toGame}</div>`,
   };
+}
+
+/**
+ * Who was ahead after each move of a game: Red's spaces less Black's, counted
+ * as the rules in play count them. One number for each move in the history.
+ * @param {View} V @returns {number[]}
+ */
+export function leadsOf(V) {
+  const h = V.history || [];
+  const out = [];
+  for (let k = 1; k <= h.length; k++) {
+    const n = score(boardAfterMoves(h, k), V.settings.rules);
+    out.push(n.R - n.B);
+  }
+  return out;
+}
+
+const WEAK = ['inaccuracy', 'mistake', 'blunder']; // the grades that make a move one of your weakest
+
+/**
+ * The game's turning points, from what this player's view shows: `weak`, up
+ * to three of their own weakest moves, worst first (Inaccuracies or worse;
+ * empty if they had none, null for someone who didn't play), and `swing`, the
+ * move that changed the lead the most ({ n, seat it favoured, by how many
+ * spaces }), or null in a game where nothing changed it.
+ * @param {View} V @param {number[]} leads
+ */
+export function turningPoints(V, leads) {
+  const h = V.history || [];
+  const mine = V.final ? SEATS.find((s) => V.final[s] === V.me) : null;
+  const weak = mine
+    ? h.filter((m) => m.seat === mine && WEAK.includes(m.grade)).sort((a, b) => GRADES.indexOf(b.grade) - GRADES.indexOf(a.grade) || a.n - b.n).slice(0, 3)
+    : null;
+  let swing = null;
+  for (let k = 1; k < leads.length; k++) {
+    const d = leads[k] - leads[k - 1];
+    if (d && (!swing || Math.abs(d) > swing.by)) swing = { n: h[k].n, seat: d > 0 ? 'R' : 'B', by: Math.abs(d) };
+  }
+  return { weak, swing };
+}
+
+/**
+ * Buttons that jump the replay straight to the moves that mattered: your
+ * weakest moves, by grade, and the biggest swing of the game.
+ * @param {View} V @param {number[]} leads
+ */
+function turnsView(V, leads) {
+  const { weak, swing } = turningPoints(V, leads);
+  const parts = [];
+  if (weak?.length) {
+    parts.push(`<span class="mute">Your weakest moves:</span>${weak.map((m) => `<button class="btn ghost sm" type="button" data-act="jump" data-v="${esc(m.n)}" aria-label="Move ${esc(m.n)}, ${GRADE_LOOK[m.grade][1]}"><b class="gm g-${m.grade}" aria-hidden="true">${GRADE_LOOK[m.grade][0]}</b> Move ${esc(m.n)}</button>`).join('')}`);
+  } else if (weak) parts.push('<span class="mute">None of your moves was below Good.</span>');
+  if (swing) {
+    parts.push(`<button class="btn ghost sm" type="button" data-act="swing" data-v="${esc(swing.n)}" title="The move that changed the lead the most: ${SN[swing.seat]} gained ${esc(swing.by)}">Biggest swing: move ${esc(swing.n)}</button>`);
+  }
+  return parts.length ? `<div class="turns" role="group" aria-label="Turning points">${parts.join('')}</div>` : '';
+}
+
+/**
+ * A small chart of who was ahead after every move, under the replay: the
+ * line rises while Red leads and falls while Black does (turned over for
+ * someone who played Black, so their lead is up), with a marker on the move
+ * the replay shows. Tapping it jumps there. SVG, scaled to the width of the
+ * board; each move has a strip the full height of the chart to tap.
+ * @param {View} V @param {number[]} leads @param {number} k the move shown
+ */
+function leadChart(V, leads, k) {
+  const n = leads.length;
+  if (n < 2) return '';
+  const up = V.final && V.final.B === V.me ? 'B' : 'R'; // whose lead goes up
+  const sign = up === 'R' ? 1 : -1;
+  const W = 300, H = 64, PAD = 5;
+  const most = Math.max(2, ...leads.map((d) => Math.abs(d)));
+  const x = (i) => PAD + (i * (W - 2 * PAD)) / (n - 1);
+  const y = (d) => H / 2 - ((sign * d) / most) * (H / 2 - PAD);
+  const f = (v) => Math.round(v * 10) / 10;
+  const pts = leads.map((d, i) => `${f(x(i))},${f(y(d))}`).join(' ');
+  const mid = f(H / 2);
+  const area = `${f(x(0))},${mid} ${pts} ${f(x(n - 1))},${mid}`;
+  const lead = (d) => (d ? `${SN[d > 0 ? 'R' : 'B']} ahead by ${Math.abs(d)}` : 'level');
+  const half = (W - 2 * PAD) / (n - 1) / 2;
+  const hits = leads.map((d, i) => {
+    const x0 = Math.max(0, x(i) - half), x1 = Math.min(W, x(i) + half);
+    return `<rect class="hit" data-act="lead" data-v="${i + 1}" x="${f(x0)}" y="0" width="${f(x1 - x0)}" height="${H}"><title>Move ${i + 1}: ${lead(d)}</title></rect>`;
+  }).join('');
+  const at = Math.max(1, Math.min(n, k)) - 1;
+  // in words, for screen readers: each side's biggest lead, and how it ended
+  const best = (s) => {
+    let b = null;
+    leads.forEach((d, i) => {
+      const by = s === 'R' ? d : -d;
+      if (by > (b ? b.by : 0)) b = { by, n: i + 1 };
+    });
+    return b;
+  };
+  const said = SEATS.map((s) => {
+    const b = best(s);
+    return b ? `${SN[s]}’s biggest lead: ${b.by} after move ${b.n}.` : `${SN[s]} never led.`;
+  }).join(' ');
+  const label = `Who was ahead after each move. ${said} At the end: ${lead(leads[n - 1])}. Now showing move ${at + 1}.`;
+  const other = OTHER[up];
+  return `<div class="leadchart"><div class="leadkey"><span class="s${up}"><span class="sw"></span>${SN[up]} ahead</span><span class="s${other}"><span class="sw"></span>${SN[other]} ahead</span></div>
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(label)}">
+      <clipPath id="orleadup"><rect x="0" y="0" width="${W}" height="${mid}"/></clipPath>
+      <clipPath id="orleaddown"><rect x="0" y="${mid}" width="${W}" height="${f(H - mid)}"/></clipPath>
+      <polygon class="area a${up}" points="${area}" clip-path="url(#orleadup)"/>
+      <polygon class="area a${other}" points="${area}" clip-path="url(#orleaddown)"/>
+      <line class="zero" x1="0" y1="${mid}" x2="${W}" y2="${mid}"/>
+      <polyline class="lead" points="${pts}"/>
+      <line class="now" x1="${f(x(at))}" y1="0" x2="${f(x(at))}" y2="${H}"/>
+      <circle class="now" cx="${f(x(at))}" cy="${f(y(leads[at]))}" r="3.5"/>
+      ${hits}</svg></div>`;
 }
 
 /**
@@ -909,6 +1183,114 @@ function tallyView(/** @type {View} */ V) {
   if (!rows) return '';
   return `<section class="tally" aria-label="How each player’s moves rated"><h3>How the moves rated</h3><ul>${rows}</ul>
     <p class="mute">Each move is compared with the best one open then, judged the way the Hard bot judges, from what that player could see. Accuracy is how close the moves came to the best ones, on average.</p></section>`;
+}
+
+// ---------------------------------------------------------------- sharing a game
+
+/** The board as rows of colored squares, Black's home row at the top, for pasting into a chat. */
+export function boardSquares(board) {
+  const rows = [];
+  for (let r = 0; r < SIZE; r++) rows.push(Array.from({ length: SIZE }, (_, c) => ({ R: '🟥', B: '⬛' })[board[cellAt(r, c)]?.seat] || '⬜').join(''));
+  return rows;
+}
+
+/** A daily deal's date ('2026-12-09') in words, as this device writes dates: "Wed 9 Dec". */
+export function dayText(key) {
+  const [y, m, d] = String(key).split('-').map(Number);
+  const date = new Date(y, m - 1, d);
+  return Number.isNaN(date.getTime()) ? String(key) : date.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+}
+
+/** The name of whoever played a color in a finished game, as plain text (never "You": the text is for others to read). */
+const playedBy = (/** @type {View} */ V, s) => V.final?.names?.[s] || V.players[V.final?.[s]]?.name || SN[s];
+
+/**
+ * A finished game as a short text to paste into the group chat: who beat
+ * whom and by how much, each player's accuracy, the final board, and the
+ * game's best and worst moves. The best is the move that swung the lead
+ * furthest its player's way; the worst, the lowest-graded move this player's
+ * view shows (the other player's face-down discards aren't graded for them).
+ * @param {View} V
+ */
+export function recapText(V) {
+  const n = V.spaces, w = V.winner;
+  const both = `${playedBy(V, 'R')} (Red) and ${playedBy(V, 'B')} (Black)`;
+  let head;
+  if (w === 'draw') head = V.how === 'agreed' ? `${both} agreed to a draw, at ${n.R} spaces to ${n.B}.` : `${both} drew, ${n.R} spaces each.`;
+  else {
+    const l = OTHER[w];
+    const how = V.how === 'resign' ? `, when ${playedBy(V, l)} resigned` : n[w] === n[l] ? ', on the tiebreak' : '';
+    head = `${playedBy(V, w)} (${SN[w]}) beat ${playedBy(V, l)} (${SN[l]}), ${n[w]} spaces to ${n[l]}${how}.`;
+  }
+  const lines = [`Outrank: ${head}`];
+  const m = matchFor(V);
+  if (m?.champ) {
+    const [a, b] = m.who.map((x) => x.won).sort((x, y) => y - x);
+    lines.push(`${V.players[m.champ]?.name || m.who.find((x) => x.id === m.champ)?.name || 'Someone'} wins the best of ${m.of}, ${a} games to ${b}.`);
+  }
+  const acc = SEATS.filter((s) => V.tally?.[s]?.acc != null).map((s) => `${playedBy(V, s)} ${V.tally[s].acc}%`);
+  if (acc.length) lines.push(`Accuracy: ${acc.join(', ')}.`);
+  lines.push('', 'The final board, Black’s home row at the top:', ...boardSquares(V.board));
+  const h = V.history || [];
+  const leads = leadsOf(V);
+  const mover = (x) => (x.bot ? 'the practice bot' : playedBy(V, x.seat)); // it follows "Best move:" or "Worst move:"
+  // the best move: the furthest the lead swung its player's way; between two the same, the better grade, then the earlier
+  const rank = (x) => (x.grade ? GRADES.indexOf(x.grade) : GRADES.length);
+  let best = null;
+  h.forEach((x, i) => {
+    if (!i || x.kind !== 'play') return;
+    const gain = (leads[i] - leads[i - 1]) * (x.seat === 'R' ? 1 : -1);
+    if (gain > 0 && (!best || gain > best.gain || (gain === best.gain && rank(x) < rank(best.x)))) best = { x, gain };
+  });
+  const notes = [];
+  if (best) {
+    const took = best.x.took ? `, taking ${playedBy(V, OTHER[best.x.seat])}’s ${cardLabel(best.x.took)}` : '';
+    notes.push(`Best move: ${mover(best.x)}’s ${cardLabel(best.x.card)} at move ${best.x.n}${took}, a swing of ${best.gain} space${best.gain === 1 ? '' : 's'}.`);
+  }
+  // the worst move, from Good down: a discard says only that it was one, since the card stays face down to others
+  const worst = h.filter((x) => x.grade && rank(x) >= GRADES.indexOf('good')).reduce((a, x) => (!a || rank(x) > rank(a) ? x : a), null);
+  if (worst) {
+    const what = worst.kind === 'play' ? `${cardLabel(worst.card)} at move ${worst.n}` : `discard at move ${worst.n}`;
+    notes.push(`Worst move: ${mover(worst)}’s ${what}, rated ${GRADE_LOOK[worst.grade][1]}.`);
+  } else if (h.some((x) => x.grade)) notes.push('No move was worse than Excellent.');
+  if (notes.length) lines.push('', ...notes);
+  return lines.join('\n');
+}
+
+/**
+ * A daily deal's result to copy and compare: the date, how it went against
+ * the bot, the accuracy and the final board, without a card in it, so it
+ * gives nothing away to friends who haven't played it yet.
+ * @param {View} V
+ */
+export function dailyText(V) {
+  const mine = V.final ? SEATS.find((s) => V.final[s] === V.me) : null;
+  const s = mine || 'R', o = OTHER[s];
+  const bot = `the ${LEVEL_NAMES[V.players[V.final?.[o]]?.level] || 'Hard'} bot`;
+  const n = V.spaces;
+  const count = `${n[s]} spaces to ${n[o]}`;
+  const did = V.winner === 'draw' ? `drew with ${bot}, ${count}`
+    : V.winner === s ? `beat ${bot}${n[s] === n[o] ? ' on the tiebreak' : ''}, ${count}`
+      : V.how === 'resign' ? `resigned to ${bot}, at ${count}` : `lost to ${bot}, ${count}`;
+  // from the person who played it, as they paste it; someone who watched names them
+  const said = mine ? did[0].toUpperCase() + did.slice(1) : `${playedBy(V, s)} ${did}`;
+  const acc = V.tally?.[s]?.acc;
+  const rules = V.settings.rules !== 'standard' ? ` (${RULE_NAMES[V.settings.rules]})` : '';
+  return [`Outrank daily deal, ${dayText(V.daily)}${rules}`, `${said}.${acc != null ? ` Accuracy ${acc}%.` : ''}`, ...boardSquares(V.board)].join('\n');
+}
+
+/**
+ * After a game, its recap to copy for the group chat, and the same text to
+ * read (and copy by hand where the browser won't allow copying). After a
+ * daily deal, the result to compare instead, which names no cards.
+ */
+function shareBox(/** @type {View} */ V) {
+  if (!replayable(V)) return '';
+  const daily = !!V.daily;
+  const open = state.local.recapOpen === V.gameId;
+  return `<div class="share"><div class="actions"><button class="btn ghost" data-act="recap">${daily ? 'Copy your result' : 'Copy the game recap'}</button>
+      <span class="mute">${daily ? 'To compare with friends: it gives away no cards.' : 'To paste into the group chat.'}</span></div>
+    <details class="recap" id="recap"${open ? ' open' : ''}><summary id="recapsum">${daily ? 'Your result as text' : 'The recap as text'}</summary><pre>${esc(daily ? dailyText(V) : recapText(V))}</pre></details></div>`;
 }
 
 /** After a game: anyone can sit in an empty seat, or one whose player is offline, for the next game. */
@@ -937,9 +1319,10 @@ function playerItem(/** @type {View} */ V, id) {
     canRemove ? `<button class="x" data-act="kick" data-id="${esc(id)}" title="Remove ${esc(p.name)} from the room">${armed('kick:' + id) ? 'Sure? Remove' : 'Remove'}</button>` : '',
   ].join('');
   const turn = inGame && p.seat && V.turn === p.seat;
+  const place = V.line.indexOf(id); // winner stays on: their place in line
   return `<li><i class="dot${p.online ? ' on' : ''}" title="${p.online ? 'Online' : 'Offline'}"></i>
     <span class="who">${id === V.me ? myMarkButton(p.mark) : markHtml(p.mark)}<span class="pn">${esc(p.name)}</span>${p.bot ? `<em>bot · ${(LEVEL_NAMES[p.level] || 'Medium').toLowerCase()}</em>` : ''}${id === V.me ? '<em>you</em>' : ''}${id === V.host ? '<em>host</em>' : ''}
-      ${turn ? '<em class="hl">to play</em>' : ''}${p.online ? '' : '<em>offline</em>'}</span>
+      ${turn ? '<em class="hl">to play</em>' : ''}${place >= 0 ? `<em>${place ? `${ordinal(place + 1)} in line` : 'next in line'}</em>` : ''}${p.online ? '' : '<em>offline</em>'}</span>
     ${actions ? `<span class="acts">${actions}</span>` : ''}</li>`;
 }
 
@@ -981,9 +1364,11 @@ const howTo = (/** @type {View} */ V) => `<section class="card howto"><h3 class=
   <li>It must sit in your home row or next to a space you hold that links home. Not diagonally.</li>
   <li>Or discard a card instead.</li>
   <li>Then draw back up to three, so you can plan your next move while the other player takes theirs.</li>
+  <li>Waiting for your turn? Pick a card and tap an outlined space to plan it: it’s played the moment your turn starts, if that space is still open to it.</li>
   <li>${endText(V.settings)}</li>
   <li>Either player can offer a draw, or resign and give the other the win.</li></ol>
-  <p class="mute keys">On a keyboard: 1, 2 and 3 pick a card, the arrow keys move between the glowing spaces, Enter plays (with confirm moves on, Enter on the waiting space plays it), D discards, and Escape lets go of the card.</p></section>`;
+  <p class="mute">Against the practice bot, Hint shows what the bot would do in your seat, and Undo takes back your last move and the bot’s reply. The daily deal gives everyone the same cards each day, against the Hard bot, with no Hint or Undo. After a game, the replay jumps to your weakest moves and the biggest swing, a chart shows who was ahead after every move, and Copy makes a recap for the group chat.</p>
+  <p class="mute keys">On a keyboard: 1, 2 and 3 pick a card, the arrow keys move between the glowing spaces, Enter plays (with confirm moves on, Enter on the waiting space plays it; during the other player’s turn, Enter plans it), D discards, and Escape lets go of the card.</p></section>`;
 
 /**
  * Who wins at the end, under the rules and tiebreak in play. Under "Cut-off
@@ -994,7 +1379,9 @@ function endText(/** @type {View['settings']} */ s) {
   const cutoff = s.rules === 'cutoff';
   const most = cutoff ? 'most spaces still linked to home wins: cut-off spaces don’t count' : 'most spaces wins';
   const tie = !s.tiebreak ? 'A tie is a draw.' : cutoff ? 'On a tie, fewest discards.' : 'On a tie, most spaces linked to home, then fewest discards.';
-  return `When both run out of cards, ${most}. ${tie}`;
+  // winner stays on: what happens to the seats after the game
+  const stay = s.stayOn ? ` Then the loser’s seat goes to the next in line${s.bestOf > 1 ? ', once a match is won' : ''}.` : '';
+  return `When both run out of cards, ${most}. ${tie}${stay}`;
 }
 
 const prefs = () =>
@@ -1037,7 +1424,8 @@ export function resultFor(V) {
     key: `${V.room}:${V.gameId}`,
     room: V.room,
     outcome,
-    summary: `${SN.R} ${V.spaces.R}, ${SN.B} ${V.spaces.B}${how}${champ}${V.practice ? ' (practice)' : ''}`,
+    // a daily deal is kept with the practice games, apart from games against friends, and says which day's it was
+    summary: `${V.daily ? `Daily deal ${V.daily}: ` : ''}${SN.R} ${V.spaces.R}, ${SN.B} ${V.spaces.B}${how}${champ}${V.practice ? ' (practice)' : ''}`,
     players,
     practice: !!V.practice,
     winners: winner ? [winner] : [],
@@ -1125,9 +1513,18 @@ export function render() {
   if (V.phase === 'opening' && L.gamePhase !== 'opening') L.game = (L.game || 0) + 1;
   L.gamePhase = V.phase;
   L.game = L.game || 0;
-  // what just happened, each animated once and carried on across rebuilds (fresh() in dom.js)
-  L.moveFresh = fresh(L, 'move', V.last ? JSON.stringify(V.last) : '', { ms: 1400 });
-  L.turnFresh = fresh(L, 'turn', `${V.phase}:${V.turn}`, { ms: 1200 });
+  // what just happened, each animated once and carried on across rebuilds (fresh() in dom.js). A move taken
+  // back (Undo) leaves an earlier one as the latest, which doesn't land a second time
+  const lastKey = V.last ? JSON.stringify(V.last) : '';
+  const lastN = V.last?.n ?? 0;
+  if (L.lastGame === V.gameId && lastN < (L.lastN ?? 0)) L.quietMove = lastKey;
+  Object.assign(L, { lastGame: V.gameId, lastN });
+  const moved = fresh(L, 'move', lastKey, { ms: 1400 });
+  L.moveFresh = moved && L.quietMove !== lastKey ? moved : null;
+  // a new turn: the turn passing, or the other player's planned move coming straight back after yours (the turn
+  // never seemed to leave you)
+  const reply = V.last?.kind === 'play' && V.last.planned && V.last.seat !== V.turn ? `:${lastN}` : '';
+  L.turnFresh = fresh(L, 'turn', `${V.phase}:${V.turn}${reply}`, { ms: 1200 });
   L.champFresh = fresh(L, 'champ', V.match?.champ ? `${V.match.champ}:${V.match.games}` : '', { ms: 1600 });
 
   const focus = rememberFocus();

@@ -43,9 +43,18 @@ export interface View {
   nudgeIn: number | null; // ms until it can be: 0 now, null when nobody can be
   chat: { from: string; text: string; ts: number; n: number }[];
   stats: { games: number; draws: number; players: Record<string, { name: string; played: number; won: number; spaces: number }> };
-  settings: { tiebreak: boolean; rules: 'standard' | 'cutoff' | 'twoace'; timer: number; bestOf: number };
-  turnIn: number | null; // ms left on the turn clock
+  // bank: seconds of time bank each (0: none; a game has it or a turn timer, not both). stayOn: winner stays on
+  settings: { tiebreak: boolean; rules: 'standard' | 'cutoff' | 'twoace'; timer: number; bestOf: number; bank: number; stayOn: boolean };
+  turnIn: number | null; // ms left on the turn clock (with a time bank: until the player on the clock must have moved)
   rematch: Record<Seat, boolean> | null; // after a game: which players want to play again
+  // the time banks during a game: ms each seat has left, and for a seat on the clock, ms until it must have moved
+  banks: Record<Seat, { ms: number; due: number | null }> | null;
+  plan: { card: Card; cell: number } | null; // your own planned move, during the other player's turn
+  planGone: { card: Card; cell: number } | null; // your plan that couldn't be made as your turn began
+  mayUndo: boolean; // you may take back your last move (against the practice bot)
+  daily: string | null; // the daily deal's date ('2026-12-09'), in a game that is one
+  line: string[]; // winner stays on: ids of people waiting to play, first in line first
+  streak: { id: string; n: number } | null; // winner stays on: who holds the table, and their wins in a row
 }
 // A best-of-3 or best-of-5 match: its length, the wins needed, games played and drawn, who won it (an id),
 // and each of its two players' wins.
@@ -59,7 +68,8 @@ export interface MatchView {
 }
 export type Move =
   | { seat: null; kind: 'open'; cards: Record<Seat, Card>; cells?: number[] } // cells: where Red's and Black's went
-  | { seat: Seat; kind: 'play'; card: Card; cell: number; took: Card | null; bot?: boolean } // bot: the practice bot made it
+  // bot: the practice bot made it; planned: planned during the other player's turn, and made as this one began
+  | { seat: Seat; kind: 'play'; card: Card; cell: number; took: Card | null; bot?: boolean; planned?: boolean }
   | { seat: Seat; kind: 'discard'; card: Card | null; late?: boolean; bot?: boolean }; // late: the turn clock ran out
 export type Grade = 'best' | 'excellent' | 'good' | 'inaccuracy' | 'mistake' | 'blunder';
 // How a move rated, after the game: its grade (not for the other player's discards, which stay face down), and,

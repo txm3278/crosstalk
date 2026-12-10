@@ -1,29 +1,37 @@
 // Plays random games of Outrank, with players dropping out, watchers taking
-// seats and nonsense actions mixed in. After every step it checks each
-// player's view: nobody sees a deck, the other player's hand or the other
-// player's discards, every field is one the screen knows how to clean, and the
-// screen draws without an error. Move ratings appear only once a game is over,
-// and what would have been better only for the player who made the move.
+// seats and nonsense actions mixed in, and moves planned ahead, taken back
+// against the bot, daily deals, time banks and winner stays on. After every
+// step it checks each player's view: nobody sees a deck, the other player's
+// hand or the other player's discards, nobody but its player sees a planned
+// move, every field is one the screen knows how to clean, and the screen
+// draws without an error. Move ratings appear only once a game is over, and
+// what would have been better only for the player who made the move.
 // Seeded, so a failure can be replayed.
 // Run with: node --test
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { page } from '../../common/testing/dom-stub.js';
 import { seeded, pick, stringsIn, kindsIn, shapeProblems, focusClashes } from '../../common/testing/random.js';
-import { act, viewFor, newGame, addPlayer, legalCells, openingCols, rankOf, seated, expire, SEATS, RULES, TIMER_CHOICES, MATCH_CHOICES, BOT_LEVELS, BOT_ID, BOT2_ID } from '../js/rules.js';
+import {
+  act, viewFor, newGame, addPlayer, legalCells, openingCols, rankOf, seated, expire, SEATS, RULES, TIMER_CHOICES, BANK_CHOICES, MATCH_CHOICES, BOT_LEVELS, BOT_ID, BOT2_ID,
+} from '../js/rules.js';
 import { state, render, cleanView, VIEW_SHAPE } from '../js/ui.js';
 import { MARKS } from '../../common/profile.js';
 
 const GAMES = 8;
 const STEPS = 400;
+// The new view fields that the random games saw with something in them, across all the games: each must be
+// reached at least once, so the checks above cover them
+const reached = new Set();
 
 /** Nonsense a doctored page might send. */
 function junk(rng) {
   const values = [null, 0, -1, 99, 'x', '5h', '__proto__', [], {}, true, 1e9];
-  const types = ['play', 'discard', 'open', 'seat', 'start', 'reset', 'kick', 'swap', 'chat', 'handoff', 'rematch', 'settings', 'bot', 'endMatch', 'resign', 'draw', 'nudge', 'nope'];
+  const types = ['play', 'discard', 'open', 'seat', 'start', 'reset', 'kick', 'swap', 'chat', 'handoff', 'rematch', 'settings', 'bot', 'endMatch', 'resign', 'draw', 'nudge', 'plan', 'undo',
+    'daily', 'line', 'nope'];
   return { type: pick(rng, types), card: pick(rng, values), cell: pick(rng, values), col: pick(rng, values), seat: pick(rng, values), id: pick(rng, values), text: pick(rng, values), swap: pick(rng, values),
     want: pick(rng, values), tiebreak: pick(rng, values), rules: pick(rng, values), timer: pick(rng, values), level: pick(rng, values), bestOf: pick(rng, values), accept: pick(rng, values),
-    endMatch: pick(rng, values) };
+    endMatch: pick(rng, values), bank: pick(rng, values), stayOn: pick(rng, values), join: pick(rng, values) };
 }
 
 /**
@@ -74,12 +82,17 @@ function play(rng, check) {
     } else if (r < 0.12 && joiners < 4) {
       addPlayer(S, 'j' + ++joiners, 'Jn' + joiners);
     } else if (r < 0.15) {
-      const watcher = pick(rng, Object.keys(S.players).filter((id) => !S.players[id].seat));
-      if (watcher) run(watcher, { type: 'seat', seat: pick(rng, [...SEATS, null]) });
+      // someone watching sits down, or gets in line (or out of it) for winner stays on
+      const watcher = pick(rng, Object.keys(S.players).filter((id) => !S.players[id].seat && !S.players[id].bot));
+      if (watcher && rng() < 0.5) run(watcher, { type: 'line', join: rng() < 0.8 });
+      else if (watcher) run(watcher, { type: 'seat', seat: pick(rng, [...SEATS, null]) });
     } else if (S.phase === 'lobby' || S.phase === 'over') {
       const r2 = rng();
-      // the tiebreak both ways (it starts off), and now and then a new match length that ends a match under way
-      if (r2 < 0.1) run(S.host, { type: 'settings', tiebreak: rng() < 0.5, rules: pick(rng, RULES), timer: pick(rng, TIMER_CHOICES), bestOf: pick(rng, MATCH_CHOICES), endMatch: rng() < 0.5 });
+      // the tiebreak both ways (it starts off), and now and then a new match length that ends a match under way; a
+      // turn timer or a time bank; winner stays on, or not
+      const clock = rng() < 0.5 ? { timer: pick(rng, TIMER_CHOICES), bank: 0 } : { timer: 0, bank: pick(rng, BANK_CHOICES) };
+      if (r2 < 0.1) run(S.host, { type: 'settings', tiebreak: rng() < 0.5, rules: pick(rng, RULES), ...clock, bestOf: pick(rng, MATCH_CHOICES), endMatch: rng() < 0.5, stayOn: rng() < 0.6 });
+      else if (r2 < 0.13) run(S.host, { type: 'daily' }); // refused while someone else is playing
       else if (r2 < 0.18) run(S.host, rng() < 0.7 ? { type: 'bot', seat: pick(rng, SEATS), level: pick(rng, BOT_LEVELS) } : { type: 'kick', id: pick(rng, [BOT_ID, BOT2_ID]) });
       else if (r2 < 0.2) run(S.host, rng() < 0.5 ? { type: 'seat', seat: null } : { type: 'endMatch' }); // the host watches (two bots, say)
       else if (r2 < 0.25) run(S.host, { type: 'reset' });
@@ -104,16 +117,25 @@ function play(rng, check) {
     } else if (S.phase === 'play') {
       const seat = S.turn;
       const id = seated(S, seat);
-      if (id && !S.players[id].bot) {
+      // the player waiting plans their next move now and then (or drops the plan)
+      const waiting = seated(S, SEATS.find((s) => s !== seat));
+      if (waiting && !S.players[waiting].bot && rng() < 0.3) {
+        const ws = S.players[waiting].seat;
+        const card = pick(rng, S.hands[ws]);
+        const cells = card ? legalCells(S.board, ws, rankOf(card), S.settings.rules) : [];
+        run(waiting, cells.length && rng() < 0.9 ? { type: 'plan', card, cell: pick(rng, cells) } : { type: 'plan', card: null });
+      } else if (id && !S.players[id].bot) {
         const card = pick(rng, S.hands[seat]);
         const cells = card ? legalCells(S.board, seat, rankOf(card)) : [];
-        if (cells.length && rng() < 0.85) run(id, { type: 'play', card, cell: pick(rng, cells) });
+        if (rng() < 0.12) run(id, { type: 'undo' }); // refused except against the bot
+        else if (cells.length && rng() < 0.85) run(id, { type: 'play', card, cell: pick(rng, cells) });
         else if (card && !run(id, { type: 'discard', card })) discarded[seat].push(card);
       }
     }
-    // discards the clock or the bot made, which the state only counts
+    // discards the clock or the bot made, which the state only counts; a discard taken back is back in hand
     for (const m of S.log) if (m.n > logged && m.kind === 'discard' && !discarded[m.seat].includes(m.card)) discarded[m.seat].push(m.card);
     logged = S.log.length ? S.log[S.log.length - 1].n : 0;
+    for (const s of SEATS) discarded[s] = discarded[s].filter((c) => !S.hands[s].includes(c) && !S.decks[s].includes(c));
     check(S, now, discarded, step);
   }
 }
@@ -166,6 +188,26 @@ describe('random games', () => {
             assert.ok(!('loss' in m), 'how far a move fell short stays on the host');
           }
           for (const m of [v.last, ...v.log]) assert.ok(!m || !('rate' in m || 'grade' in m), 'the log carries no ratings');
+          // a planned move, and a plan that couldn't be made, reach only the player who planned it
+          const own = (k) => (S[k][id] ? { card: S[k][id].card, cell: S[k][id].cell } : null);
+          if (S.phase === 'play' || S.phase === 'opening') assert.deepEqual(v.plan, own('plans'), `seed ${g}, step ${step}: ${id}’s plan`);
+          else assert.equal(v.plan, null);
+          if (S.phase === 'play') assert.deepEqual(v.planGone, own('planGone'), `seed ${g}, step ${step}: ${id}’s dropped plan`);
+          // someone else's planned card is in their hand, so it's nowhere in this view
+          for (const [pid, plan] of Object.entries(S.plans)) {
+            if (pid !== id) assert.ok(!stringsIn(v).some(([k, s]) => k !== 'text' && s === plan.card), `seed ${g}, step ${step}: ${id} saw ${pid}’s planned ${plan.card}`);
+          }
+          assert.ok(!('undo' in v) && !('plans' in v) && !('bankFrom' in v), 'what the host keeps stays on the host');
+          if (v.mayUndo) assert.ok(S.players[id].seat && S.undo.length && S.players[seated(S, SEATS.find((s) => s !== S.players[id].seat))]?.bot, `seed ${g}, step ${step}: Undo only against the bot`);
+          // what the random games reach, for the check after them all
+          if (v.plan) reached.add('plan');
+          if (v.planGone) reached.add('planGone');
+          if (v.banks) reached.add('banks');
+          if (v.line.length) reached.add('line');
+          if (v.streak) reached.add('streak');
+          if (v.daily) reached.add('daily');
+          if (v.mayUndo) reached.add('mayUndo');
+          if ((v.history || []).some((m) => m.planned)) reached.add('planned');
           if (step % 3 === 0) {
             for (const key of Object.keys(state.local)) delete state.local[key];
             if (v.hand?.length && rng() < 0.5) state.local.selected = pick(rng, v.hand);
@@ -185,4 +227,8 @@ describe('random games', () => {
       for (const k of ['grade', 'better', 'why', 'drawOffer', 'nudgeTo', 'tally']) assert.ok(kinds.has(k), `the random games reached a view with ${k}`);
     });
   }
+
+  test('between them, the games reached planned moves, time banks, Undo, the daily deal and winner stays on', () => {
+    for (const k of ['plan', 'planGone', 'planned', 'banks', 'mayUndo', 'daily', 'line', 'streak']) assert.ok(reached.has(k), `no view had ${k}`);
+  });
 });
