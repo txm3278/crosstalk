@@ -5,24 +5,34 @@
 // over, removing a player, the sound switch, rejoining after a reload, taking
 // the room to another game (with a heads-up first, and a way to stay behind),
 // changing your symbol during a game, quick reactions, checking the connection
-// when a phone wakes up, and keeping the host's screen on. Each game's main.js
-// calls startPage() once, then handles its own buttons and forms.
+// when a phone wakes up, keeping the host's screen on, and between games the
+// dock at the foot of the screen: the vote for what to play next, tonight's
+// standings (which the host keeps for the whole room, and takes along to the
+// next game), and the switch for notifications on your turn (also on the first
+// page). Each game's main.js calls startPage() once, then handles its own
+// buttons and forms.
 import * as net from './net.js';
 import { session, load, save, remove, savedName, recentRoom, noteMovedOn } from './storage.js';
 import { setSound, soundOn, unlockAudio } from './sound.js';
 import { toast, showError, setHash, showRejoin, armed, justArmed, inviteLink, canShare, takePastedCodes } from './page.js';
 import { MARKS, MARK_NAMES, cleanMark, savedMark, saveMark } from './profile.js';
-import { GAMES, roomToReopen, reopenable, tokenFor } from './games.js';
+import { GAMES, roomToReopen, reopenable, tokenFor, noteVotes, votesFor } from './games.js';
 import { keepAwake } from './awake.js';
 import { REACTIONS, isReaction } from './chat.js';
 import { announceMessage } from './dom.js';
-import { showHeadsUp, hideHeadsUp, floatReaction, openMarkPicker, closeMarkPicker } from './overlays.js';
+import {
+  showHeadsUp, hideHeadsUp, floatReaction, openMarkPicker, closeMarkPicker, showDock, hideDock, showStandings, closeStandings, standingsOpen,
+} from './overlays.js';
+import { onNoted, playingAs } from './records.js';
+import { ranked, gamesLine, nameKey } from './night.js';
+import { notifySupported, notifyOn, notifyBlocked, switchNotify, notifyFrom, registerWorker } from './notify.js';
 
 /** @type {(s: string) => any} */
 const $ = (s) => document.querySelector(s);
 const NO_LIBRARY = 'The connection library didn’t load. Check your internet connection and reload.';
 // sessionStorage: the room this tab is on its way to, when the host took everyone to another game.
-// { game, room, host (true: create it), name, mark, hostName, at }. Read once, by that game's page.
+// { game, room, host (true: create it), name, mark, hostName, cid (the host's, to reopen its room), night
+// (the host's: tonight's standings, see net.js), at }. Read once, by that game's page.
 const GO_KEY = 'gn-go';
 const GO_FRESH = 60000; // ms: an older note is stale (the tab went somewhere else first)
 // sessionStorage: where the others went, after this tab chose to stay behind, so the first page can still
@@ -51,12 +61,21 @@ export function startPage(o) {
   const { state, render, keys } = o;
   const here = GAMES.find((g) => g.idPrefix === o.idPrefix); // this game, in the site's list
 
+  // Between games (see the dock, below). Here, before anything can draw the page.
+  let votes = {}; // the room's votes for the next game, by game's folder (net.js's 'votes')
+  let myVote = ''; // this player's vote
+  let standings = null; // the night's standings, as the host sent them (net.js's 'night'), while they have a game in them
+  let seen = 0; // results this tab has seen arrive, so a vote put away on one result comes back for the next
+  let shutFor = -1; // … the result whose vote this player put away
+  let arrived = -1; // … the result whose vote slides in: one seen arriving, not one found on joining
+
   function update(patch) {
     const before = state.view;
     if (patch.view) patch = { ...patch, view: o.cleanView(patch.view) };
     Object.assign(state, patch);
     if ('view' in patch) {
       state.viewAt = Date.now();
+      viewChanged(before, state.view);
       o.onView?.(before, state.view);
     }
     if (state.view) hideJoinOthers(true); // in a room again
@@ -65,6 +84,7 @@ export function startPage(o) {
     const cancel = document.getElementById('cancel');
     if (cancel) cancel.hidden = !!state.view || !state.status;
     keepAwake(net.hostingForOthers()); // the host's screen stays on while others play (awake.js)
+    showDockNow();
   }
 
   net.init({
@@ -83,11 +103,19 @@ export function startPage(o) {
     onGoOff: calledOff,
     onGo: follow,
     onReact: reacted,
+    onVotes: votesCame,
+    onNight: standingsCame,
   });
+  // The host adds each finished game to the night's standings as the game's page notes it (records.js).
+  // net.js leaves out results noted on a player's page: the host's page notes the same game.
+  onNoted((r) => net.addResult(r));
+  notifyFrom(o.title);
+  if (notifyOn()) registerWorker(); // ready before the first notification: phones need it to show one
 
   /** Back to the landing page, with nothing left over from the room. */
   function toLanding() {
     closeMarkPicker();
+    closeStandings();
     for (const key in state.local) delete state.local[key];
     setHash('');
     update({ view: null, status: '' });
@@ -194,6 +222,7 @@ export function startPage(o) {
     clearTimeout(soon?.timer);
     moving = soon = stayed = null;
     hideHeadsUp();
+    showDockNow(); // back, if the room is between games
   }
 
   /** Player: no go came in time (the host's page went, say). The heads-up goes, but a choice to stay is kept a while. */
@@ -233,11 +262,16 @@ export function startPage(o) {
           if (late) toast(`The move to ${g.title} is off: this page was paused when it was time to go. Try again.`);
           return;
         }
-        // a moment for the message to leave before this page (and the room with it) goes
-        setTimeout(() => travel(path, room, { host: true, name: host.name || savedName() || 'Host', mark: host.mark, cid: again?.cid }), 400);
+        hideDock(); // going
+        // a moment for the message to leave before this page (and the room with it) goes; the night's
+        // standings go along, for the new room
+        const night = net.nightToCarry();
+        setTimeout(() => travel(path, room, { host: true, name: host.name || savedName() || 'Host', mark: host.mark, cid: again?.cid, night }), 400);
       }, HEADS_UP),
     };
     closeMarkPicker(); // it would keep the heads-up out of reach
+    closeStandings();
+    hideDock(); // where the heads-up goes; back if the move is called off
     showHeadsUp({
       text: again ? `Taking everyone back to ${g.title}, room ${room}` : `Taking everyone to ${g.title}`,
       then: (n) => (n ? `Going in ${seconds(n)}` : 'Going…'),
@@ -268,6 +302,8 @@ export function startPage(o) {
       timer: setTimeout(dropSoon, s.wait + HEADS_UP_LATE),
     };
     closeMarkPicker(); // it would keep the heads-up out of reach
+    closeStandings();
+    hideDock(); // where the heads-up goes; back if the move is called off
     showSoon();
   }
 
@@ -302,7 +338,10 @@ export function startPage(o) {
     if (!g || g === here) return;
     const stay = choseToStay(go);
     dropMove();
-    if (!stay) return travel(go.game, go.room, { host: false, name: go.name, mark: go.mark, hostName: go.host });
+    if (!stay) {
+      hideDock(); // going
+      return travel(go.game, go.room, { host: false, name: go.name, mark: go.mark, hostName: go.host });
+    }
     // Staying: the room here goes with its host, so this page goes back to its first page, with a way
     // to join the others later (after a reload too), ready to press. The code box no longer means a room.
     noteMovedOn(keys, load(session, keys.me));
@@ -374,6 +413,7 @@ export function startPage(o) {
       // which another tab may have changed during the heads-up. Opening it afresh would wipe its saved game.
       if (go.cid && reopenable(keys, go.room, go.cid)) net.host({ cid: go.cid, name, mark, room: null, host: true }, go.room, true);
       else net.host({ cid: net.newPlayerId(), name, mark, room: null, host: true }, go.room, false);
+      net.carryNight(go.night); // the night so far, from the room everyone came from (net.js checks it)
     } else {
       net.join({ cid: tokenFor(keys, go.room, name) || net.newPlayerId(), name, mark, room: null, host: false }, go.room, true, o.clean(go.hostName, 20) || 'the host');
     }
@@ -463,6 +503,146 @@ export function startPage(o) {
       },
     });
   }
+
+  // ---------------------------------------------------------------- between games: the dock
+
+  // The dock sits at the foot of the screen between games (overlays.js), for everyone, host or not. On a
+  // game's result it asks "What next?": each player taps the game they'd like, this one being "Same
+  // again", and the host sees the count beside the "Play something else" buttons (moveRoomBox in
+  // games.js). Once the night has a game in it, it has a button for tonight's standings, which the host
+  // keeps for the whole room (net.js); and where there are notifications, the switch for them. During a
+  // game it's away, and so is it while the heads-up before a move is up.
+
+  const between = (V) => !!V && (V.phase === 'lobby' || V.phase === 'over');
+  const nameIn = (V) => V?.players?.[V.me]?.name || '';
+  const titleOf = (path) => GAMES.find((g) => g.path === path)?.title || path;
+
+  /** A new view (null on leaving): who this player is in it, for the results noted (records.js), and what it means for the vote. */
+  function viewChanged(before, V) {
+    playingAs(nameIn(V));
+    if (V?.phase === 'over' && before && before.room === V.room && before.phase !== 'over') arrived = ++seen;
+    if (myVote && !between(V)) {
+      // a game started, or the page left the room: the vote is over, and the next starts afresh
+      myVote = '';
+      net.vote('');
+    }
+    if (V) return;
+    votes = {};
+    noteVotes(votes);
+    standings = null;
+    closeStandings();
+  }
+
+  /** Shows the dock as things are now, or takes it away. */
+  function showDockNow() {
+    const V = state.view;
+    if (!between(V) || moving || soon) return hideDock();
+    const vote = V.phase === 'over' && here
+      ? {
+        options: [here, ...GAMES.filter((g) => g !== here)].map((g) => ({
+          game: g.path, label: g === here ? 'Same again' : g.title, count: votesFor(votes, g.path), mine: myVote === g.path,
+        })),
+        open: shutFor !== seen,
+        arrived: arrived === seen,
+      }
+      : null;
+    const notify = notifySupported() ? { on: notifyOn() } : null;
+    if (!vote && !standings && !notify) return hideDock();
+    showDock({
+      vote,
+      standings: !!standings,
+      notify,
+      onVote: castVote,
+      onVoteOpen(open) {
+        shutFor = open ? -1 : seen;
+        showDockNow();
+      },
+      onStandings: openStandings,
+      onNotify: toggleNotify,
+    });
+    if (vote?.open) arrived = -1; // it slid in once: shown again (after a heads-up that was called off), it's just there
+  }
+
+  /** This player taps a game in "What next?": their vote, or, tapped again, no vote. */
+  function castVote(game) {
+    myVote = myVote === game ? '' : game;
+    net.vote(myVote);
+    showDockNow();
+  }
+
+  /** The room's votes for the next game changed: the dock's buttons, and the host's "Play something else" box. */
+  function votesCame(v) {
+    votes = v;
+    noteVotes(v);
+    if (state.view && state.view.host === state.view.me) render(); // only the host's screen has the box
+    showDockNow();
+  }
+
+  /** The night's standings changed, or arrived. */
+  function standingsCame(s) {
+    standings = s && s.rows.length ? s : null;
+    if (!standings) closeStandings();
+    else if (standingsOpen()) showStandings(standingsModel(), { open: false });
+    showDockNow();
+  }
+
+  function standingsModel() {
+    const me = nameKey(nameIn(state.view));
+    return {
+      line: gamesLine(standings.games, titleOf),
+      rows: ranked(standings.rows).map((r) => ({ ...r, you: !!me && nameKey(r.name) === me })),
+      note: 'The host’s page keeps this for the whole room, from game to game. Games against the practice bot aren’t in it.',
+    };
+  }
+
+  function openStandings() {
+    if (standings) showStandings(standingsModel());
+  }
+
+  // ---------------------------------------------------------------- notifications on your turn
+
+  let showNotifySwitch = () => {}; // brings the first page's switch up to date
+
+  /**
+   * Switches notifications on your turn on or off (notify.js), from either switch: the first page's, or
+   * the dock's. Switching on is when the browser asks for permission, so it's only ever this click.
+   */
+  async function toggleNotify() {
+    const was = notifyOn();
+    const got = await switchNotify(!was);
+    if (got === 'on') toast('You’ll get a notification when it’s your turn and this page is out of sight.');
+    else if (got === 'off') toast('Notifications are off.');
+    else if (got === 'blocked') toast('Your browser blocks notifications from this site. To get them, allow them in its settings for this page.');
+    else if (got === 'dismissed') toast('Notifications are still off. To get them, say yes when your browser asks.');
+    showNotifySwitch();
+    showDockNow();
+  }
+
+  /** Adds the switch for notifications on your turn under the symbol picker, where the browser has notifications. */
+  function addNotifySwitch() {
+    if (!notifySupported()) return;
+    const after = $('#enter .marks') || $('#name')?.closest('.field');
+    if (!after) return;
+    const box = document.createElement('div');
+    box.className = 'notifyme';
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn ghost sm';
+    b.id = 'notifyme';
+    b.textContent = '🔔 Notify me on my turn';
+    const hint = document.createElement('small');
+    hint.className = 'mute';
+    box.append(b, ' ', hint);
+    after.after(box);
+    const show = () => {
+      b.setAttribute('aria-pressed', String(notifyOn()));
+      hint.textContent = notifyBlocked() ? 'Your browser blocks notifications from this site.' : 'when this page is out of sight, behind another app';
+    };
+    b.addEventListener('click', toggleNotify);
+    show();
+    showNotifySwitch = show;
+  }
+  addNotifySwitch();
 
   // ---------------------------------------------------------------- two-click confirms
 

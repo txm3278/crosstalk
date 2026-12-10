@@ -25,12 +25,12 @@
 //
 // Messages
 //   player → host:  { t: 'hello', cid, name, mark, b } | { t: 'act', a } | { t: 'ping' } | { t: 'bye' }
-//                   | { t: 'handoff-ok', n } | { t: 'mark', mark } | { t: 'react', e }
+//                   | { t: 'handoff-ok', n } | { t: 'mark', mark } | { t: 'react', e } | { t: 'vote', g }
 //   host → player:  { t: 'state', v, b } | { t: 'err', msg } | { t: 'pong' } | { t: 'kicked' } | { t: 'full' }
 //                   | { t: 'replaced' } | { t: 'outdated', who } | { t: 'handoff', s, n, at, b }
 //                   | { t: 'handoff-go', n } | { t: 'handoff-cancel', n } | { t: 'moving', name }
 //                   | { t: 'go-soon', game, room, name, wait } | { t: 'go-off' } | { t: 'go', game, room, name }
-//                   | { t: 'react', e, from, name, mark }
+//                   | { t: 'react', e, from, name, mark } | { t: 'votes', v } | { t: 'night', n }
 //
 // A hello's mark is the symbol the player picked (profile.js). The host keeps
 // it on their player record only if it's one the site offers, so a game can
@@ -47,6 +47,23 @@
 // teams and the watchers, in Crosstalk), and nothing of it is saved. The host
 // passes on at most REACT_MAX from each player in REACT_WINDOW ms, and each
 // page holds back its own past that (react() says how long until the next).
+//
+// Votes for what's next: between games (see Moving on), each player can say which game they'd like
+// to play next ('vote', g being a game's folder, such as 'outrank/', this game's own for "same
+// again", or '' to take it back). The host keeps one vote per player, counts the votes of those
+// online, and sends everyone the count for each game ('votes', v: { folder: count }) when it
+// changes, at most once every VOTES_EVERY ms, and to each player as they connect. A game starting
+// clears them. They're never saved: a player's page sends its vote again whenever it connects, so a
+// reload or a hand-off keeps it. The host only decides; the votes are there for it to see.
+//
+// The night's standings: one table for the whole evening, across every game the room plays
+// (night.js). The host keeps it with the game, as S.night (net.js's, like S.secrets, and never in a
+// view), so it's saved with the room and goes with the game on a hand-off. The page adds each
+// finished game to it as it notes the result (addResult; games against the practice bot stay out),
+// and the host sends everyone the table ('night', n: { games, rows }) when it changes, and to each
+// player as they connect. When the room moves to another game, the host's page takes the table
+// along and carryNight() puts it in the new room (setup.js). A table whose last game is more than
+// NIGHT_GAP old (records.js) is another night's, and goes.
 //
 // Moving on: between games (the game's phase is 'lobby' or 'over'), the host
 // can take everyone to a room in another game (moveRoom). First each player
@@ -111,12 +128,15 @@
 //   onGoOff()                     … and has called it off
 //   onGo({ game, room, host, name, mark })  the host is taking everyone to another game now
 //   onReact({ e, from, name, mark })        someone in the room sent a reaction
+//   onVotes({ folder: count })    the room's votes for the next game changed (see Votes for what's next)
+//   onNight({ games, rows } | null)  the night's standings changed, or arrived (null: no game in them yet)
 /* global Peer */
 /** @import { GameModule, Keys, Me, Handlers, PlayerMsg, HostMsg } from './types.d.ts' */
 import { session, local, load, save, remove, removeAllStartingWith, notePlace, forgetPlace } from './storage.js';
 import { BUILD } from './version.js';
 import { cleanMark } from './profile.js';
 import { isReaction } from './chat.js';
+import { addToNight, cleanNight, cleanStandings, standingsOf } from './night.js';
 
 let PREFIX = ''; // PeerJS ids are global, so each game namespaces its own, e.g. 'crosstalk-v1-'
 /** @type {GameModule} */
@@ -170,6 +190,9 @@ export const REACT_MAX = 4;
 // past that still counts, and goes out with the next views (at the latest when MARK_WINDOW is up).
 const MARK_WINDOW = 10000;
 const MARK_MAX = 4;
+const VOTES_EVERY = 250; // the host sends the count of votes at most this often, however fast they come
+const GAME_PATH = /^[a-z]{1,30}\/$/; // a game's folder, as setup.js names games: 'outrank/'
+const VOTES_MAX = 99; // what a page believes of one game's count, whatever the host says
 const HOST_GONE_AFTER = 20000; // a host missing this long has probably closed their page
 const LEAVE_WAIT = 15000; // a host leaving with nobody connected waits this long for someone to hand the game to
 const BACK_SOON = 60000; // a player who dropped this recently is likely to reconnect
@@ -182,7 +205,9 @@ const BLOCKED_HINT = 'Some office and school networks block direct connections; 
 const HOST_TIP = 'You’re hosting: this tab runs the game, so keep it open. To go, use Leave and the game moves to another player.';
 
 /** @type {Handlers} */
-const ui = { onUpdate() {}, onError() {}, onFail() {}, onRoom() {}, onLeft() {}, onGoSoon() {}, onGoOff() {}, onGo() {}, onReact() {} };
+const ui = {
+  onUpdate() {}, onError() {}, onFail() {}, onRoom() {}, onLeft() {}, onGoSoon() {}, onGoOff() {}, onGo() {}, onReact() {}, onVotes() {}, onNight() {},
+};
 
 /** @type {Me | null} */
 let me = null; // { cid (secret token), name, mark, room, host }
@@ -225,6 +250,10 @@ const markTimes = new Map(); // host: player id → when the host last sent view
 let markTimer = null; // host: sends the views held back by the limit on symbol changes
 const myReacts = []; // when this page last sent reactions, so it holds back the ones the host would drop
 let arriving = false; // player: joining a room that moved here, and not in it yet (no view from it so far)
+const votes = new Map(); // host: player id → the game they'd like next (see Votes for what's next)
+let votesSent = '{}'; // host: the count of votes as last sent, as JSON
+let votesTimer = null; // host: sends the count, a moment after the votes change
+let myVote = ''; // this tab's vote for the next game, sent again whenever it connects
 const ROOM_GONE = 'That room isn’t open any more.';
 
 const rnd = (n) => Math.floor(Math.random() * n);
@@ -324,6 +353,10 @@ function teardown() {
   markTimes.clear();
   clearTimeout(markTimer);
   markTimer = null;
+  votes.clear();
+  clearTimeout(votesTimer);
+  votesTimer = null;
+  votesSent = '{}';
   try {
     if (peer) peer.destroy();
   } catch {
@@ -351,11 +384,11 @@ export function host(player, room, resume, given = null) {
   teardown();
   const g = gen;
   me = player;
-  S = given ? G.normalizeState(given) : null;
+  S = given ? normalize(given) : null;
   if (resume && !S) {
     const saved = load(local, KEYS.host(room));
     if (saved && saved.v === G.STATE_VERSION && saved.room === room) {
-      S = G.normalizeState(saved);
+      S = normalize(saved);
       // Nobody could play while the room was closed, so its clocks stood still: a turn's time left is as it was.
       const openAt = Number(load(local, KEYS.hostOpen(room)));
       const closedFor = openAt > 0 ? Date.now() - openAt : 0;
@@ -393,6 +426,8 @@ export function host(player, room, resume, given = null) {
   ui.onRoom(S.room);
   status('Opening your room…');
   commit();
+  ui.onNight(standingsOf(S.night));
+  if (myVote) castVote(id, myVote); // this page's vote from before (a hand-off brought the game here)
 
   let tries = 0;
   const open = () => {
@@ -450,6 +485,17 @@ export function host(player, room, resume, given = null) {
   open();
 }
 
+/**
+ * A saved or handed-over game, as the game reads it, with the night's standings checked (and dropped if
+ * they're another night's): they're net.js's part of the state, which the game's normalizeState needn't know.
+ */
+function normalize(s) {
+  const night = cleanNight(s.night);
+  const out = G.normalizeState(s);
+  out.night = night;
+  return out;
+}
+
 /** Host: notes that this page has the room open now (see host: a closed room's clocks stand still). */
 function noteOpen() {
   save(local, KEYS.hostOpen(S.room), Date.now());
@@ -481,6 +527,9 @@ function commit() {
     callOffMove();
     ui.onGoOff();
   }
+  if (!S) return; // the page left the room as it drew the view
+  if (!betweenGames(S)) votes.clear(); // a game started: the next "what next?" starts afresh
+  if (JSON.stringify(voteCount()) !== votesSent) sendVotesSoon(); // someone with a vote came or went, say
 }
 
 /** When the round timer is running, enforce it when it runs out. */
@@ -549,6 +598,7 @@ function onHostMessage(c, m) {
     return;
   }
   if (m.t === 'react') return passOnReaction(id, m.e);
+  if (m.t === 'vote') return castVote(id, m.g);
   if (m.t === 'act') {
     if (handoff) return tell(c, { t: 'err', msg: 'The host is changing. Try again in a moment.' });
     if (!has(S.players, id)) return tell(c, { t: 'kicked' });
@@ -616,6 +666,10 @@ function hello(c, m) {
   commit();
   // arriving while the room is about to move: the same heads-up as everyone, with the time that's left
   if (moveSoon) tell(c, { t: 'go-soon', game: moveSoon.game, room: moveSoon.room, name: moveSoon.name, wait: Math.max(0, moveSoon.until - Date.now()) });
+  // what's next, and the night so far, as everyone else has them
+  const count = voteCount();
+  if (Object.keys(count).length) tell(c, { t: 'votes', v: count });
+  if (standingsOf(S.night)) tell(c, { t: 'night', n: standingsOf(S.night) });
   if (leaveWait) handOff(id, true); // we were only waiting for someone to take the game
 }
 
@@ -644,6 +698,89 @@ function passOnReaction(id, e) {
   const mark = cleanMark(S.players[id].mark);
   for (const c of conns.values()) if (c.open) tell(c, { t: 'react', e, from: id, name, mark });
   ui.onReact({ e, from: id, name, mark });
+}
+
+// ---------------------------------------------------------------- votes for what's next, and the night's standings
+
+/** Host: notes a player's vote for the next game (see Votes for what's next): a game's folder, or anything else to take it back. */
+function castVote(id, g) {
+  if (!S || handoff || !betweenGames(S) || !has(S.players, id)) return;
+  if (typeof g === 'string' && GAME_PATH.test(g)) votes.set(id, g);
+  else votes.delete(id);
+  sendVotesSoon();
+}
+
+/** Host: the votes of the players online, counted for each game, in the order of the games' names. */
+function voteCount() {
+  /** @type {Record<string, number>} */
+  const count = {};
+  for (const [id, g] of [...votes].sort((a, b) => (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0))) {
+    if (S?.players[id]?.online) count[g] = (count[g] || 0) + 1;
+  }
+  return count;
+}
+
+/** Host: sends everyone the count of votes in a moment, with any others that come in meanwhile. */
+function sendVotesSoon() {
+  if (votesTimer) return;
+  const g = gen;
+  votesTimer = setTimeout(() => {
+    votesTimer = null;
+    if (g !== gen || !S || handoff) return;
+    const count = voteCount();
+    const json = JSON.stringify(count);
+    if (json === votesSent) return;
+    votesSent = json;
+    for (const c of conns.values()) if (c.open) tell(c, { t: 'votes', v: count });
+    ui.onVotes(count);
+  }, VOTES_EVERY);
+}
+
+/**
+ * Says which game this player would like to play next (see Votes for what's next): `game` is its folder,
+ * or '' to take the vote back. The page sends it again whenever it connects, until it's taken back.
+ */
+export function vote(game) {
+  if (!me) return;
+  myVote = typeof game === 'string' && GAME_PATH.test(game) ? game : '';
+  if (me.host) castVote(myId(), myVote);
+  else if (hostConn && hostConn.open) tell(hostConn, { t: 'vote', g: myVote });
+}
+
+/** Host: saves the night's standings with the game and sends them to everyone, this page included. */
+function shareNight() {
+  if (claimed) save(local, KEYS.host(S.room), S); // until then, another tab may hold the room (see commit)
+  const n = standingsOf(S.night);
+  for (const c of conns.values()) if (c.open) tell(c, { t: 'night', n });
+  ui.onNight(n);
+}
+
+/**
+ * Host: adds a finished game to the night's standings (records.js's result, as the page notes it), unless
+ * it's a game against the practice bot or one counted already. Returns whether it was added.
+ * @param {import('./records.js').Result} r
+ */
+export function addResult(r) {
+  if (!me || !me.host || !S || handoff) return false;
+  const next = addToNight(S.night, r, Date.now());
+  if (!next) return false;
+  S.night = next;
+  shareNight();
+  return true;
+}
+
+/** Host: the night's standings as this page keeps them, to take along when the room moves (setup.js), or null. */
+export const nightToCarry = () => (me && me.host && S && S.night) || null;
+
+/**
+ * Host: puts in this room the night's standings brought from the room the players came from (setup.js,
+ * when the room moved here), in place of any this room had from earlier: those are in them already.
+ */
+export function carryNight(night) {
+  const n = cleanNight(night);
+  if (!n || !me || !me.host || !S || handoff) return;
+  S.night = n;
+  shareNight();
 }
 
 /** Takes a player out of the room. Their token goes too: if they come back, they're someone new. */
@@ -978,6 +1115,7 @@ function connectToHost() {
     lastHeard = Date.now();
     pingAt = 0;
     tell(c, { t: 'hello', cid: me.cid, name: me.name, mark: cleanMark(me.mark), b: BUILD });
+    if (myVote) tell(c, { t: 'vote', g: myVote }); // a host that's new, or reloaded, hasn't heard it
   });
   c.on('data', (/** @type {HostMsg} */ m) => {
     if (g !== gen || c !== hostConn) return;
@@ -1010,6 +1148,7 @@ function connectToHost() {
       // this player connected again from another tab: that one carries on
       teardown();
       me = null;
+      myVote = '';
       ui.onLeft();
       ui.onFail('You’re in this room in another tab, so this one has stepped out.');
     } else if (m.t === 'handoff') offered(c, m);
@@ -1023,7 +1162,7 @@ function connectToHost() {
       status(`${movingTo || 'Someone else'} is taking over as host…`);
     } else if (m.t === 'go' || m.t === 'go-soon') {
       // the host is taking everyone to another game: the page decides whether to follow (a game it knows)
-      const game = typeof m.game === 'string' && /^[a-z]{1,30}\/$/.test(m.game) ? m.game : '';
+      const game = typeof m.game === 'string' && GAME_PATH.test(m.game) ? m.game : '';
       const room = typeof m.room === 'string' && /^[A-Z]{5}$/.test(m.room) ? m.room : '';
       if (!game || !room) return;
       if (m.t === 'go') ui.onGo({ game, room, host: clean(m.name, 20), name: me.name, mark: cleanMark(me.mark) });
@@ -1035,7 +1174,8 @@ function connectToHost() {
     else if (m.t === 'react') {
       if (!isReaction(m.e) || typeof m.from !== 'string') return;
       ui.onReact({ e: m.e, from: m.from.slice(0, 40), name: clean(m.name, 20) || 'Someone', mark: cleanMark(m.mark) });
-    }
+    } else if (m.t === 'votes') ui.onVotes(cleanVotes(m.v));
+    else if (m.t === 'night') ui.onNight(cleanStandings(m.n));
   });
   c.on('close', () => {
     clearTimeout(timeout);
@@ -1051,6 +1191,15 @@ function connectToHost() {
     }
   });
   c.on('error', () => {});
+}
+
+/** The count of votes from a host, as this page believes it: games' folders only, and whole counts of a sensible size. */
+function cleanVotes(v) {
+  /** @type {Record<string, number>} */
+  const count = {};
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return count;
+  for (const [g, n] of Object.entries(v).slice(0, 20)) if (GAME_PATH.test(g) && Number.isInteger(n) && n > 0) count[g] = Math.min(n, VOTES_MAX);
+  return count;
 }
 
 /**
@@ -1180,6 +1329,7 @@ export function cancel() {
   if (!me) return;
   teardown();
   me = null;
+  myVote = '';
   remove(session, KEYS.me);
   ui.onLeft();
 }
@@ -1193,6 +1343,7 @@ export function stepOut() {
   if (!me) return;
   teardown();
   me = null;
+  myVote = '';
   remove(session, KEYS.me);
 }
 
@@ -1215,6 +1366,7 @@ export function leave() {
   teardown();
   if (me?.room) forgetPlace(KEYS, me.room); // back in this room later, this tab is someone new
   me = null;
+  myVote = '';
   remove(session, KEYS.me);
   remove(local, KEYS.last);
   ui.onLeft();

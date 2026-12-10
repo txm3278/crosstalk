@@ -44,6 +44,11 @@ export default [
     languageOptions: { globals: { ...globals.browser } },
   },
   {
+    // The service worker, for notifications on phones (common/notify.js)
+    files: ['sw.js'],
+    languageOptions: { sourceType: 'script', globals: { ...globals.serviceworker } },
+  },
+  {
     // Rules must stay pure: no DOM, no network, no storage. They run in Node tests and on the host.
     files: ['*/js/rules.js', '*/js/words.js'],
     languageOptions: { globals: { ...globals.es2024 } },
