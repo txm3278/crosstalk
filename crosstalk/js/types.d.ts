@@ -26,6 +26,8 @@ export interface TeamView {
   // who writes the team's clues next round, as things stand: whoever has gone longest without, skipping anyone away
   // (or whose page has been out of sight a while); null when no round is to come
   next: string | null;
+  // who it'll be later without a new view, as pages out of sight pass that while: from ms after the view came, it's id (soonest first)
+  nextLater: { ms: number; id: string }[];
   words: string[] | null; // your own team's, or both once the game is over (or for someone the host lets see everything)
   code: Code | null; // only for the encryptor (and anyone seeing everything), while clues are written and guessed
   clues: string[] | null;

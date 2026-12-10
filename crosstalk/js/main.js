@@ -4,7 +4,7 @@
 import * as net from '../../common/net.js';
 import * as rules from './rules.js';
 import { state, render, clockText, clueWarning, cleanView, recapText, chatTab, pageTitle, resultRecord, resultAgain, notedBefore, pickAction, guessKey, forgetOldClues,
-  cluesWritten, replayTo, cardContent, backNote } from './ui.js';
+  cluesWritten, replayTo, cardContent, backNote, nextChanges } from './ui.js';
 import { clean, clueProblem, TIMEOUT_CLUE, TEAMS } from './rules.js';
 import { makeCardFile, shareFile } from './card.js';
 import { toast, copyText, armed } from '../../common/page.js';
@@ -40,9 +40,10 @@ const { confirmThen } = startPage({
     // Each device counts down on its own clock from "ms left" in the view.
     state.deadlineAt = v && v.deadlineIn != null ? Date.now() + v.deadlineIn : null;
     // Waits the host counts: an encryptor's to decode alone, a teammate's to take over from an encryptor
-    // who dropped out, the host's to settle a tiebreak. Redraw as each is over, since the host sends nothing then.
+    // who dropped out, the host's to settle a tiebreak, and until someone out of sight is skipped as next to
+    // write a team's clues (nextLater). Redraw as each is over, since the host sends nothing then.
     const mine = v?.myTeam ? v.teams[v.myTeam] : null;
-    const waits = v ? [mine?.soloIn, mine?.takeoverIn, ...TEAMS.map((t) => v.teams[t]?.awayIn)] : [];
+    const waits = v ? [mine?.soloIn, mine?.takeoverIn, ...TEAMS.flatMap((t) => [v.teams[t]?.awayIn, ...nextChanges(v.teams[t]).map((x) => x.ms)])] : [];
     for (const w of waits) if (w > 0) setTimeout(() => state.view === v && render(), w + 50);
     soundsFor(before, v);
     readOutChat(before, v);
