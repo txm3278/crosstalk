@@ -47,7 +47,8 @@ export interface TeamView {
   nudges: number; // nudges sent to this round's encryptor
   nudgeBy: string | null; // who sent the last one
   written: number; // while clues are written: how many of the three the encryptor has written so far (only the count)
-  named: (NameScore & { guess: string[]; by: string | null; skip?: boolean }) | null; // after a game: the team's go at naming the other team's words
+  // after a game: the team's go at naming the other team's words; missed: nobody on the team was here (by: null), or the host showed the words without waiting (by: the host)
+  named: (NameScore & { guess: string[]; by: string | null; skip?: boolean; missed?: boolean }) | null;
 }
 export interface View {
   room: string;

@@ -7,7 +7,7 @@ import { state, render, clockText, clueWarning, cleanView, recapText, chatTab, p
   cluesWritten, replayTo, cardContent } from './ui.js';
 import { clean, clueProblem, TIMEOUT_CLUE, TEAMS } from './rules.js';
 import { makeCardFile, shareFile } from './card.js';
-import { toast, copyText } from '../../common/page.js';
+import { toast, copyText, armed } from '../../common/page.js';
 import { startPage } from '../../common/setup.js';
 import { announceMessage } from '../../common/dom.js';
 import { getAttention, setTitle } from '../../common/attention.js';
@@ -326,6 +326,7 @@ document.addEventListener('click', (e) => {
     else net.send({ type: 'captains', a: state.local.capA, b: state.local.capB });
   } else if (a === 'choose') net.send({ type: 'choose', id: b.dataset.id });
   else if (a === 'nameskip') confirmThen('nameskip', () => net.send({ type: 'name', skip: true }));
+  else if (a === 'showwords') confirmThen('showwords:' + b.dataset.team, () => net.send({ type: 'showwords', team: b.dataset.team }));
   else if (a === 'replay' && state.view) {
     replayTo(state.view, state.local, { op: b.dataset.op, i: +b.dataset.i || 0 });
     render();
@@ -376,8 +377,10 @@ document.addEventListener('submit', (e) => {
   } else if (f.id === 'tbform') {
     net.send({ type: 'tb', words: [0, 1, 2, 3].map((i) => $('#tb' + i).value) });
   } else if (f.id === 'nameform') {
-    // after the game, the team's one go at naming the other team's words
-    net.send({ type: 'name', words: [0, 1, 2, 3].map((i) => $('#nm' + i).value) });
+    // After the game, the team's one go at naming the other team's words. It can't be taken back, and Enter in
+    // a box sends the form, so the first press asks "Sure?" and the second sends what the boxes hold then.
+    if (!armed(state.local.arm, 'namelock')) toast('One go for your whole team. Press Enter or Lock in again to send your guesses.');
+    confirmThen('namelock', () => net.send({ type: 'name', words: [0, 1, 2, 3].map((i) => $('#nm' + i).value) }));
   }
 });
 

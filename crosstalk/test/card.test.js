@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import '../../common/testing/dom-stub.js';
 import { newGame, addPlayer, act, viewFor, members, TEAMS, OPP } from '../js/rules.js';
 import { cleanView, cardContent } from '../js/ui.js';
-import { cardLayout, fitText, wrapText, CARD_WIDTH, CARD_FONTS } from '../js/card.js';
+import { cardLayout, fitText, wrapText, shrinkFont, namesList, CARD_WIDTH, CARD_FONTS } from '../js/card.js';
 
 /** Text about as wide as a canvas would draw it: each character a little over half the font's size. */
 const measure = (text, font) => [...text].length * +/(\d+)px/.exec(font)[1] * 0.56;
@@ -91,6 +91,38 @@ describe('the picture of the result', () => {
     assert.equal(reason.length, 3, 'the reason takes three lines at most');
     assert.match(reason[2], /…$/);
     for (const op of layout.ops) if (op.type === 'text') assert.ok(measure(op.text, op.font) <= op.max + 0.5, op.text);
+  });
+
+  test('a long word shrinks to fit whole, and a long list of players ends “and 3 more”', () => {
+    const S = finished();
+    for (const id of ['h', 'p2']) assert.equal(act(S, id, { type: 'name', skip: true }), null);
+    S.teams.A.words = ['Internationalisation', 'Moon', 'Star', 'Comet'];
+    const c = cardContent(look(S, 'h'));
+    c.teams[1].players = Array.from({ length: 12 }, (_, i) => `Player${i + 1}`);
+    const layout = cardLayout(c, measure);
+    const ops = layout.ops.flatMap((op) => (op.type === 'text' ? [op] : []));
+    const word = ops.find((op) => op.text === 'INTERNATIONALISATION');
+    assert.ok(word, 'the whole word, not cut short');
+    const size = +/(\d+)px/.exec(word.font)[1];
+    assert.ok(size < 30 && size >= 16, word.font);
+    assert.ok(measure(word.text, word.font) <= word.max + 0.5);
+    assert.equal(ops.find((op) => op.text === 'MOON')?.font, CARD_FONTS.word, 'a short word keeps its size');
+    const names = ops.filter((op) => op.font === CARD_FONTS.small && /Player/.test(op.text)).map((op) => op.text);
+    assert.ok(names.length <= 3, 'three lines at most');
+    assert.match(names.at(-1), /Player\d+ and \d+ more$/);
+    assert.ok(names.every((s) => !s.includes('…')), 'no name cut short');
+    const shown = names.join(' ').match(/Player\d+/g).length, more = +/and (\d+) more$/.exec(names.at(-1))[1];
+    assert.equal(shown + more, 12, 'everyone is counted');
+  });
+
+  test('names that fit are listed in full; a font is only made smaller when it must be', () => {
+    const font = '400 10px x';
+    assert.equal(namesList(['Pat', 'Sam'], font, 100, measure, 1), 'Pat, Sam');
+    assert.equal(namesList(['Pat', 'Sam', 'Jo', 'Alex'], font, 80, measure, 1), 'Pat and 3 more');
+    assert.equal(namesList(['Pat', 'Sam', 'Jo', 'Alex'], font, 30, measure, 1), '4 players', 'not even one name fits');
+    assert.equal(shrinkFont('short', font, 100, measure, 6), font);
+    assert.equal(shrinkFont('a much longer line', font, 70, measure, 6), '400 6px x');
+    assert.equal(shrinkFont('a much longer line', font, 10, measure, 6), '400 6px x', 'no smaller than the least');
   });
 
   test('text is cut with an ellipsis and wrapped at spaces', () => {

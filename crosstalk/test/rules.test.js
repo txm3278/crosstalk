@@ -1753,6 +1753,57 @@ describe('naming their words after the game', () => {
     assert.equal(S.teams.B.named, null);
   });
 
+  test('a team with nobody here misses its go, so the other team’s words don’t stay hidden for good', () => {
+    const S = won();
+    for (const id of ['p2', 'p4']) ok(S, id, { type: 'away', away: true });
+    assert.equal(S.teams.B.named?.missed, true, 'Cobalt is all away: it misses its go at once');
+    assert.equal(S.teams.B.named.by, null);
+    assert.equal(S.teams.B.named.n, 0);
+    assert.deepEqual(viewFor(S, 'w').teams.A.words, S.teams.A.words, 'Coral’s words are out');
+    assert.equal(viewFor(S, 'w').teams.B.words, null, 'Cobalt’s wait for Coral’s go');
+    ok(S, 'p2', { type: 'away', away: false });
+    refused(S, 'p2', { type: 'name', words: ['a', '', '', ''] }); // too late
+    assert.equal(S.teams.A.named, null, 'Coral, who are here, still have theirs');
+  });
+
+  test('a team that has all dropped out misses its go once they’ve been gone a while, without anyone doing anything', () => {
+    const S = won();
+    const now = Date.now();
+    for (const id of ['p2', 'p4']) Object.assign(S.players[id], { online: false, offlineAt: now });
+    // the network code marks them offline and sends everyone new views: no action
+    const v = viewFor(S, 'w', now + 1000);
+    assert.equal(v.teams.A.words, null, 'a blip, or a host reload, doesn’t count');
+    assert.equal(S.deadline, now + TAKEOVER_AFTER, 'the host looks again when the wait is over');
+    assert.equal(v.deadlineIn, null, 'which isn’t a clock anyone sees');
+    assert.equal(expire(S, now + TAKEOVER_AFTER - 1), false);
+    assert.equal(expire(S, now + TAKEOVER_AFTER), true);
+    assert.equal(S.teams.B.named?.missed, true);
+    assert.deepEqual(viewFor(S, 'w', now + TAKEOVER_AFTER).teams.A.words, S.teams.A.words);
+    // someone who comes back in time keeps their team's go
+    const T = won();
+    for (const id of ['p2', 'p4']) Object.assign(T.players[id], { online: false, offlineAt: now });
+    viewFor(T, 'h', now);
+    Object.assign(T.players.p4, { online: true, offlineAt: undefined });
+    assert.equal(expire(T, now + TAKEOVER_AFTER), false);
+    assert.equal(T.teams.B.named, null);
+    ok(T, 'p4', { type: 'name', words: ['a', '', '', ''] });
+  });
+
+  test('the host can show a team’s words without waiting, and the other team misses its go', () => {
+    const S = won();
+    refused(S, 'p2', { type: 'showwords', team: 'A' });
+    refused(S, 'h', { type: 'showwords', team: 'X' });
+    refused(started(), 'h', { type: 'showwords', team: 'A' });
+    ok(S, 'h', { type: 'showwords', team: 'A' });
+    const no = [false, false, false, false];
+    assert.deepEqual(S.teams.B.named, { guess: ['', '', '', ''], by: 'h', m: no, typo: no, n: 0, skip: true, missed: true });
+    assert.deepEqual(viewFor(S, 'w').teams.A.words, S.teams.A.words);
+    assert.equal(viewFor(S, 'w').teams.B.words, null, 'Cobalt’s stay hidden until Coral has had its go');
+    refused(S, 'p2', { type: 'name', words: ['a', '', '', ''] });
+    ok(S, 'h', { type: 'showwords', team: 'A' }); // again: nothing more to do
+    assert.equal(S.teams.B.named.by, 'h');
+  });
+
   test('older saves have nobody’s go at naming yet, and nothing written', () => {
     const S = won();
     for (const t of ['A', 'B']) {
@@ -1818,15 +1869,23 @@ describe('be right back', () => {
     assert.equal(S.teams.A.written, 0);
   });
 
-  test('with nobody else here, the job stays theirs, and the first teammate back takes it over', () => {
+  test('with nobody else here, the job stays theirs; a teammate who comes back can take it over, but isn’t made to', () => {
     const S = started();
     const enc = S.teams.A.enc, mate = guesser(S, 'A');
     ok(S, mate, { type: 'away', away: true });
     ok(S, enc, { type: 'away', away: true });
     assert.equal(S.teams.A.enc, enc, 'nobody to hand it to');
     refused(S, enc, { type: 'pass' });
+    assert.equal(act(S, mate, { type: 'takeover' }), 'Tap “I’m back” first.', 'not while away themselves');
+    assert.equal(S.teams.A.enc, enc);
+    const code = S.teams.A.code;
     ok(S, mate, { type: 'away', away: false });
+    assert.equal(S.teams.A.enc, enc, 'coming back doesn’t make them the encryptor');
+    assert.equal(S.teams.A.code, code, 'nor deal a new code');
+    assert.equal(viewFor(S, mate).teams.A.takeoverIn, 0, 'they’re offered it at once');
+    ok(S, mate, { type: 'takeover' });
     assert.equal(S.teams.A.enc, mate);
+    assert.equal(S.teams.A.used.length, 2, 'with a fresh code');
     ok(S, enc, { type: 'away', away: false });
     assert.equal(S.teams.A.enc, mate, 'coming back doesn’t take the job back');
   });
@@ -1860,6 +1919,19 @@ describe('be right back', () => {
     assert.equal(S.phase, 'reveal', 'Cobalt is here and reading');
     for (const id of members(S, 'B')) ok(S, id, { type: 'away', away: true });
     assert.equal(S.phase, 'clue', 'with nobody on Cobalt here, the game moves on');
+  });
+
+  test('anyone can be right back: someone watching, or waiting for a captain to pick them, and back again', () => {
+    const S = lobby();
+    addPlayer(S, 'w', 'Jo');
+    ok(S, 'w', { type: 'team', team: null });
+    ok(S, 'w', { type: 'away', away: true });
+    assert.equal(viewFor(S, 'h').players.w.away, true);
+    ok(S, 'p3', { type: 'away', away: true }); // on a team…
+    ok(S, 'h', { type: 'captains', a: 'h', b: 'p2' }); // …then waiting to be picked
+    assert.ok(S.picking.pool.includes('p3'));
+    ok(S, 'p3', { type: 'away', away: false });
+    assert.equal(viewFor(S, 'h').players.p3.away, false);
   });
 
   test('the tiebreak still waits for a team that’s away: it has no clock, and decides the game', () => {
@@ -1950,6 +2022,38 @@ describe('captains pick teams', () => {
     ok(S, 'h', { type: 'kick', id: 'p5' });
     assert.equal(S.picking, null);
     assert.equal(members(S, 'A').length + members(S, 'B').length, 5);
+  });
+
+  test('the picking ends once nobody is left to pick: the last one waiting watches instead, or leaves', () => {
+    const S = six();
+    ok(S, 'h', { type: 'captains', a: 'p2', b: 'p5' });
+    for (const [cap, id] of [['p2', 'h'], ['p5', 'p3'], ['p2', 'p4']]) ok(S, cap, { type: 'choose', id });
+    ok(S, 'p6', { type: 'team', team: null }); // the last one waiting watches instead
+    assert.equal(S.picking, null);
+    assert.equal(viewFor(S, 'h').picking, null);
+    ok(S, 'h', { type: 'start' });
+    // the network code drops someone who clicks Leave in the waiting room, with no action: the views that
+    // follow mustn't show a picking with nobody left to pick, and Start mustn't be refused
+    const T = six();
+    ok(T, 'h', { type: 'captains', a: 'p2', b: 'p5' });
+    for (const [cap, id] of [['p2', 'h'], ['p5', 'p3'], ['p2', 'p4']]) ok(T, cap, { type: 'choose', id });
+    delete T.players.p6;
+    assert.equal(viewFor(T, 'h').picking, null);
+    assert.equal(T.picking, null);
+    ok(T, 'h', { type: 'start' });
+  });
+
+  test('a captain who leaves stops the picking at once, with everyone not picked yet on a team', () => {
+    const S = six();
+    ok(S, 'h', { type: 'captains', a: 'p2', b: 'p5' });
+    ok(S, 'p2', { type: 'choose', id: 'p3' });
+    delete S.players.p5; // Cobalt's captain clicks Leave: dropped by the network code, with no action
+    const v = viewFor(S, 'h');
+    assert.equal(v.picking, null, 'the host isn’t asked to pick for a captain who has gone');
+    assert.deepEqual(v.spectators, ['w'], 'nobody is left between the teams');
+    assert.equal(members(S, 'A').length + members(S, 'B').length, 5);
+    assert.ok(Math.abs(members(S, 'A').length - members(S, 'B').length) <= 1, 'they join the smaller team');
+    ok(S, 'h', { type: 'start' });
   });
 
   test('older saves have no picking, and nor does a game under way', () => {

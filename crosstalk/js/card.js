@@ -68,6 +68,38 @@ export function wrapText(text, font, max, measure, most = 4) {
 }
 
 /**
+ * `font` made smaller, down to `least` px, until `text` fits in `max`: a long word stays whole rather than
+ * being cut short, as far as it can. `measure(text, font)` is its width in px.
+ * @param {(text: string, font: string) => number} measure
+ */
+export function shrinkFont(text, font, max, measure, least) {
+  const size = px(font);
+  const wide = measure(text, font);
+  if (wide <= max) return font;
+  // text gets narrower in step with its size, near enough: start there, and go down a pixel at a time
+  let n = Math.max(least, Math.min(size - 1, Math.floor((size * max) / wide)));
+  let f = font.replace(/\d+px/, `${n}px`);
+  while (n > least && measure(text, f) > max) f = font.replace(/\d+px/, `${--n}px`);
+  return f;
+}
+
+/**
+ * Names as one list, "Pat, Sam, Jo", in at most `most` lines of `max` px; a list too long for that ends
+ * "and 3 more", rather than being cut short part way through a name.
+ * @param {(text: string, font: string) => number} measure
+ */
+export function namesList(names, font, max, measure, most) {
+  const fits = (s) => wrapText(s, font, max, measure, Infinity).length <= most;
+  const all = names.join(', ');
+  if (fits(all)) return all;
+  for (let n = names.length - 1; n > 0; n--) {
+    const s = `${names.slice(0, n).join(', ')} and ${names.length - n} more`;
+    if (fits(s)) return s;
+  }
+  return `${names.length} players`;
+}
+
+/**
  * @typedef {{ type: 'rect', x: number, y: number, w: number, h: number, r: number, fill: string }} RectOp
  * @typedef {{ type: 'text', text: string, x: number, y: number, max: number, font: string, fill: string, align: 'left' | 'right' | 'center' }} TextOp
  *   (y is the text's baseline; max is the width it was fitted to)
@@ -132,14 +164,17 @@ export function cardLayout(c, measure) {
     text(T.name, x, cy, w, F.team, C[T.t]);
     cy += 14;
     cy = lines(`${T.intercepts} intercept${T.intercepts === 1 ? '' : 's'} · ${T.fumbles} fumble${T.fumbles === 1 ? '' : 's'}`, x, cy, w, F.small, C.mute, 1);
-    cy = lines(T.players.join(', ') || 'Nobody', x, cy + 4, w, F.small, C.ink, 3);
+    cy = lines(T.players.length ? namesList(T.players, F.small, w, measure, 3) : 'Nobody', x, cy + 4, w, F.small, C.ink, 3);
     cy += 18;
     const key = 60;
     (T.words || ['?', '?', '?', '?']).forEach((word, i) => {
       rect(x, cy, key, key, 14, C[T.t]);
       text(String(i + 1), x + key / 2, cy + key / 2 + px(F.digit) * 0.36, key - 8, F.digit, C[T.t + 'ink'], 'center');
       rect(x + key + 12, cy, w - key - 12, key, 12, C.window);
-      text(String(word).toUpperCase(), x + key + 12 + (w - key - 12) / 2, cy + key / 2 + px(F.word) * 0.36, w - key - 12 - 20, F.word, T.words ? C.ink : C.mute, 'center');
+      // a long word (a team's own, up to 24 letters) in a smaller size, so it fits whole
+      const shown = String(word).toUpperCase(), room = w - key - 12 - 20;
+      const font = shrinkFont(shown, F.word, room, measure, 16);
+      text(shown, x + key + 12 + (w - key - 12) / 2, cy + key / 2 + px(font) * 0.36, room, font, T.words ? C.ink : C.mute, 'center');
       cy += key + 12;
     });
     if (!T.words) cy = lines('Not revealed yet', x, cy, w, F.small, C.mute, 2);

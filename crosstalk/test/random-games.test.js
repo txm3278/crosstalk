@@ -24,7 +24,7 @@ const STEPS = 500;
 function junk(rng) {
   const values = [null, 0, -1, 5, 99, 'x', 'A', '__proto__', [], [1, 2, 3], {}, true, 1e9];
   const types = ['clues', 'pick', 'lock', 'unlock', 'next', 'tb', 'notes', 'team', 'letin', 'kick', 'pass', 'takeover', 'start', 'reset', 'settings', 'rounds', 'shuffle', 'chat', 'handoff',
-    'again', 'clock', 'nudge', 'encryptor', 'seer', 'tbunlock', 'tbsettle', 'predict', 'vote', 'progress', 'name', 'away', 'captains', 'choose', 'nope'];
+    'again', 'clock', 'nudge', 'encryptor', 'seer', 'tbunlock', 'tbsettle', 'predict', 'vote', 'progress', 'name', 'away', 'captains', 'choose', 'showwords', 'nope'];
   const v = () => pick(rng, values);
   return { type: pick(rng, types), clues: v(), k: v(), i: v(), v: v(), words: v(), text: v(), team: v(), id: v(), ok: v(), n: v(), timer: v(), ch: v(),
     ready: v(), force: v(), shuffle: v(), pause: v(), add: v(), clockFrom: v(), stakes: v(), clue: v(), skip: v(), away: v(), a: v(), b: v(), stop: v() };
@@ -47,10 +47,13 @@ function play(rng, check) {
     const anyone = () => pick(rng, ids);
     const r = rng();
     if (r < 0.04) {
-      const p = S.players[pick(rng, ids.filter((id) => id !== S.host))];
+      const gone = pick(rng, ids.filter((id) => id !== S.host));
+      const p = S.players[gone];
       if (p?.online) {
         p.online = false;
         p.offlineAt = rng() < 0.3 ? 0 : now;
+        // someone who clicks Leave in the waiting room is dropped by the network code, with no action
+        if (p.offlineAt === 0 && S.phase === 'lobby' && rng() < 0.5) delete S.players[gone];
       } else if (p) {
         p.online = true;
         delete p.offlineAt;
@@ -154,7 +157,7 @@ function play(rng, check) {
         const r3 = rng();
         const words = r3 < 0.35 ? null : r3 < 0.6 ? S.teams[OPP[k]].words.slice() : [say('nm'), '', say('nm'), ''];
         run(pick(rng, members(S, k)) ?? anyone(), words ? { type: 'name', words } : { type: 'name', skip: true });
-      }
+      } else run(S.host, { type: 'showwords', team: pick(rng, TEAMS) }); // without waiting for the other team's go
     }
     check(S, now, step);
   }
@@ -224,6 +227,8 @@ describe('random games', () => {
             for (const [at, c] of numberLists(v, ['draft', 'myLock', 'myPred'])) assert.ok(!codes.has(c), `${where}: sent a code before the reveal: ${c} at ${at}`);
             assert.deepEqual(v.myPred, S.phase === 'guess' && my === null && !sees && S.preds[id] ? S.preds[id] : null, `${where}: someone watching sees only their own guesses`);
             assert.ok(!JSON.stringify(v).includes('"dealt"'), `${where}: the words dealt in earlier games stay with the host`);
+            // a picking shown is one that can go on: both captains in the room, and someone left to pick
+            if (v.picking) assert.ok(v.picking.pool.length && v.players[v.picking.capA] && v.players[v.picking.capB], `${where}: a picking that's over`);
             for (const k of TEAMS) if (k !== my && !sees) assert.equal(v.teams[k].draft, null, `${where}: sent the other team’s picks`);
             if (S.phase !== 'over') for (const k of TEAMS) assert.ok(v.teams[k].history.every((h) => !('pickBy' in h)), `${where}: sent who set each number before the game is over`);
             kindsIn(v, VIEW_SHAPE.maps, kinds);
@@ -260,6 +265,7 @@ describe('random games', () => {
     has('away', 'boolean');
     has('named', 'object');
     has('skip', 'boolean');
+    has('missed', 'boolean');
     has('picking', 'object');
     for (const key of ['capA', 'capB', 'pool']) assert.ok([...(reached.get(key) || [])].some((k) => k.startsWith('s:')), `no view held ${key}`);
     has('pickBy', 'object');

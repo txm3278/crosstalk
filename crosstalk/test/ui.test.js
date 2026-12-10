@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { page } from '../../common/testing/dom-stub.js';
 import { newGame, addPlayer, act, viewFor, members, shiftClock, expire, TEAMS, OPP, TAKEOVER_AFTER, TIMEOUT_CLUE } from '../js/rules.js';
 import { state, render, cleanView, recapText, pageTitle, trickiestClue, mostIntercepted, resultRecord, resultAgain, notedBefore, pickAction, guessKey,
-  chatScrollTop, focusAfter, forgetOldClues, cluesWritten, spokenResults, replayTo } from '../js/ui.js';
+  chatScrollTop, focusAfter, forgetOldClues, cluesWritten, spokenResults, spokenNews, replayTo } from '../js/ui.js';
 import { focusClashes } from '../../common/testing/random.js';
 
 /** Draws the screen as player `id` sees it, through the same cleaning as a view from the network. */
@@ -960,12 +960,12 @@ describe('Crosstalk screens: progress, away, captains, naming, the replay and th
     assert.match(html, new RegExp(`<span>${name} hasn’t written a clue yet\\.</span>`));
     assert.equal(act(S, encA, { type: 'progress', n: 2 }), null);
     html = draw(S, mateA);
-    assert.match(html, new RegExp(`<p class="wrote"><span class="meter" aria-hidden="true" style="--age:-\\d+ms"><i class="on new"></i><i class="on new"></i><i class=""></i></span>\\s*<span>${name} has written 2 of 3 clues\\.</span>`));
+    assert.match(html, new RegExp(`<p class="wrote tA"><span class="meter" aria-hidden="true" style="--age:-\\d+ms"><i class="on new"></i><i class="on new"></i><i class=""></i></span>\\s*<span>${name} has written 2 of 3 clues\\.</span>`));
     for (const key of Object.keys(state.local)) delete state.local[key];
     assert.ok(!draw(S, mateA).includes(' new"'), 'nothing pops on a first look');
     assert.match(draw(S, mateB), /Coral: writing clues, 2 of 3/);
     assert.equal(act(S, encB, { type: 'clues', clues: ['zqa', 'zqb', 'zqc'] }), null);
-    assert.match(draw(S, encB), new RegExp(`Waiting for Coral’s encryptor, ${name}\\.</p>\\s*<p class="wrote">[\\s\\S]*?has written 2 of 3 clues`));
+    assert.match(draw(S, encB), new RegExp(`Waiting for Coral’s encryptor, ${name}\\.</p>\\s*<p class="wrote tA">[\\s\\S]*?has written 2 of 3 clues`), 'Coral’s progress, in Coral’s colour');
     const jo = draw(S, 'w');
     assert.match(jo, /has written 2 of 3 clues/);
     assert.match(jo, /Cobalt: clues sent/);
@@ -977,7 +977,7 @@ describe('Crosstalk screens: progress, away, captains, naming, the replay and th
   test('be right back: a button by your name, a badge for everyone, a reminder, and a quick takeover', () => {
     const S = started();
     let sam = draw(S, 'p3');
-    assert.match(sam, /<button class="x" data-act="away" data-to="1" title="[^"]+">Be right back<\/button>/);
+    assert.match(sam, /<button class="x" id="brb" data-act="away" data-to="1" title="[^"]+">Be right back<\/button>/);
     assert.equal((draw(S, 'h').match(/data-act="away"/g) || []).length, 1, 'only by your own name');
     assert.equal(act(S, 'p3', { type: 'away', away: true }), null);
     assert.match(draw(S, 'p2'), /Sam<\/span>[^]*?<em class="away"[^>]*>away<\/em>/);
@@ -989,7 +989,16 @@ describe('Crosstalk screens: progress, away, captains, naming, the replay and th
     const enc = S.teams.A.enc;
     assert.equal(act(S, enc, { type: 'away', away: true }), null);
     assert.equal(S.teams.A.enc, enc);
-    assert.match(draw(S, enc), /Nobody else on Coral is here, so this round’s clues are still yours\./);
+    assert.match(draw(S, enc), /Nobody else on Coral is here, so this round’s clues are still yours, unless a teammate comes back and takes them over\./);
+    // Sam, away too, isn't offered the job until he's back; then he is, without being made to take it
+    sam = draw(S, 'p3');
+    assert.ok(!sam.includes('data-act="takeover"'));
+    assert.match(sam, /Tap “I’m back” first, then you can take over as encryptor\./);
+    assert.match(sam, new RegExp(`You’re away: you won’t be picked to write clues until you’re back\\. ${S.players[enc].name} is away, so once you’re back you can take over this round’s clues\\.`));
+    assert.equal(act(S, 'p3', { type: 'away', away: false }), null);
+    assert.equal(S.teams.A.enc, enc);
+    assert.match(draw(S, 'p3'), /data-act="takeover">Take over as encryptor/);
+    assert.equal(act(S, 'p3', { type: 'away', away: true }), null);
     // someone new on the team can take over straight away
     addPlayer(S, 'w', 'Jo');
     assert.equal(act(S, 'w', { type: 'team', team: 'A' }), null);
@@ -1125,12 +1134,185 @@ describe('Crosstalk screens: progress, away, captains, naming, the replay and th
     assert.equal(act(S, S.teams.A.enc, { type: 'clues', clues: ['zqa', 'zqb', 'zqc'] }, { now }), null);
     assert.ok(expire(S, now + 30000)); // Cobalt's encryptor wrote nothing
     const g = guesser(S, 'B');
-    [1, 2, 3].forEach((v, i) => assert.equal(act(S, g, { type: 'pick', k: 'decode', i, v }, { now: now + 31000 }), null));
+    const [a, b, c] = S.teams.B.code; // a wrong guess: 1, 2, 3 would be right one time in 24
+    [b, a, c].forEach((v, i) => assert.equal(act(S, g, { type: 'pick', k: 'decode', i, v }, { now: now + 31000 }), null));
     assert.equal(act(S, g, { type: 'lock' }, { now: now + 31000 }), null);
     assert.ok(expire(S, now + 61000)); // and Coral is locked in as it is: with nothing picked
     assert.equal(S.phase, 'reveal');
     const said = spokenResults(look(S, 'h'));
     assert.match(said, /Cobalt’s code was [\d, ]+, with clues by Pat\. No clues were sent in time\. One fumble\./);
     assert.match(said, /Time ran out\. Coral guessed blank, blank, blank\. One fumble\./);
+  });
+});
+
+describe('Crosstalk screens: picking that ends on its own, focus, naming, being away, and what’s read out', () => {
+  /** A waiting room of five on teams (the host, Sam and Jo on Coral; Pat and Alex on Cobalt), with Pat and Alex as captains. */
+  function picking() {
+    const S = newGame('ABCDE', 'h');
+    for (const [id, name] of [['h', 'Host'], ['p2', 'Pat'], ['p3', 'Sam'], ['p4', 'Alex'], ['p5', 'Jo']]) addPlayer(S, id, name);
+    assert.equal(act(S, 'h', { type: 'captains', a: 'p2', b: 'p4' }), null);
+    return S;
+  }
+
+  test('when the last one waiting to be picked leaves, or a captain does, the picking is over on every screen', () => {
+    const S = picking();
+    assert.equal(act(S, 'p2', { type: 'choose', id: 'h' }), null);
+    assert.equal(act(S, 'p4', { type: 'choose', id: 'p3' }), null);
+    delete S.players.p5; // clicked Leave: the network code drops them, and sends new views with no action
+    const host = draw(S, 'h');
+    assert.ok(!host.includes('Captains are picking teams') && !host.includes('Nobody left to pick'));
+    assert.match(host, /<button class="btn" data-act="start" >Start game/);
+    const T = picking();
+    assert.equal(act(T, 'p2', { type: 'choose', id: 'p3' }), null);
+    delete T.players.p4; // Cobalt's captain leaves
+    const h = draw(T, 'h');
+    assert.ok(!h.includes('data-act="choose"'), 'the host isn’t asked to pick for a captain who has gone');
+    assert.ok(!h.includes('Captains are picking teams'));
+    assert.match(h, /<h2>Waiting room<\/h2>/);
+  });
+
+  test('keyboard focus never lands on a button that can’t be undone', () => {
+    // the replay's › at the last round (or ‹ at the first) is turned off: focus goes to the round it shows
+    assert.equal(focusAfter('#game button[data-act="replay"][data-op="next"]', false), '#game .rpnav [aria-pressed="true"]');
+    assert.equal(focusAfter('#game button[data-act="replay"][data-op="prev"]', true), '#game .rpnav [aria-pressed="true"]');
+    const S = started();
+    playThrough(S);
+    finish(S);
+    const last = S.teams.A.history.at(-1).r;
+    replayTo(look(S, 'p2'), state.local, { i: last });
+    let html = draw(S, 'p2');
+    assert.match(html, /data-act="replay" data-op="next" disabled/);
+    assert.match(html, new RegExp(`<button class="rpr hit" data-act="replay" data-i="${last}" aria-pressed="true"`), 'the round it lands on');
+    // a captain's pick, or naming the captains: the picking box, not "Stop picking"; once it's over, the choice of captains
+    for (const key of ['#game button[data-act="choose"][data-id="p3"]', '#capgo', '#game button[data-act="captains"][data-op="stop"]']) {
+      assert.equal(focusAfter(key, false), '#picking, #capA', key);
+    }
+    const P = picking();
+    html = draw(P, 'h');
+    assert.match(html, /<div class="picking tx tA" id="picking" tabindex="-1">/);
+    // "I’m back" at the top goes with the reminder: focus goes to your own away button, which has an id of its own
+    assert.equal(focusAfter('#imback', false), '#brb');
+    const G = started();
+    assert.equal(act(G, 'p3', { type: 'away', away: true }), null);
+    html = draw(G, 'p3');
+    assert.match(html, /id="imback" data-act="away" data-to="0"/);
+    assert.match(html, /<button class="x" id="brb" data-act="away" data-to="0"/);
+    assert.deepEqual(focusClashes(html), []);
+  });
+
+  test('the team’s naming lock-in asks “Sure?” first, as skipping does', () => {
+    const S = started();
+    playThrough(S);
+    finish(S);
+    let pat = draw(S, 'p2');
+    assert.match(pat, /<button class="btn team" type="submit">Lock in our guesses<\/button>/);
+    state.local.arm = { key: 'namelock', at: Date.now() }; // what main.js's confirmThen notes on the first press
+    pat = draw(S, 'p2');
+    assert.match(pat, /<button class="btn team" type="submit">Sure\? Lock in for Cobalt<\/button>/);
+  });
+
+  test('after a game the host can show a team’s words without waiting; a team that missed its go says why', () => {
+    const S = started();
+    playThrough(S);
+    finish(S);
+    let host = draw(S, 'h');
+    assert.match(host, /<h3>Cobalt<\/h3><p class="mute">[^]*?Still to name your words\.<\/p><div class="actions"><button class="btn ghost sm" data-act="showwords" data-team="A" title="Cobalt misses its go at naming them">Show Coral’s words<\/button>/);
+    assert.ok(!host.includes('data-team="B" title="Coral'), 'not for the host’s own team: its form has Skip');
+    assert.ok(!draw(S, 'p2').includes('data-act="showwords"'), 'only the host');
+    state.local.arm = { key: 'showwords:A', at: Date.now() };
+    assert.match(draw(S, 'h'), />Sure\? Cobalt misses its go<\/button>/);
+    assert.equal(act(S, 'h', { type: 'showwords', team: 'A' }), null);
+    host = draw(S, 'h');
+    assert.match(host, /<h3>Cobalt missed its go<\/h3><p class="mute">You showed your words without waiting for them\.<\/p>/);
+    assert.match(draw(S, 'p2'), /<h3>Cobalt missed its go<\/h3><p class="mute">The host showed Coral’s words without waiting for them\.<\/p>/);
+    // a team with nobody here misses its go by itself
+    const T = started();
+    playThrough(T);
+    finish(T);
+    for (const id of ['h', 'p3']) assert.equal(act(T, id, { type: 'away', away: true }), null);
+    assert.match(draw(T, 'p2'), /<h3>Coral missed its go<\/h3><p class="mute">Nobody on Coral was here to name your words\.<\/p>/);
+    addPlayer(T, 'w', 'Jo');
+    assert.match(draw(T, 'w'), /Cobalt’s transmissions <small>Their words, revealed\.<\/small>/, 'Cobalt’s words are out, for everyone');
+    assert.match(page(), /Coral’s transmissions <small>Every clue they’ve given, sorted by number\. Their words show once Cobalt has had a go/, 'Coral’s wait for Cobalt’s go');
+  });
+
+  test('the replay marks an intercept as good news for the team that made it, as the results do', () => {
+    const S = started();
+    playThrough(S);
+    finish(S);
+    replayTo(look(S, 'h'), state.local, { i: 2 }); // Coral intercepted Cobalt's code in round 2
+    assert.match(draw(S, 'h'), /<p class="ok">Coral intercepted it\.<\/p>/);
+    for (const key of Object.keys(state.local)) delete state.local[key];
+    replayTo(look(S, 'p2'), state.local, { i: 2 });
+    assert.match(draw(S, 'p2'), /<p class="bad">Coral intercepted it\.<\/p>/);
+    addPlayer(S, 'w', 'Jo');
+    for (const key of Object.keys(state.local)) delete state.local[key];
+    replayTo(look(S, 'w'), state.local, { i: 2 });
+    assert.match(draw(S, 'w'), /<p class="bad">Coral intercepted it\.<\/p>/, 'someone watching sees it as the results card does');
+  });
+
+  test('anyone can be right back: watching, or waiting for a captain to pick them; and clear it again', () => {
+    const S = newGame('ABCDE', 'h');
+    for (const [id, name] of [['h', 'Host'], ['p2', 'Pat'], ['p3', 'Sam'], ['p4', 'Alex'], ['w', 'Lu']]) addPlayer(S, id, name);
+    assert.equal(act(S, 'w', { type: 'team', team: null }), null);
+    let lu = draw(S, 'w');
+    assert.match(lu, /<button class="btn ghost sm" id="brb" data-act="away" data-to="1" title="Mark yourself as away: everyone sees you’ll be right back">Be right back<\/button>/);
+    assert.equal(act(S, 'w', { type: 'away', away: true }), null);
+    lu = draw(S, 'w');
+    assert.match(lu, /You’re away: everyone sees an “away” badge by your name until you’re back\./);
+    assert.match(lu, /Lu \(you\) <small>away<\/small>/);
+    // Sam says he'll be right back, then the captains start picking: he can still say he's back
+    assert.equal(act(S, 'p3', { type: 'away', away: true }), null);
+    assert.equal(act(S, 'h', { type: 'captains', a: 'h', b: 'p2' }), null);
+    const sam = draw(S, 'p3');
+    assert.match(sam, /You’re waiting to be picked\.<\/p><button class="btn ghost sm" data-act="watch">Watch instead<\/button><button class="btn ghost sm" id="brb" data-act="away" data-to="0"[^>]*>I’m back<\/button>/);
+    assert.match(sam, /id="imback"/);
+    assert.match(draw(S, 'h'), /data-act="choose" data-id="p3">Sam <small>away<\/small><\/button>/, 'the captain sees who’s away');
+    assert.deepEqual(focusClashes(sam), []);
+    assert.equal(act(S, 'p3', { type: 'away', away: false }), null);
+    assert.ok(!draw(S, 'p3').includes('id="imback"'));
+    // during a game, someone watching has it by their name in the list of players
+    const G = started();
+    addPlayer(G, 'w', 'Lu');
+    assert.match(draw(G, 'w'), /<button class="x" id="brb" data-act="away" data-to="1"/);
+  });
+
+  test('an encryptor deciding alone is told their teammates are away or offline', () => {
+    const S = started();
+    for (const k of TEAMS) assert.equal(act(S, S.teams[k].enc, { type: 'clues', clues: ['zqa', 'zqb', 'zqc'] }), null);
+    const enc = S.teams.A.enc;
+    assert.equal(act(S, guesser(S, 'A'), { type: 'away', away: true }), null);
+    const html = draw(S, enc);
+    assert.match(html, /Your teammates are all away or offline, so you decode and lock in for your team this round\./);
+    assert.match(html, /Your teammates are away or offline, so lock in when you’re ready\./);
+  });
+
+  test('what’s read out: “Your pick” to the captain on turn, and after a game each team’s go and the words as they come out', () => {
+    const P = picking();
+    assert.equal(spokenNews(look(P, 'p2'), {}), 'Your pick, for Coral. Choose a player.');
+    assert.equal(spokenNews(look(P, 'p4'), {}), 'Captains are picking teams.');
+    draw(P, 'p2');
+    assert.equal(globalThis.document.createElement('div').textContent, 'Your pick, for Coral. Choose a player.', 'what render() announces');
+    const S = started();
+    playThrough(S);
+    finish(S);
+    S.teams.A.words = ['Moon', 'Star', 'Comet', 'Planet'];
+    const L = {};
+    assert.equal(spokenNews(look(S, 'p2'), L), 'Coral wins! You lost. Coral intercepted two codes.');
+    assert.equal(spokenNews(look(S, 'p2'), L), 'Coral wins! You lost. Coral intercepted two codes.', 'the same until something changes');
+    assert.equal(act(S, 'p2', { type: 'name', words: ['moon', '', '', ''] }), null);
+    assert.equal(spokenNews(look(S, 'p2'), L), 'Your team named 1 of Coral’s four words. Coral’s words are out: Moon, Star, Comet, Planet.');
+    assert.equal(act(S, 'h', { type: 'name', skip: true }), null);
+    assert.equal(spokenNews(look(S, 'p2'), L), 'Coral skipped naming your words.');
+    // someone watching hears both teams' words as they come out
+    addPlayer(S, 'w', 'Jo');
+    const T = started();
+    playThrough(T);
+    finish(T);
+    addPlayer(T, 'w', 'Jo');
+    const W = {};
+    spokenNews(look(T, 'w'), W);
+    assert.equal(act(T, 'h', { type: 'showwords', team: 'A' }), null);
+    assert.match(spokenNews(look(T, 'w'), W), /^Cobalt missed its go at naming Coral’s words\. Coral’s words are out: /);
   });
 });
