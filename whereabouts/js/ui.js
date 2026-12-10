@@ -13,6 +13,7 @@ import { rememberFocus, restoreFocus, announce, holdWhileBusy, coerceView, esc, 
 import { armed, inviteBox, signal, confetti } from '../../common/page.js';
 import { reactionsBar } from '../../common/chat.js';
 import { markHtml, myMarkButton } from '../../common/profile.js';
+import { lookHtml } from '../../common/looking.js';
 import { moveRoomBox } from '../../common/games.js';
 /** @import { View, Local, PageState, PastRound } from './types.d.ts' */
 
@@ -33,7 +34,7 @@ export const VIEW_SHAPE = {
   oneOf: { phase: PHASES, end: ENDS, winner: ['outsider', 'group'] },
   text: ['room', 'host', 'me', 'id', 'name', 'mark', 'packs', 'upNext', 'place', 'role', 'ids', 'list', 'asker', 'from', 'to', 'nudgeBy', 'accused',
     'by', 'target', 'voted', 'yes', 'no', 'none', 'myPick', 'caught', 'outsider', 'others', 'guess', 'winners', 'text'],
-  flags: ['withRoles', 'online', 'plays', 'ticking', 'paused', 'outside', 'mine', 'passed'],
+  flags: ['withRoles', 'online', 'plays', 'ticking', 'paused', 'outside', 'mine', 'passed', 'elsewhere'],
   maps: ['players'],
   groups: ['settings', 'card', 'round', 'who', 'log', 'vote', 'accusations', 'suspects', 'result', 'cards', 'gains', 'score', 'history', 'chat', 'stats'],
 };
@@ -167,7 +168,7 @@ function playerItem(/** @type {View} */ V, id, { tags = '', mine = false } = {})
   return `<li>
     <i class="dot${p.online ? ' on' : ''}" title="${p.online ? 'Online' : 'Offline'}"></i>
     <span class="who"><span class="pn">${mark}${esc(p.name)}</span>
-      ${id === V.me ? '<em>you</em>' : ''}${id === V.host ? '<em>host</em>' : ''}${tags}${p.online ? '' : '<em>offline</em>'}</span>
+      ${id === V.me ? '<em>you</em>' : ''}${id === V.host ? '<em>host</em>' : ''}${tags}${p.online ? '' : '<em>offline</em>'}${lookHtml(p)}</span>
     ${actions ? `<span class="acts">${actions}</span>` : ''}
   </li>`;
 }

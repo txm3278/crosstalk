@@ -104,6 +104,7 @@ describe('the night’s standings, as a table', () => {
     assert.deepEqual(cleanStandings(bad), {
       games: { 'outrank/': 2 },
       rows: [{ name: '<b>a very long name ', played: 3, won: 3, drawn: 0 }, { name: 'Bo', played: 2, won: 1, drawn: 0 }],
+      by: {},
     });
     assert.equal(cleanStandings('x'), null);
     assert.deepEqual(cleanStandings({ rows: Array.from({ length: ROWS_MAX + 10 }, (_, i) => ({ name: 'P' + i, played: 1 })) }).rows.length, ROWS_MAX);
@@ -130,9 +131,9 @@ describe('the night’s standings, as a table', () => {
 
   test('what everyone is sent leaves out the host’s bookkeeping, and nothing goes out before a game is in it', () => {
     const n = addToNight(null, result(1), 1000);
-    assert.deepEqual(Object.keys(standingsOf(n)).sort(), ['games', 'rows']);
+    assert.deepEqual(Object.keys(standingsOf(n)).sort(), ['by', 'games', 'rows']);
     assert.equal(standingsOf(null), null);
-    assert.equal(standingsOf({ at: 1, games: {}, rows: [], counted: [] }), null);
+    assert.equal(standingsOf({ at: 1, games: {}, rows: [], by: {}, counted: [] }), null);
   });
 });
 
@@ -181,7 +182,8 @@ describe('the night’s standings, in a room', () => {
     assert.equal(H.net.addResult(result(1)), false, 'the same game again');
     assert.equal(H.net.addResult(result(2, { practice: true })), false);
     tick(10);
-    const want = { games: { 'outrank/': 1 }, rows: [{ name: 'Ana', played: 1, won: 1, drawn: 0 }, { name: 'Bo', played: 1, won: 0, drawn: 0 }] };
+    const rows = [{ name: 'Ana', played: 1, won: 1, drawn: 0 }, { name: 'Bo', played: 1, won: 0, drawn: 0 }];
+    const want = { games: { 'outrank/': 1 }, rows, by: { 'outrank/': rows } };
     assert.deepEqual(latest(P), want);
     assert.deepEqual(latest(H), want, 'the host’s own page too');
     assert.ok(!JSON.stringify(P.view).includes('"night"'), 'never in a view');
@@ -256,7 +258,7 @@ describe('the night’s standings, in a room', () => {
     const conn = findPeer('night-v1-rooma').conns.find((c) => c.open);
     conn.send({ t: 'night', n: { games: { '<img>': 3 }, rows: [{ name: 'x'.repeat(50), played: 2, won: 7 }] } });
     tick(10);
-    assert.deepEqual(latest(P), { games: {}, rows: [{ name: 'x'.repeat(20), played: 2, won: 2, drawn: 0 }] });
+    assert.deepEqual(latest(P), { games: {}, rows: [{ name: 'x'.repeat(20), played: 2, won: 2, drawn: 0 }], by: {} });
     conn.send({ t: 'night', n: 'nonsense' });
     tick(10);
     assert.equal(latest(P), null);

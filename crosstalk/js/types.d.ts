@@ -73,8 +73,8 @@ export interface View {
   deadlineIn: number | null;
   pausedLeft: number | null; // ms left on a clock the host has paused
   held: boolean; // the host paused the clock, even if it hasn't started in this step yet
-  // mark: a symbol the player picked, or ''; away: they said they'd be right back
-  players: Record<string, { name: string; team: TeamKey | null; online: boolean; mark: string; away: boolean }>;
+  // mark: a symbol the player picked, or ''; away: they said they'd be right back; elsewhere: their page is out of sight (common/looking.js)
+  players: Record<string, { name: string; team: TeamKey | null; online: boolean; mark: string; away: boolean; elsewhere?: boolean }>;
   gone: { id: string; name: string }[]; // players the host removed from a team during this game
   spectators: string[];
   seers: string[]; // people watching whom the host lets see both teams' secrets this game

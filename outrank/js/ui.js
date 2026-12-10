@@ -12,6 +12,7 @@ import { armed as armedFor, inviteBox, signal, confetti } from '../../common/pag
 import { local, load, save } from '../../common/storage.js';
 import { reactionsBar } from '../../common/chat.js';
 import { MARKS, markHtml, myMarkButton } from '../../common/profile.js';
+import { lookHtml } from '../../common/looking.js';
 import { moveRoomBox } from '../../common/games.js';
 import { CONFIRM_KEY } from './keys.js';
 import { dailyResults, dailyResultOf, dailyRuns } from './daily.js';
@@ -52,7 +53,7 @@ export const VIEW_SHAPE = {
   },
   text: ['room', 'host', 'me', 'name', 'watchers', 'hand', 'mine', 'reason', 'card', 'took', 'from', 'text', 'R', 'B', 'R2', 'B2', 'gameId', 'champ', 'id', 'why', 'nudgeBy', 'daily', 'line',
     'mate', 'mateName', 'by'],
-  flags: ['online', 'bot', 'left', 'late', 'underdog', 'tiebreak', 'practice', 'declined', 'mayOffer', 'stayOn', 'mayUndo', 'planned', 'partners'],
+  flags: ['online', 'bot', 'left', 'late', 'underdog', 'tiebreak', 'practice', 'declined', 'mayOffer', 'stayOn', 'mayUndo', 'planned', 'partners', 'elsewhere'],
   maps: ['players', 'seats', 'counts', 'down', 'spaces', 'cards', 'names', 'rematch', 'tally', 'banks', 'holds'],
   groups: ['board', 'opening', 'last', 'log', 'history', 'final', 'stats', 'chat', 'under', 'settings', 'match', 'who', 'better', 'drawOffer', 'plan', 'planGone', 'streak', 'ended'],
 };
@@ -1705,7 +1706,7 @@ function playerItem(/** @type {View} */ V, id) {
   const place = V.line.indexOf(id); // winner stays on: their place in line
   return `<li><i class="dot${p.online ? ' on' : ''}" title="${p.online ? 'Online' : 'Offline'}"></i>
     <span class="who">${id === V.me ? myMarkButton(p.mark) : markHtml(p.mark)}<span class="pn">${esc(p.name)}</span>${p.bot ? `<em>bot · ${(LEVEL_NAMES[p.level] || 'Medium').toLowerCase()}</em>` : ''}${id === V.me ? '<em>you</em>' : ''}${id === V.host ? '<em>host</em>' : ''}
-      ${turn ? '<em class="hl">to play</em>' : ''}${next ? '<em>next</em>' : ''}${out ? '<em>out of cards</em>' : ''}${place >= 0 ? `<em>${place ? `${ordinal(place + 1)} in line` : 'next in line'}</em>` : ''}${p.online ? '' : '<em>offline</em>'}</span>
+      ${turn ? '<em class="hl">to play</em>' : ''}${next ? '<em>next</em>' : ''}${out ? '<em>out of cards</em>' : ''}${place >= 0 ? `<em>${place ? `${ordinal(place + 1)} in line` : 'next in line'}</em>` : ''}${p.online ? '' : '<em>offline</em>'}${lookHtml(p)}</span>
     ${actions ? `<span class="acts">${actions}</span>` : ''}</li>`;
 }
 

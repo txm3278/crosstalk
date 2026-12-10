@@ -724,6 +724,31 @@ describe('Crosstalk screens: number keys, your symbol, the night’s summary', (
     Object.assign(S, { phase: 'over', winner: null, reason: '' });
     assert.equal(resultAgain(noted, look(S, 'p2')), null);
   });
+
+  test('each team’s go at naming the other team’s words goes with the result, for tonight’s standings', () => {
+    const S = started();
+    playThrough(S);
+    finish(S);
+    const named = (G, t, n) => members(G, t).map((id) => ({ name: G.players[id].name, n }));
+    const first = resultRecord(look(S, 'h'));
+    assert.equal(first.named, undefined, 'neither team has had its go yet');
+    // Coral names two of Cobalt's words: everyone on Coral has two to their name, on every screen
+    const words = S.teams.B.words;
+    assert.equal(act(S, 'h', { type: 'name', words: [words[0], words[1], 'zqzq', ''] }), null);
+    const one = resultAgain(first, look(S, 'p2'));
+    assert.deepEqual(one.named, named(S, 'A', 2));
+    assert.equal(resultAgain(one, look(S, 'p2')), null, 'nothing new to note');
+    // Cobalt skips its go: none for them
+    assert.equal(act(S, 'p2', { type: 'name', skip: true }), null);
+    assert.deepEqual(resultAgain(one, look(S, 'p2')).named, [...named(S, 'A', 2), ...named(S, 'B', 0)]);
+    // after a tiebreak, the words each team named in it
+    const T = started();
+    Object.assign(T, { phase: 'tiebreak', reason: 'That was the last of 8 rounds.' });
+    assert.equal(act(T, 'p3', { type: 'tb', words: [T.teams.B.words[0], '', '', ''] }), null);
+    assert.equal(act(T, 'p2', { type: 'tb', words: ['zqzq', '', '', ''] }), null);
+    assert.equal(T.phase, 'over');
+    assert.deepEqual(resultRecord(look(T, 'p4')).named, [...named(T, 'A', 1), ...named(T, 'B', 0)]);
+  });
 });
 
 describe('Crosstalk screens: keeping your place, waits, and the end of a game', () => {

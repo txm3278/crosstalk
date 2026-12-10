@@ -7,6 +7,7 @@ export interface BasePlayer {
   mark?: string; // the symbol the player picked (common/profile.js), checked by the host; absent if none
   online: boolean;
   offlineAt?: number | null; // host clock, ms; 0 = left on purpose
+  elsewhere?: boolean; // their page is out of sight (another app or tab in front), as it last said; absent if not (common/looking.js)
 }
 export interface BaseState {
   v: number; // must equal the game's STATE_VERSION, or a saved game won't resume
@@ -25,11 +26,16 @@ export interface NightRow {
   played: number;
   won: number;
   drawn: number;
+  named?: number; // in a game's own rows: the words their team named, over the games that said (Crosstalk's)
 }
-/** The night's standings as everyone sees them (net.js's 'night'): games of each kind tonight, by folder, and a row per person. */
+/**
+ * The night's standings as everyone sees them (net.js's 'night'): games of each kind tonight, by folder, a row
+ * per person, and each game's own rows, by folder.
+ */
 export interface Standings {
   games: Record<string, number>;
   rows: NightRow[];
+  by: Record<string, NightRow[]>;
 }
 /** One finished game in the night's standings, as the host counted it. */
 export interface NightGame {
@@ -38,6 +44,7 @@ export interface NightGame {
   players: string[]; // the names of everyone who played it
   winners: string[] | null; // … of whoever won it ([] for a draw), or null for a result from before games said
   at: number; // when it was counted, on the host's clock
+  named?: { name: string; n: number }[]; // how many of the other team's words each player's team named, once it has
 }
 /** … and the standings as the host keeps them, with the room's game: worked out from the games counted. */
 export interface Night extends Standings {
@@ -86,7 +93,7 @@ export interface Keys {
 }
 
 export type PlayerMsg =
-  | { t: 'hello'; cid: string; name: string; mark?: string; b?: number }
+  | { t: 'hello'; cid: string; name: string; mark?: string; b?: number; elsewhere?: boolean } // elsewhere: the page is out of sight as it connects
   | { t: 'act'; a: Action }
   | { t: 'ping' }
   | { t: 'bye' }
@@ -94,6 +101,7 @@ export type PlayerMsg =
   | { t: 'mark'; mark: string }
   | { t: 'react'; e: string }
   | { t: 'vote'; g: string }
+  | { t: 'elsewhere'; on: boolean } // the page went out of sight (on: true) or came back into view (see Who's looking in net.js)
   | PartMsg;
 
 /** Part i of n of a message too big to send whole: d is a slice of its JSON. */

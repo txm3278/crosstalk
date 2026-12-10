@@ -23,6 +23,8 @@ export const MAX_RESULTS = 500; // the oldest go past this
  * @property {Highlight} [highlight] the game's moment worth retelling, for the night's summary
  * @property {string} [me] the name this browser's player went by in it (noteResult fills it in from
  *   playingAs), so head to head can tell them from the others; results noted before it have none
+ * @property {{ name: string, n: number }[]} [named] in Crosstalk, how many of the other team's words each
+ *   player's team named at the end of the game, once it has had its go, for tonight's standings (night.js)
  */
 
 /**
@@ -86,13 +88,23 @@ function cleanHighlight(h) {
   return { kind: h.kind, text: h.text.trim().slice(0, 200), size: Number.isFinite(h.size) ? h.size : 0 };
 }
 
+/** What each team named, as it's kept: a name and a whole number for each player, or null. */
+function cleanNamed(list) {
+  if (!Array.isArray(list)) return null;
+  const out = list.filter((x) => x && typeof x.name === 'string' && Number.isInteger(x.n) && x.n >= 0).slice(0, 40)
+    .map((x) => ({ name: x.name.slice(0, 20), n: Math.min(x.n, 99) }));
+  return out.length ? out : null;
+}
+
 /**
- * `kept` with what `r` says about who won and the game's highlight. A result without winners or a
- * highlight leaves the ones kept alone; `highlight: null` takes the kept one away.
+ * `kept` with what `r` says about who won, the game's highlight and what each team named. A result without
+ * winners, a highlight or named words leaves the ones kept alone; `highlight: null` takes the kept one away.
  */
 function withDetails(kept, r) {
   const next = { ...kept };
   if (Array.isArray(r.winners)) next.winners = r.winners.map(String);
+  const named = cleanNamed(r.named);
+  if (named) next.named = named;
   if (r.highlight !== undefined) {
     const h = cleanHighlight(r.highlight);
     if (h) next.highlight = h;
@@ -102,9 +114,10 @@ function withDetails(kept, r) {
 }
 
 /**
- * Keeps a finished game's result. If this browser already has it, only who won and its highlight
- * can change (Crosstalk's best clue moves as the votes come in); when it ended and how it went for
- * this browser's player stay as they were first noted.
+ * Keeps a finished game's result. If this browser already has it, only who won, its highlight and what
+ * each team named can change (Crosstalk's best clue moves as the votes come in, and each team has its go
+ * at the other team's words after the game); when it ended and how it went for this browser's player stay
+ * as they were first noted.
  * @param {Result} r @param {number} [now] @returns {boolean} whether it was new
  */
 export function noteResult(r, now = Date.now()) {
@@ -308,4 +321,90 @@ export function headToHead(list, myName = '') {
   const together = (x) => x.won + x.lost + x.drawn;
   const rows = [...by.values()].sort((a, b) => together(b) - together(a) || a.name.localeCompare(b.name));
   return { rows, uncounted };
+}
+
+// ---------------------------------------------------------------- the same person under two names
+
+// Someone who played under two names (a nickname one night, their full name the next) shows up as two
+// people in head to head and in past games. This browser can join the two: each join says one name counts
+// as another. They're kept in localStorage (JOINS_KEY) and nowhere else, they change only what the home
+// page shows (the results stay as they were noted), and each can be undone on its own.
+const JOINS_KEY = 'gn-same';
+const JOINS_MAX = 100;
+const cleanName = (s) => (typeof s === 'string' ? s : '').replace(/\s+/g, ' ').trim().slice(0, 20);
+
+/** @typedef {{ name: string, as: string }} Join one name (`name`) that counts as another (`as`) */
+
+/** The joins this browser keeps, cleaned: each name joined to one other at most. @returns {Join[]} */
+export function nameJoins() {
+  const list = load(local, JOINS_KEY);
+  if (!Array.isArray(list)) return [];
+  /** @type {Join[]} */
+  const out = [];
+  const seen = new Set();
+  for (const j of list.slice(-JOINS_MAX)) {
+    const name = cleanName(j?.name), as = cleanName(j?.as);
+    if (!name || !as || nameKey(name) === nameKey(as) || seen.has(nameKey(name))) continue;
+    seen.add(nameKey(name));
+    out.push({ name, as });
+  }
+  return out;
+}
+
+/**
+ * The name each name counts as, following the joins all the way (a name joined to one that's joined on in
+ * turn ends up at the last); a name in no join is itself.
+ * @param {Join[]} joins @returns {(name: string) => string}
+ */
+export function sameAs(joins) {
+  const to = new Map(joins.map((j) => [nameKey(j.name), j.as]));
+  return (name) => {
+    let n = String(name ?? '');
+    const been = new Set([nameKey(n)]);
+    while (to.has(nameKey(n)) && !been.has(nameKey(to.get(nameKey(n))))) {
+      n = to.get(nameKey(n));
+      been.add(nameKey(n));
+    }
+    return n;
+  };
+}
+
+/**
+ * Joins two names into one person on this browser: from now on `name` counts as `as` (and so does any name
+ * that counted as `name`). False if they're one person already, or either is empty.
+ */
+export function joinNames(name, as) {
+  const joins = nameJoins();
+  const same = sameAs(joins);
+  const from = same(cleanName(name)), to = same(cleanName(as));
+  if (!from || !to || nameKey(from) === nameKey(to)) return false;
+  save(local, JOINS_KEY, [...joins, { name: from, as: to }].slice(-JOINS_MAX));
+  return true;
+}
+
+/** Undoes the join that makes `name` count as another name, so it's a person of its own again. False if there's none. */
+export function unjoinName(name) {
+  const joins = nameJoins();
+  const next = joins.filter((j) => nameKey(j.name) !== nameKey(name));
+  if (next.length === joins.length) return false;
+  save(local, JOINS_KEY, next);
+  return true;
+}
+
+/**
+ * Results with each name as the person it counts as (see sameAs): the players, the winners and the name
+ * this browser's player went by, each person once. For the home page's cards; the results themselves stay
+ * as they were noted.
+ * @param {Result[]} list @param {Join[]} joins @returns {Result[]}
+ */
+export function withJoins(list, joins) {
+  if (!joins.length) return list;
+  const same = sameAs(joins);
+  const once = (names) => [...new Map(names.map((n) => same(String(n))).map((n) => [nameKey(n), n])).values()];
+  return list.map((r) => ({
+    ...r,
+    players: once(Array.isArray(r.players) ? r.players : []),
+    ...(Array.isArray(r.winners) ? { winners: once(r.winners) } : {}),
+    ...(typeof r.me === 'string' && r.me ? { me: same(r.me) } : {}),
+  }));
 }

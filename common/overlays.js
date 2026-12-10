@@ -1,7 +1,8 @@
 // What's drawn over a game, outside #game: the heads-up before the room moves to another game,
 // the reactions that float up over the page, the picker for the symbol by your name, the dock at
 // the foot of the screen between games (what to play next, tonight's standings, notifications on
-// your turn) and the standings it opens. A game's render() replaces everything in #game on every
+// your turn) and the standings it opens (the whole night, then each game played, and a button for
+// a picture of them to share). A game's render() replaces everything in #game on every
 // update, which would cut these short or close them, so they live in the page's body instead and
 // the game never touches them. They're built from text nodes, since names come from other players.
 // Nothing here touches the network: setup.js wires them up.
@@ -376,13 +377,16 @@ let night = null;
 /**
  * @typedef {object} StandingsModel
  * @property {string} line the night's games, as gamesLine (night.js) says them: "5 games: Crosstalk 3, Outrank 2"
- * @property {{ name: string, won: number, played: number, drawn: number, you: boolean }[]} rows in order, the player's own marked
- * @property {string} note a line under the table
+ * @property {(import('./night.js').StandingsTable & { rows: { you?: boolean }[] })[]} tables as standingsTables
+ *   (night.js) gives them: the night as a whole, then game by game; the player's own rows marked
+ * @property {string} note a line under the tables
+ * @property {() => void} [onPicture] shares a picture of the standings (the button for it shows only with this)
  */
 
 /**
  * Opens tonight's standings over the game, in a dialog: the night's games, and a table with a row for
- * each person (won, played, and drawn if anyone drew). With `open: false` it only brings them up to date,
+ * each person (won, played, and drawn if anyone drew), then, with more than one game played, a table for
+ * each game; and a button to share a picture of them. With `open: false` it only brings them up to date,
  * if they're open. Escape, Close or a click outside closes it, and focus goes back to `returnTo`.
  * @param {StandingsModel} m @param {{ open?: boolean, returnTo?: string }} [o]
  */
@@ -393,19 +397,33 @@ export function showStandings(m, { open = true, returnTo = '[data-dock=standings
   }
   if (!open && !night.dlg.open) return;
   night.returnTo = returnTo;
+  night.onPicture = m.onPicture || null;
+  night.picture.hidden = !m.onPicture;
   night.line.textContent = m.line;
   night.note.textContent = m.note;
-  const draws = m.rows.some((r) => r.drawn);
   const cell = (tag, text, cls = '') => make(tag, cls, String(text));
-  const head = make('tr');
-  head.append(cell('th', 'Player'), cell('th', 'Won', 'n'), cell('th', 'Played', 'n'), ...(draws ? [cell('th', 'Drawn', 'n')] : []));
-  night.thead.textContent = '';
-  night.thead.append(head);
-  night.tbody.textContent = '';
-  for (const r of m.rows) {
-    const tr = make('tr', r.you ? 'you' : '');
-    tr.append(cell('td', r.you ? `${r.name} (you)` : r.name), cell('td', r.won, 'n'), cell('td', r.played, 'n'), ...(draws ? [cell('td', r.drawn, 'n')] : []));
-    night.tbody.append(tr);
+  night.tables.textContent = '';
+  for (const t of m.tables) {
+    if (t.title) {
+      const h = make('h3', '', t.title);
+      if (t.line) h.append(' ', make('small', 'mute', t.line));
+      night.tables.append(h);
+    }
+    const table = make('table');
+    if (t.title) table.setAttribute('aria-label', `${t.title}${t.line ? `, ${t.line}` : ''}`);
+    const thead = make('thead');
+    const head = make('tr');
+    head.append(cell('th', 'Player'), ...t.head.map((x) => cell('th', x, 'n')));
+    thead.append(head);
+    const tbody = make('tbody');
+    for (const r of t.rows) {
+      const tr = make('tr', r.you ? 'you' : '');
+      tr.append(cell('td', r.you ? `${r.name} (you)` : r.name), ...r.cells.map((x) => cell('td', x, 'n')));
+      tbody.append(tr);
+    }
+    table.append(thead, tbody);
+    night.tables.append(table);
+    if (t.note) night.tables.append(make('p', 'mute dk-note', t.note));
   }
   const d = night.dlg;
   if (open && !d.open) {
@@ -436,22 +454,26 @@ function buildStandings() {
   const h = make('h2', '', 'Tonight, all games');
   h.id = 'nightdlg-h';
   const line = make('p', 'mute');
-  const table = make('table');
-  const thead = make('thead');
-  const tbody = make('tbody');
-  table.append(thead, tbody);
+  const tables = make('div', 'nighttables');
   const note = make('p', 'mute dk-note');
+  // a picture of them, to save or post in a group chat (setup.js makes it: picture.js)
+  const picture = make('button', 'btn ghost sm', 'Share a picture');
+  picture.type = 'button';
+  picture.setAttribute('data-night', 'picture');
+  picture.title = 'A picture of tonight’s standings, to post in your group chat';
   const close = make('button', 'btn sm', 'Close');
   close.type = 'button';
+  close.setAttribute('data-night', 'close');
   const actions = make('div', 'actions');
-  actions.append(close);
-  box.append(h, line, table, note, actions);
+  actions.append(picture, close);
+  box.append(h, line, tables, note, actions);
   dlg.append(box);
+  picture.addEventListener('click', () => night?.onPicture?.());
   close.addEventListener('click', () => closeStandings());
   // the dialog has no padding of its own, so a click that lands on it, not on the box, is outside the box
   dlg.addEventListener('click', (e) => e.target === dlg && closeStandings());
   dlg.addEventListener('close', () => refocusOn(night?.returnTo));
   keepKeys(dlg);
   document.body.append(dlg);
-  return { dlg, line, thead, tbody, note, close, returnTo: '' };
+  return { dlg, line, tables, note, picture, close, onPicture: null, returnTo: '' };
 }

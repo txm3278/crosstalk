@@ -24,8 +24,9 @@
 // connect as them. The host keeps the token → id map in S.secrets.
 //
 // Messages
-//   player → host:  { t: 'hello', cid, name, mark, b } | { t: 'act', a } | { t: 'ping' } | { t: 'bye' }
+//   player → host:  { t: 'hello', cid, name, mark, b, elsewhere } | { t: 'act', a } | { t: 'ping' } | { t: 'bye' }
 //                   | { t: 'handoff-ok', n } | { t: 'mark', mark } | { t: 'react', e } | { t: 'vote', g }
+//                   | { t: 'elsewhere', on }
 //   host → player:  { t: 'state', v, b } | { t: 'err', msg } | { t: 'pong' } | { t: 'kicked' } | { t: 'full' }
 //                   | { t: 'replaced' } | { t: 'outdated', who } | { t: 'handoff', s, n, at, b }
 //                   | { t: 'handoff-go', n } | { t: 'handoff-cancel', n } | { t: 'moving', name }
@@ -48,6 +49,17 @@
 // teams and the watchers, in Crosstalk), and nothing of it is saved. The host
 // passes on at most REACT_MAX from each player in REACT_WINDOW ms, and each
 // page holds back its own past that (react() says how long until the next).
+//
+// Who's looking: a page out of sight (another app or tab in front) only hears a nudge as a flashing title
+// or a notification, if at all, so the room is shown who that is. Each page says when it goes out of sight
+// and when it's back ('elsewhere', on: true or false; setup.js calls lookAway as the page's visibility
+// changes), and says it in its hello too (elsewhere: true, or nothing). The host keeps it on the player's
+// record (elsewhere: true, or nothing; an offline player has none) and sends everyone new views, where every
+// game shows a small mark by the name (common/looking.js). The host sends new views for at most LOOK_MAX
+// changes from each player in LOOK_WINDOW ms; a change past that is still on the record, and goes out with
+// the next views, LOOK_WINDOW ms later at most. Each page sends at most as many, and past that sends how it
+// is once it can. A host that's new (a reload, a hand-off) starts with nobody marked but itself: each page
+// says again as it connects.
 //
 // Votes for what's next: on a game's result (its phase is 'over'), each player can say which game
 // they'd like to play next ('vote', g being a game's folder, such as 'outrank/', this game's own for
@@ -201,6 +213,10 @@ export const REACT_MAX = 4;
 // past that still counts, and goes out with the next views (at the latest when MARK_WINDOW is up).
 const MARK_WINDOW = 10000;
 const MARK_MAX = 4;
+// The host sends new views for at most LOOK_MAX changes in whether a player's page is in sight in LOOK_WINDOW ms
+// (see Who's looking), and each page sends at most as many: someone flicking between apps changes it often.
+export const LOOK_WINDOW = 10000;
+export const LOOK_MAX = 4;
 const VOTES_EVERY = 250; // the host sends the count of votes at most this often, however fast they come
 // The host takes at most VOTE_MAX votes from each player in VOTE_WINDOW ms (more than anyone changes their
 // mind), so a page sending nothing but votes can't keep everyone's count changing.
@@ -277,6 +293,12 @@ let votesTimer = null; // host: sends the count, a moment after the votes change
 let myVote = ''; // this tab's vote for the next game, sent again whenever it connects
 let myVoteAt = 0; // … when this page last sent it (0: not in this page's life, as after a reload)
 const myVotes = []; // when this page last sent votes, so it holds back the ones the host would drop
+let elsewhere = false; // this page is out of sight just now (lookAway); kept from room to room, as the page is
+let lookSent = null; // player: what the host last heard of it on this link (true: out of sight), null before the hello
+const myLooks = []; // when this page last told the host, so it holds back what the host would hold back
+let lookTimer = null; // player: tells the host a change held back by the limit, once it can go
+const lookTimes = new Map(); // host: player id → when the host last sent views for their page going out of sight or back
+let lookLater = null; // host: sends the views held back by the limit on those
 const ROOM_GONE = 'That room isn’t open any more.';
 
 const rnd = (n) => Math.floor(Math.random() * n);
@@ -426,6 +448,13 @@ function teardown() {
   markTimes.clear();
   clearTimeout(markTimer);
   markTimer = null;
+  lookTimes.clear();
+  clearTimeout(lookLater);
+  lookLater = null;
+  clearTimeout(lookTimer);
+  lookTimer = null;
+  lookSent = null;
+  myLooks.length = 0; // a host this page connects to from here on hasn't counted them
   votes.clear();
   voteTimes.clear();
   myVotes.length = 0; // a host this page connects to from here on hasn't counted them (its own start afresh too)
@@ -494,7 +523,9 @@ export function host(player, room, resume, given = null) {
     p.online = pid === id;
     if (pid !== id && p.offlineAt == null) p.offlineAt = now;
     if (pid === id) delete p.offlineAt;
+    delete p.elsewhere; // each page says again as it connects (see Who's looking)
   }
+  if (elsewhere) S.players[id].elsewhere = true;
   me.room = S.room;
   me.host = true;
   rememberMe();
@@ -683,6 +714,7 @@ function onHostMessage(c, m) {
     return;
   }
   if (m.t === 'react') return passOnReaction(id, m.e);
+  if (m.t === 'elsewhere') return setLook(id, m.on === true);
   if (m.t === 'vote') return allowed(voteTimes, id, Date.now(), VOTE_MAX, VOTE_WINDOW) && castVote(id, m.g);
   if (m.t === 'act') {
     if (handoff) return tell(c, { t: 'err', msg: 'The host is changing. Try again in a moment.' });
@@ -737,6 +769,8 @@ function hello(c, m) {
     if (name) S.players[id].name = name;
   }
   setMark(S.players[id], m.mark); // a player coming back may have picked another symbol, or none
+  if (m.elsewhere === true) S.players[id].elsewhere = true; // connecting with the page out of sight (see Who's looking)
+  else delete S.players[id].elsewhere;
   const old = conns.get(id);
   if (old && old !== c) {
     // the same player connected again (a reload, or the same room in another tab): keep the newest
@@ -775,6 +809,32 @@ function allowed(times, id, now, max, windowMs) {
   return ok;
 }
 const reactionAllowed = (id, now) => allowed(reactTimes, id, now, REACT_MAX, REACT_WINDOW);
+
+/**
+ * Host: a player's page went out of sight (out: true) or came back (see Who's looking). It goes on their
+ * record, and everyone gets new views, for at most LOOK_MAX changes from each player in LOOK_WINDOW ms; past
+ * that, it goes out with the next views. While a hand-off is under way the new host has the game already:
+ * the player's next hello carries it there.
+ */
+function setLook(id, out) {
+  if (!S || handoff || !has(S.players, id) || !S.players[id].online || !!S.players[id].elsewhere === out) return;
+  if (out) S.players[id].elsewhere = true;
+  else delete S.players[id].elsewhere;
+  if (allowed(lookTimes, id, Date.now(), LOOK_MAX, LOOK_WINDOW)) commit();
+  else if (!lookLater) {
+    const g = gen;
+    lookLater = setTimeout(() => {
+      lookLater = null;
+      if (g === gen && S && !handoff) commit();
+    }, LOOK_WINDOW);
+  }
+}
+
+/** A player gone offline: whether their page was in sight no longer means anything. */
+const notHere = (p) => {
+  p.online = false;
+  delete p.elsewhere;
+};
 
 /** Host: sends a player's reaction to everyone in the room, this page included. Nothing of it is kept. */
 function passOnReaction(id, e) {
@@ -920,7 +980,7 @@ function dropPlayer(state, id) {
 function markLeft(state, id) {
   if (!has(state.players, id)) return;
   if (G.removable?.(state, id)) return dropPlayer(state, id);
-  state.players[id].online = false;
+  notHere(state.players[id]);
   state.players[id].offlineAt = 0;
 }
 
@@ -952,7 +1012,7 @@ function dropConnection(c) {
   if (c.cid && conns.get(c.cid) === c) {
     conns.delete(c.cid);
     if (S && has(S.players, c.cid)) {
-      S.players[c.cid].online = false;
+      notHere(S.players[c.cid]);
       S.players[c.cid].offlineAt = c.seen || Date.now(); // gone since we last heard from them
       commit();
     }
@@ -1145,6 +1205,37 @@ export function react(e) {
   return 0;
 }
 
+/**
+ * Says whether this page is out of sight just now (setup.js calls it as the page's visibility changes): the
+ * host marks it on this player's record, for everyone to see (see Who's looking). On the host's own page it
+ * goes straight on the record. A player connected to the host tells it, for at most LOOK_MAX changes in
+ * LOOK_WINDOW ms; past that, this page tells it how things are once it can. Not in a room, it's kept for the
+ * next hello.
+ */
+export function lookAway(out) {
+  elsewhere = !!out;
+  if (!me) return;
+  if (me.host) setLook(myId(), elsewhere);
+  else tellLook();
+}
+
+/** Player: tells the host whether this page is out of sight, if that's news to it and the limit allows; or later. */
+function tellLook() {
+  clearTimeout(lookTimer);
+  lookTimer = null;
+  if (!me || me.host || !hostConn || !hostConn.open || lookSent === null || lookSent === elsewhere) return;
+  const now = Date.now();
+  while (myLooks.length && now - myLooks[0] >= LOOK_WINDOW) myLooks.shift();
+  if (myLooks.length >= LOOK_MAX) {
+    const g = gen;
+    lookTimer = setTimeout(() => g === gen && tellLook(), myLooks[0] + LOOK_WINDOW - now);
+    return;
+  }
+  myLooks.push(now);
+  lookSent = elsewhere;
+  tell(hostConn, { t: 'elsewhere', on: elsewhere });
+}
+
 // ---------------------------------------------------------------- player
 
 /**
@@ -1245,7 +1336,8 @@ function connectToHost() {
     hostConn = c;
     lastHeard = Date.now();
     pingAt = 0;
-    tell(c, { t: 'hello', cid: me.cid, name: me.name, mark: cleanMark(me.mark), b: BUILD });
+    tell(c, { t: 'hello', cid: me.cid, name: me.name, mark: cleanMark(me.mark), b: BUILD, ...(elsewhere ? { elsewhere: true } : {}) });
+    lookSent = elsewhere;
     const again = voteToResend(); // a host that's new, or reloaded, hasn't heard it
     if (again) tell(c, again);
   });
@@ -1560,7 +1652,7 @@ function heartbeat() {
         conns.delete(id);
         shut(c);
         if (has(S.players, id)) {
-          S.players[id].online = false;
+          notHere(S.players[id]);
           S.players[id].offlineAt = c.seen || now; // gone since we last heard from them
           changed = true;
         }

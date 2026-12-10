@@ -23,6 +23,7 @@
 // and cover it in test/rules.test.js.
 import { PACKS, DEFAULT_PACKS } from './places.js';
 import { claimStatsRow } from '../../common/scoreboard.js';
+import { lookOf } from '../../common/looking.js';
 
 export const MAX_PLAYERS = 16; // in the room, people watching included
 export const MIN_SEATS = 3; // players a round needs
@@ -865,7 +866,7 @@ export function viewFor(S, id, now = Date.now()) {
   const players = {};
   for (const pid of Object.keys(S.players)) {
     const q = S.players[pid];
-    players[pid] = { name: q.name, mark: q.mark || '', online: q.online, plays: !!q.plays };
+    players[pid] = { name: q.name, mark: q.mark || '', online: q.online, plays: !!q.plays, ...lookOf(q) };
   }
 
   // Your card: the place and your role, or that you're an outsider (never who the other one is). Only

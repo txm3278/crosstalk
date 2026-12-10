@@ -14,7 +14,8 @@ export interface View {
   mySpot: Spot | null; // and your place (with two players, the same as the color)
   phase: 'lobby' | 'opening' | 'play' | 'over';
   // mark: the symbol the player picked (common/profile.js), or null. seat: the color they play
-  players: Record<string, { name: string; mark: string | null; seat: Seat | null; online: boolean; bot: boolean; level: 'easy' | 'medium' | 'hard' | null; left: boolean; wait: number | null }>;
+  // elsewhere: their page is out of sight (common/looking.js)
+  players: Record<string, { name: string; mark: string | null; seat: Seat | null; online: boolean; bot: boolean; level: 'easy' | 'medium' | 'hard' | null; left: boolean; wait: number | null; elsewhere?: boolean }>;
   seats: Record<Spot, string | null>; // who sits where; with two players, R2 and B2 are null
   watchers: string[];
   board: (Space | null)[];
