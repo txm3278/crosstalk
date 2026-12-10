@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   newGame, addPlayer, act, viewFor, expire, normalizeState, shiftClock, removable, lineUp, placePool, useSavedSettings, nextAsker,
   MAX_SEATS, MIN_SEATS, MIN_LIST, POINTS, VOTE_SECS, FINAL_SECS, LAST_SECS, TAKEOVER_AFTER, NUDGE_AFTER, NUDGE_EVERY, PASS_AFTER, NEXT_AFTER, STATE_VERSION,
+  PAIR_FROM, LOG_MAX,
 } from '../js/rules.js';
 import { PACKS, DEFAULT_PACKS } from '../js/places.js';
 
@@ -17,13 +18,19 @@ function room(n = 4) {
   return S;
 }
 
-/** Makes `id` the round's outsider (the one before takes their role), so a test knows who it is. */
-function outsiderIs(S, id) {
+/**
+ * Makes `ids` the round's outsiders, as many as it has (those before take their roles), so a test
+ * knows who they are.
+ */
+function outsiderIs(S, ...ids) {
   const R = S.R;
-  if (R.outsider === id) return;
-  R.roles[R.outsider] = R.roles[id];
-  delete R.roles[id];
-  R.outsider = id;
+  assert.equal(ids.length, R.outs.length);
+  const freed = R.outs.filter((x) => !ids.includes(x));
+  ids.filter((x) => !R.outs.includes(x)).forEach((id, k) => {
+    R.roles[freed[k]] = R.roles[id];
+    delete R.roles[id];
+  });
+  R.outs = ids.slice();
 }
 
 /** A started game with `n` players, `out` the outsider and `first` asking first. */
@@ -36,6 +43,9 @@ function started(n = 4, { out = 'p2', first = 'h', now = T0 } = {}) {
 }
 
 const run = (S, id, a, now = T0) => act(S, id, a, { now });
+
+/** Who `id` asks to keep questions going round a room of four: h → p2 → p3 → p4 → h, never straight back. */
+const nextIn = (id) => ({ h: 'p2', p2: 'p3', p3: 'p4', p4: 'h' })[id];
 
 describe('places', () => {
   test('every pack has 15 to 25 places, each with 6 to 8 different roles, and no place name twice', () => {
@@ -87,10 +97,12 @@ describe('the waiting room', () => {
     assert.equal(S.phase, 'play');
   });
 
-  test('the host’s settings: packs, minutes, rounds and roles, with anything else refused', () => {
+  test('the host’s settings: packs, minutes, rounds, roles and outsiders, with anything else refused', () => {
     const S = room(3);
-    assert.equal(run(S, 'h', { type: 'settings', packs: ['tall'], minutes: 5, rounds: 3, withRoles: false }), null);
-    assert.deepEqual(S.settings, { packs: ['tall'], minutes: 5, rounds: 3, withRoles: false });
+    assert.equal(run(S, 'h', { type: 'settings', packs: ['tall'], minutes: 5, rounds: 3, withRoles: false, outsiders: 2 }), null);
+    assert.deepEqual(S.settings, { packs: ['tall'], minutes: 5, rounds: 3, withRoles: false, outsiders: 2 });
+    for (const n of [0, 3, '2', true]) assert.match(run(S, 'h', { type: 'settings', outsiders: n }), /one outsider or two/);
+    assert.equal(S.settings.outsiders, 2);
     assert.match(run(S, 'h', { type: 'settings', packs: [] }), /at least one pack/);
     assert.match(run(S, 'h', { type: 'settings', packs: ['nope'] }), /Unknown place pack/);
     assert.match(run(S, 'h', { type: 'settings', minutes: 7 }), /minutes/);
@@ -112,8 +124,9 @@ describe('the waiting room', () => {
   });
 
   test('a new room takes the host’s saved settings, leaving out what no longer works', () => {
-    const S = useSavedSettings(newGame('ABCDE', 'h'), { packs: ['work', 'gone'], minutes: 10, rounds: 42, withRoles: false });
-    assert.deepEqual(S.settings, { packs: ['work'], minutes: 10, rounds: 5, withRoles: false });
+    const S = useSavedSettings(newGame('ABCDE', 'h'), { packs: ['work', 'gone'], minutes: 10, rounds: 42, withRoles: false, outsiders: 2 });
+    assert.deepEqual(S.settings, { packs: ['work'], minutes: 10, rounds: 5, withRoles: false, outsiders: 2 });
+    assert.equal(useSavedSettings(newGame('ABCDE', 'h'), { outsiders: 7 }).settings.outsiders, 1);
     assert.deepEqual(useSavedSettings(newGame('ABCDE', 'h'), null).settings.packs, DEFAULT_PACKS);
   });
 });
@@ -124,8 +137,9 @@ describe('dealing a round', () => {
     run(S, 'h', { type: 'start' });
     const R = S.R;
     assert.equal(R.ids.length, 5);
-    assert.ok(R.ids.includes(R.outsider));
-    assert.deepEqual(Object.keys(R.roles).sort(), R.ids.filter((id) => id !== R.outsider).sort());
+    assert.equal(R.outs.length, 1);
+    assert.ok(R.ids.includes(R.outs[0]));
+    assert.deepEqual(Object.keys(R.roles).sort(), R.ids.filter((id) => !R.outs.includes(id)).sort());
     const place = placePool(S.settings).find((p) => p.name === R.place);
     for (const role of Object.values(R.roles)) assert.ok(place.roles.includes(role));
     assert.ok(R.list.includes(R.place));
@@ -138,7 +152,7 @@ describe('dealing a round', () => {
     const S = room(4);
     run(S, 'h', { type: 'settings', withRoles: false });
     run(S, 'h', { type: 'start' });
-    const someone = S.R.ids.find((id) => id !== S.R.outsider);
+    const someone = S.R.ids.find((id) => id !== S.R.outs[0]);
     assert.deepEqual(viewFor(S, someone, T0).card, { outside: false, place: S.R.place, role: null });
   });
 
@@ -149,7 +163,7 @@ describe('dealing a round', () => {
     run(S, 'h', { type: 'start' });
     const seen = [S.R.place];
     for (let i = 0; i < pool - MIN_LIST; i++) {
-      run(S, S.R.outsider, { type: 'guess', place: S.R.place });
+      run(S, S.R.outs[0], { type: 'guess', place: S.R.place });
       S.round = 1; // keep the game going
       assert.equal(run(S, 'h', { type: 'next' }), null);
       assert.ok(!seen.includes(S.R.place), `${S.R.place} came up twice`);
@@ -157,7 +171,7 @@ describe('dealing a round', () => {
       assert.equal(S.R.list.length, pool - seen.length + 1);
     }
     const last = S.R.place;
-    run(S, S.R.outsider, { type: 'guess', place: S.R.place });
+    run(S, S.R.outs[0], { type: 'guess', place: S.R.place });
     run(S, 'h', { type: 'next' });
     assert.equal(S.R.list.length, pool - 1, 'the list is whole again, but for last round’s place');
     assert.ok(!S.R.list.includes(last), 'last round’s place can’t come straight back');
@@ -236,6 +250,197 @@ describe('questions', () => {
     assert.match(run(S, 'p3', { type: 'nudge' }, T0 + 99999), /your turn/);
     run(S, 'p3', { type: 'ask', id: 'p4' }, T0 + 100000);
     assert.equal(S.R.nudge.n, 0, 'nudges start again each turn');
+  });
+
+  test('everyone sees how many questions each player has had this round; a turn taken or passed on isn’t one', () => {
+    const S = started(4);
+    const counts = () => Object.fromEntries(viewFor(S, 'p2', T0).round.who.map((w) => [w.id, w.asked]));
+    assert.deepEqual(counts(), { h: 0, p2: 0, p3: 0, p4: 0 });
+    for (const [from, to] of [['h', 'p3'], ['p3', 'p4'], ['p4', 'p2'], ['p2', 'p3']]) assert.equal(run(S, from, { type: 'ask', id: to }), null);
+    assert.deepEqual(counts(), { h: 0, p2: 1, p3: 2, p4: 1 });
+    run(S, 'h', { type: 'pass' }, T0 + PASS_AFTER);
+    assert.deepEqual(counts(), { h: 0, p2: 1, p3: 2, p4: 1 }, 'passing the turn on asks nobody anything');
+    // the counts outlast the questions kept
+    for (let i = 0; i < LOG_MAX; i++) assert.equal(run(S, S.R.q.to, { type: 'ask', id: nextIn(S.R.q.to) }, T0 + PASS_AFTER), null);
+    assert.equal(S.R.log.length, LOG_MAX);
+    assert.equal(Object.values(counts()).reduce((a, b) => a + b, 0), LOG_MAX + 4);
+  });
+
+  test('the round’s questions: the latest while it’s on, and every one of them once it’s over', () => {
+    const S = started(4);
+    for (let i = 0; i < 20; i++) assert.equal(run(S, S.R.q.to, { type: 'ask', id: nextIn(S.R.q.to) }), null);
+    assert.equal(viewFor(S, 'h', T0).round.log.length, 12);
+    run(S, 'p2', { type: 'guess', place: S.R.place });
+    const log = viewFor(S, 'h', T0).round.log;
+    assert.equal(log.length, 20);
+    assert.deepEqual(log.slice(0, 2).map((q) => [q.from, q.to]), [['h', 'p2'], ['p2', 'p3']]);
+  });
+});
+
+describe('two outsiders', () => {
+  /** A started game of `n` players with the setting for two: `outs` the outsiders, Host asking first. */
+  function pairGame(n = PAIR_FROM, outs = ['p2', 'p3']) {
+    const S = room(n);
+    run(S, 'h', { type: 'settings', outsiders: 2 });
+    assert.equal(run(S, 'h', { type: 'start' }), null);
+    outsiderIs(S, ...outs);
+    S.R.q = { from: null, to: 'h', at: T0 };
+    return S;
+  }
+  /** Everyone in the round but `by` and `target` votes yes on the accusation. */
+  const allYes = (S, by, target) => {
+    for (const id of S.R.ids) if (id !== by && id !== target) run(S, id, { type: 'vote', yes: true });
+  };
+
+  test('with the setting and 8 players or more, a round has two outsiders, with no role; with fewer, one', () => {
+    for (const n of [PAIR_FROM, MAX_SEATS]) {
+      const S = room(n);
+      run(S, 'h', { type: 'settings', outsiders: 2 });
+      run(S, 'h', { type: 'start' });
+      const R = S.R;
+      assert.equal(R.outs.length, 2);
+      assert.notEqual(R.outs[0], R.outs[1]);
+      assert.deepEqual(Object.keys(R.roles).sort(), R.ids.filter((id) => !R.outs.includes(id)).sort());
+      for (const id of R.outs) assert.deepEqual(viewFor(S, id, T0).card, { outside: true, place: null, role: null });
+      assert.equal(viewFor(S, 'h', T0).round.outsiders, 2);
+    }
+    const S = room(PAIR_FROM - 1);
+    run(S, 'h', { type: 'settings', outsiders: 2 });
+    run(S, 'h', { type: 'start' });
+    assert.equal(S.R.outs.length, 1);
+    assert.equal(viewFor(S, 'h', T0).round.outsiders, 1);
+  });
+
+  test('neither outsider is told who the other is, and nobody else is told either', () => {
+    const S = pairGame();
+    const C = structuredClone(S);
+    outsiderIs(C, 'p2', 'p5'); // Kim is the other outsider instead of Sam
+    for (const id of ['p2', 'h', 'p4', 'p6']) assert.deepEqual(viewFor(C, id, T0), viewFor(S, id, T0), `${id} can tell`);
+    for (const id of S.R.ids) assert.ok(!JSON.stringify(viewFor(S, id, T0)).includes('"outs"'));
+  });
+
+  test('catching either one with an accusation wins the round for the group, and the accuser scores the bonus', () => {
+    const S = pairGame();
+    run(S, 'h', { type: 'accuse', id: 'p3' });
+    allYes(S, 'h', 'p3');
+    assert.equal(S.R.end, 'caught');
+    assert.equal(S.R.winner, 'group');
+    for (const id of S.R.ids) assert.equal(S.R.gains[id] || 0, id === 'h' ? POINTS.group + POINTS.accuser : id === 'p2' || id === 'p3' ? 0 : POINTS.group, id);
+    for (const id of ['p2', 'p3']) assert.deepEqual([S.score[id].asOut, S.score[id].outWon], [1, 0]);
+    assert.equal(S.score.h.catches, 1);
+    const r = viewFor(S, 'p4', T0).round.result;
+    assert.deepEqual([r.outsider, r.others], ['p3', ['p2']], 'the one caught, then the other');
+    assert.deepEqual(r.cards.map((c) => c.id).sort(), S.R.ids.filter((id) => id !== 'p2' && id !== 'p3').sort());
+    assert.deepEqual([S.history[0].outsider, S.history[0].name, S.history[0].others], ['p3', 'Sam', ['p2']]);
+  });
+
+  test('an outsider who catches the other loses with them, and scores nothing for it', () => {
+    const S = pairGame();
+    run(S, 'p2', { type: 'accuse', id: 'p3' });
+    allYes(S, 'p2', 'p3');
+    assert.equal(S.R.end, 'caught');
+    assert.equal(S.R.gains.p2, undefined);
+    assert.equal(S.score.p2.catches, 0);
+    assert.equal(S.R.gains.h, POINTS.group);
+  });
+
+  test('an accusation that lands on anyone else wins the round for both outsiders', () => {
+    const S = pairGame();
+    run(S, 'p3', { type: 'accuse', id: 'p4' });
+    allYes(S, 'p3', 'p4');
+    assert.equal(S.R.end, 'framed');
+    assert.deepEqual(S.R.gains, { p2: POINTS.outsider, p3: POINTS.outsider });
+    for (const id of ['p2', 'p3']) assert.deepEqual([S.score[id].asOut, S.score[id].outWon], [1, 1]);
+  });
+
+  test('either can name the place: right wins the round for both, wrong loses it for both', () => {
+    const S = pairGame();
+    assert.match(run(S, 'h', { type: 'guess', place: S.R.place }), /Only an outsider/);
+    assert.equal(run(S, 'p3', { type: 'guess', place: S.R.place }), null);
+    assert.equal(S.R.end, 'named');
+    assert.deepEqual(S.R.gains, { p2: POINTS.outsider, p3: POINTS.outsider });
+    assert.deepEqual([S.R.lead, S.history[0].others], ['p3', ['p2']], 'the story is about whoever named it');
+
+    const W = pairGame();
+    run(W, 'p2', { type: 'guess', place: W.R.list.find((p) => p !== W.R.place) });
+    assert.equal(W.R.end, 'wrong');
+    assert.equal(W.R.winner, 'group');
+    assert.equal(W.R.gains.p3 || 0, 0, 'the other outsider loses too');
+    assert.equal(Object.keys(W.R.gains).length, PAIR_FROM - 2);
+  });
+
+  /** Everyone votes as time runs out: `votes` is voter → who they vote for. Returns when. */
+  function finalVote(S, votes) {
+    const at = S.ends;
+    expire(S, at);
+    assert.equal(S.phase, 'final');
+    for (const [from, to] of Object.entries(votes)) assert.equal(run(S, from, { type: 'suspect', id: to }, at), null);
+    return at;
+  }
+
+  test('time’s up, one outsider alone on top: caught, with the last guess; the other stays hidden', () => {
+    const S = pairGame();
+    finalVote(S, { h: 'p2', p2: 'h', p3: 'h', p4: 'p2', p5: 'p2', p6: 'p3', p7: 'p2', p8: 'p4' });
+    assert.equal(S.phase, 'last');
+    assert.deepEqual(S.R.caught, ['p2']);
+    for (const id of ['h', 'p3', 'p4']) assert.deepEqual(viewFor(S, id, T0).round.caught, ['p2']);
+    assert.match(run(S, 'p3', { type: 'guess', place: S.R.place }), /Only Pat can name the place now/, 'not the hidden one');
+    assert.match(run(S, 'h', { type: 'guess', place: S.R.place }), /Only Pat/);
+    run(S, 'p2', { type: 'guess', place: S.R.list.find((p) => p !== S.R.place) });
+    assert.equal(S.R.end, 'cornered');
+    assert.equal(S.R.winner, 'group');
+    assert.deepEqual([S.history[0].outsider, S.history[0].others, S.history[0].caught], ['p2', ['p3'], ['p2']]);
+  });
+
+  test('time’s up, both outsiders tied on top: both caught, either makes the last guess, and the first counts', () => {
+    const S = pairGame();
+    finalVote(S, { h: 'p2', p2: 'h', p3: 'h', p4: 'p2', p5: 'p2', p6: 'p3', p7: 'p3', p8: 'p3' });
+    assert.equal(S.phase, 'last');
+    assert.deepEqual(viewFor(S, 'h', T0).round.caught, ['p2', 'p3']);
+    assert.equal(run(S, 'p3', { type: 'guess', place: S.R.place }), null);
+    assert.equal(S.R.end, 'stolen');
+    assert.deepEqual(S.R.gains, { p2: POINTS.outsider, p3: POINTS.outsider });
+    assert.match(run(S, 'p2', { type: 'guess', place: S.R.place }), /no place to name/);
+    const r = viewFor(S, 'h', T0).round.result;
+    assert.deepEqual([r.outsider, r.others, r.caught], ['p3', ['p2'], ['p2', 'p3']]);
+  });
+
+  test('time’s up, an outsider tied on top with anyone else: the outsiders win', () => {
+    const S = pairGame();
+    finalVote(S, { h: 'p2', p2: 'h', p3: 'h', p4: 'p2', p5: 'p2', p6: 'h', p7: 'p3', p8: 'p4' });
+    assert.equal(S.R.end, 'escaped');
+    assert.deepEqual(S.R.gains, { p2: POINTS.outsider, p3: POINTS.outsider });
+  });
+
+  test('two caught: with one gone, the other can still guess; with both gone 20 seconds, the group wins', () => {
+    const tied = { h: 'p2', p2: 'h', p3: 'h', p4: 'p2', p5: 'p2', p6: 'p3', p7: 'p3', p8: 'p3' };
+    const S = pairGame();
+    let at = finalVote(S, tied);
+    Object.assign(S.players.p2, { online: false, offlineAt: at });
+    assert.equal(expire(S, at + TAKEOVER_AFTER), false, 'Sam is still here');
+    assert.equal(S.phase, 'last');
+    assert.equal(run(S, 'p3', { type: 'guess', place: S.R.place }, at + TAKEOVER_AFTER), null);
+    assert.equal(S.R.end, 'stolen');
+
+    const B = pairGame();
+    at = finalVote(B, tied);
+    Object.assign(B.players.p2, { online: false, offlineAt: at });
+    Object.assign(B.players.p3, { online: false, offlineAt: at + 5000 });
+    assert.equal(expire(B, B.deadline), false, 'Sam has only been gone 15 seconds');
+    assert.equal(B.deadline, at + 5000 + TAKEOVER_AFTER, 'the host looks again once both have been gone long enough');
+    assert.match(run(B, 'h', { type: 'calloff' }, B.deadline), /ends with their last guess/);
+    assert.equal(expire(B, B.deadline), true);
+    assert.equal(B.R.end, 'cornered');
+    assert.equal(B.revealAt, at + 5000 + TAKEOVER_AFTER, 'without waiting out the clock');
+    assert.deepEqual(B.history[0].caught, ['p2', 'p3']);
+
+    // both already gone when the vote catches them: the group wins at once
+    const T = pairGame();
+    expire(T, T.ends);
+    for (const id of ['p2', 'p3']) Object.assign(T.players[id], { online: false, offlineAt: 0 });
+    for (const [from, to] of Object.entries({ h: 'p2', p4: 'p2', p5: 'p2', p6: 'p3', p7: 'p3', p8: 'p3' })) run(T, from, { type: 'suspect', id: to });
+    assert.equal(T.phase, 'reveal');
+    assert.equal(T.R.end, 'cornered');
   });
 });
 
@@ -413,9 +618,9 @@ describe('time’s up', () => {
     assert.deepEqual(viewFor(S, 'h', T0).round.suspects, null, 'nobody sees the votes yet');
     run(S, 'p2', { type: 'suspect', id: 'p3' });
     assert.equal(S.phase, 'last');
-    assert.equal(viewFor(S, 'p4', T0).round.caught, 'p2');
+    assert.deepEqual(viewFor(S, 'p4', T0).round.caught, ['p2']);
     assert.equal(viewFor(S, 'p4', T0).round.suspects.length, 4);
-    assert.match(run(S, 'h', { type: 'guess', place: S.R.place }), /Only the outsider/);
+    assert.match(run(S, 'h', { type: 'guess', place: S.R.place }), /Only Pat can name the place now/);
     run(S, 'p2', { type: 'guess', place: S.R.place });
     assert.equal(S.R.end, 'stolen');
     assert.deepEqual(S.R.gains, { p2: POINTS.outsider });
@@ -522,9 +727,11 @@ describe('dropping out', () => {
     assert.deepEqual(S.R.gains, {});
     assert.deepEqual(S.history, []);
     S.players.p3.online = true;
+    assert.equal(viewFor(S, 'h', T0).round.deal, 1);
     run(S, 'h', { type: 'next' });
     assert.equal(S.round, 1);
     assert.equal(S.phase, 'play');
+    assert.equal(viewFor(S, 'h', T0).round.deal, 2, 'the round dealt again has a number of its own, so nobody’s notes carry over');
   });
 
   test('someone in the round stays in it if they leave, and can’t be removed until it’s over; anyone else can go', () => {
@@ -678,6 +885,37 @@ describe('saving and handing over', () => {
     const R = started(4);
     delete R.R.sameAs;
     assert.deepEqual(normalizeState(R).R.sameAs, {}, 'a round saved before it had sameAs');
+
+    // a round saved before there could be two outsiders: one, under `outsider`
+    const O = started(4);
+    run(O, 'h', { type: 'ask', id: 'p3' });
+    run(O, 'p3', { type: 'ask', id: 'p4' });
+    O.R.outsider = 'p2';
+    for (const k of ['outs', 'caught', 'lead', 'deal', 'asked']) delete O.R[k];
+    delete O.dealt;
+    normalizeState(O);
+    assert.deepEqual(O.R.outs, ['p2']);
+    assert.ok(!Object.hasOwn(O.R, 'outsider'));
+    assert.deepEqual([O.R.caught, O.R.lead, O.R.deal, O.dealt], [[], null, 0, 0]);
+    assert.deepEqual(O.R.asked, { p3: 1, p4: 1 }, 'counted from the questions so far');
+    assert.equal(viewFor(O, 'p2', T0).card.outside, true);
+    run(O, 'p2', { type: 'guess', place: O.R.place });
+    assert.equal(O.R.end, 'named');
+    run(O, 'h', { type: 'next' });
+    assert.equal(O.R.deal, 1);
+    // … and one saved during a caught outsider's last guess, with a finished round from before
+    const L = started(3);
+    expire(L, L.ends);
+    for (const [from, to] of [['h', 'p2'], ['p3', 'p2'], ['p2', 'h']]) run(L, from, { type: 'suspect', id: to });
+    assert.equal(L.phase, 'last');
+    L.R.outsider = 'p2';
+    for (const k of ['outs', 'caught', 'lead']) delete L.R[k];
+    L.history = [{ r: 1, place: 'bakery', outsider: 'p3', name: 'Sam', end: 'named', by: null, target: null, guess: 'bakery', winner: 'outsider', left: 0 }];
+    normalizeState(L);
+    assert.deepEqual(L.R.caught, ['p2']);
+    assert.deepEqual([L.history[0].others, L.history[0].caught], [[], []]);
+    assert.equal(run(L, 'p2', { type: 'guess', place: L.R.place }), null);
+    assert.equal(L.R.end, 'stolen');
   });
 
   test('the host hands the game to someone online', () => {
