@@ -5,7 +5,7 @@ import { resetNetwork, failSignIn, hangConnects, Peer } from '../testing/fake-pe
 import { test, describe, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { MARKS, MARK_NAMES, cleanMark, savedMark, saveMark, markHtml, myMarkButton } from '../profile.js';
+import { MARKS, MARK_NAMES, MARK_COLUMNS, cleanMark, savedMark, saveMark, markHtml, myMarkButton } from '../profile.js';
 import {
   results, noteResult, resultsSummary, resultsCsv, sawItEnd, MAX_RESULTS, isPractice, tonight, nightSummary, NIGHT_GAP, NIGHT_OVER,
   playingAs, onNoted, opponents, headToHead, nameJoins, joinNames, unjoinName, sameAs, withJoins, playedTogether, localDay,
@@ -29,6 +29,18 @@ describe('the symbol by your name', () => {
       assert.ok(MARK_NAMES[m], `a name for ${m}`);
     }
     for (const bad of ['', 'x', '<b>', '🦊🦊', null, 5, {}]) assert.equal(cleanMark(bad), '');
+  });
+
+  test('every symbol is offered once, as a single emoji, and the ones from before are all still there', () => {
+    assert.equal(new Set(MARKS).size, MARKS.length);
+    for (const m of MARKS) assert.equal([...m].length, 1, `${m} (${MARK_NAMES[m]}) is one character, with nothing added`);
+    assert.ok(MARKS.includes('🐻'), 'the bear, as asked');
+    assert.equal(MARKS.length % MARK_COLUMNS, 0, 'full rows in the picker');
+    // a room or a browser saved before more were added keeps the symbol it had
+    const before = ['🦊', '🐙', '🦉', '🐢', '🦄', '🐝', '🌵', '🍄', '🌙', '⭐', '🔥', '🍀', '🎲', '🎯', '🎈', '👾'];
+    for (const m of before) assert.equal(cleanMark(m), m);
+    window.localStorage.setItem('gn-mark', JSON.stringify('🦉'));
+    assert.equal(savedMark(), '🦉');
   });
 
   test('a picked symbol is kept for every game, and can be cleared', () => {

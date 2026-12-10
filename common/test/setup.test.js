@@ -578,6 +578,54 @@ describe('between games', () => {
     assert.deepEqual(saved.night.games, { 'outrank/': 1 }, 'kept with the new room');
   });
 
+  test('tonight’s standings: the host joins two names from their window, everyone sees one row, and Undo takes it back', async () => {
+    const { pat } = await hosting();
+    playOne(pat);
+    // earlier tonight, Pat played as Patty, and won a game against Ana
+    hostNet.addResult({ game: 'outrank/', key: 'EARLY:1', room: 'EARLY', outcome: 'lost', summary: '', players: ['Ana', 'Patty'], winners: ['Patty'] });
+    tick(10);
+    $('.dock [data-dock=standings]').click();
+    const rows = () => doc.querySelectorAll('.nightdlg tbody tr').map((tr) => tr.textContent);
+    assert.deepEqual(rows(), ['Patty11', 'Ana (you)12', 'Pat01']);
+    assert.equal($('.nightsame').hidden, false, 'the host has the way to join names');
+    assert.deepEqual($('#night-name').children.map((o) => o.textContent), ['Ana', 'Pat', 'Patty']);
+    // Ana and Pat played together: two people
+    $('#night-name').value = 'Ana';
+    $('#night-as').value = 'Pat';
+    $('.nightdlg [data-night=join]').click();
+    assert.match($('.nightsame [role=status]').textContent, /Ana and Pat played in the same game/);
+    $('#night-name').value = 'Patty';
+    $('.nightdlg [data-night=join]').focus();
+    $('.nightdlg [data-night=join]').click();
+    tick(10);
+    assert.equal($('.nightsame [role=status]').textContent, 'Patty counts as Pat now, for everyone in the room.');
+    assert.deepEqual(rows(), ['Ana (you)12', 'Pat12'], 'one row for Pat');
+    assert.deepEqual(pat.nights.at(-1).joins, [{ name: 'Patty', as: 'Pat' }], 'on Pat’s screen too');
+    assert.equal($('.nightsame .joins').textContent, 'Patty counts as Pat. Undo');
+    assert.equal(doc.activeElement, $('.nightdlg [data-night=join]'), 'focus stays on Join');
+    // undone, with no other join to go on to, focus goes to the way to join names
+    $('.nightsame [data-unjoin]').click();
+    tick(10);
+    assert.deepEqual(rows(), ['Patty11', 'Ana (you)12', 'Pat01']);
+    assert.equal($('.nightsame [role=status]').textContent, 'Patty counts as someone of their own again.');
+    assert.equal(pat.nights.at(-1).joins, undefined);
+    assert.equal(doc.activeElement, $('.nightsame summary'), 'focus goes on to the way to join names');
+  });
+
+  test('tonight’s standings name the best pair, once two people have won together twice', async () => {
+    await hosting();
+    /** @returns {import('../records.js').Result} */
+    const game = (n) => ({ game: 'crosstalk/', key: `CT:${n}`, room: 'CT', outcome: 'won', summary: '', players: ['Ana', 'Bo', 'Cy', 'Di'], winners: ['Ana', 'Bo'] });
+    hostNet.addResult(game(1));
+    tick(10);
+    $('.dock [data-dock=standings]').click();
+    assert.equal($('.nightdlg .nightpair').hidden, true, 'not after one win together');
+    hostNet.addResult(game(2));
+    tick(10);
+    assert.equal($('.nightdlg .nightpair').hidden, false);
+    assert.equal($('.nightdlg .nightpair').textContent, 'Best pair tonight: Ana and Bo, with 2 wins together');
+  });
+
   test('the picture of the standings: what became of it is said in their window, and it’s named after the day where the player is', async () => {
     const { pat } = await hosting();
     // a canvas that draws nothing, and a record of the links the page clicks to save a file
@@ -599,7 +647,7 @@ describe('between games', () => {
     try {
       playOne(pat);
       $('.dock [data-dock=standings]').click();
-      const said = () => $('.nightdlg [role=status]').textContent;
+      const said = () => $('.nightdlg .dk-said').textContent;
       assert.equal(said(), '');
       $('.nightdlg [data-night=picture]').click();
       await settled();

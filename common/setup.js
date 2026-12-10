@@ -8,8 +8,9 @@
 // when a phone wakes up, keeping the host's screen on, and between games the
 // dock at the foot of the screen: the vote for what to play next (with the
 // host's "Pick for us"), tonight's standings (which the host keeps for the
-// whole room, and takes along to the next game; game by game, with a picture
-// to share), and the switch for notifications on your turn (also on the first
+// whole room, and takes along to the next game; game by game, with the best
+// pair, a picture to share, and for the host a way to join two names into one
+// person), and the switch for notifications on your turn (also on the first
 // page). It also tells the host whenever the page goes out of sight or comes
 // back, so the room sees who's looking (net.js). Each game's main.js calls
 // startPage() once, then handles its own buttons and forms.
@@ -26,8 +27,8 @@ import {
   showHeadsUp, hideHeadsUp, floatReaction, openMarkPicker, closeMarkPicker, showDock, hideDock, showStandings, closeStandings, standingsOpen,
   sayInStandings,
 } from './overlays.js';
-import { onNoted, playingAs, localDay } from './records.js';
-import { gamesLine, nameKey, standingsTables } from './night.js';
+import { onNoted, playingAs, localDay, sameAs } from './records.js';
+import { gamesLine, nameKey, pairLine, standingsTables } from './night.js';
 import { makePicture, sharePicture } from './picture.js';
 import { notifySupported, notifyOn, notifyBlocked, switchNotify, notifyFrom, registerWorker, clearNotifications } from './notify.js';
 
@@ -69,6 +70,7 @@ export function startPage(o) {
   let votes = {}; // the room's votes for the next game, by game's folder (net.js's 'votes')
   let myVote = ''; // this player's vote, as net.js has it (the host says it again after a reload)
   let standings = null; // the night's standings, as the host sent them (net.js's 'night'), while they have a game in them
+  let standingsHost = false; // … and whether their window shows the host's way to join names, as it was last drawn
   let seen = 0; // results this tab has seen arrive, so a vote put away on one result comes back for the next
   let shutFor = -1; // … the result whose vote this player put away
   let arrived = -1; // … the result whose vote slides in: one seen arriving, not one found on joining
@@ -89,6 +91,8 @@ export function startPage(o) {
     if (cancel) cancel.hidden = !!state.view || !state.status;
     keepAwake(net.hostingForOthers()); // the host's screen stays on while others play (awake.js)
     showDockNow();
+    // the game changed hands with the standings open: only the host has the way to join names
+    if (standings && standingsOpen() && amHost(state.view) !== standingsHost) showStandings(standingsModel(), { open: false });
   }
 
   net.init({
@@ -604,13 +608,31 @@ export function startPage(o) {
     showDockNow();
   }
 
+  /** Whether this player hosts the room in view. */
+  function amHost(V) {
+    return !!V && V.host === V.me;
+  }
+
   function standingsModel() {
-    const me = nameKey(nameIn(state.view));
+    const joins = standings.joins || [];
+    // your row is the one your name counts as, if the host joined it to another
+    const me = nameKey(sameAs(joins)(nameIn(state.view)));
+    standingsHost = amHost(state.view);
     return {
       line: gamesLine(standings.games, titleOf),
+      pair: pairLine(standings.pair),
       tables: standingsTables(standings, titleOf).map((t) => ({ ...t, rows: t.rows.map((r) => ({ ...r, you: !!me && nameKey(r.name) === me })) })),
       note: 'The host’s page keeps this for the whole room, from game to game. Games against the practice bot aren’t in it.',
       onPicture: shareStandings,
+      // only the host can join two names into one person; everyone else sees the standings that come of it
+      joins: standingsHost
+        ? {
+          list: joins,
+          names: standings.rows.map((r) => r.name).sort((a, b) => a.localeCompare(b)),
+          onJoin: net.joinNightNames,
+          onUndo: net.unjoinNightName,
+        }
+        : null,
     };
   }
 
@@ -628,6 +650,7 @@ export function startPage(o) {
     const plan = {
       date: new Date().toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }),
       line: gamesLine(standings.games, titleOf),
+      pair: pairLine(standings.pair),
       tables: standingsTables(standings, titleOf),
     };
     const key = JSON.stringify(plan);

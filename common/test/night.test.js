@@ -1,10 +1,13 @@
 // Tests for the night's standings (common/night.js): one table for the whole evening, kept by the host's
-// page with the game, sent to everyone, kept across a reload and a hand-off, and carried to the next room.
-// The networking runs on the stand-in for PeerJS, as in net.test.js.
+// page with the game, sent to everyone, kept across a reload and a hand-off, and carried to the next room;
+// the best pair in it, and the names the host joins into one person. The networking runs on the stand-in
+// for PeerJS, as in net.test.js.
 import { resetNetwork } from '../testing/fake-peer.js'; // also a stand-in for the browser's storage
 import { test, describe, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { addToNight, cleanStandings, cleanNight, mergeNights, standingsOf, ranked, gamesLine, ROWS_MAX } from '../night.js';
+import {
+  addToNight, cleanStandings, cleanNight, mergeNights, standingsOf, ranked, gamesLine, ROWS_MAX, PAIRS_SHOWN, pairLine, joinNames, unjoinName,
+} from '../night.js';
 import { NIGHT_GAP } from '../records.js';
 import { keysFor } from '../storage.js';
 import * as outrank from '../../outrank/js/rules.js';
@@ -137,6 +140,138 @@ describe('the night’s standings, as a table', () => {
   });
 });
 
+/** A Crosstalk game won by `winners`, everyone else in `players` on the other team. */
+const team = (n, winners, players = ['Ana', 'Bo', 'Cy', 'Di'], extra = {}) => result(n, { game: 'crosstalk/', players, winners, ...extra });
+
+describe('the best pair', () => {
+  test('the two who won most often on the same side, from two wins together; one win isn’t enough', () => {
+    let n = addToNight(null, team(1, ['Ana', 'Bo']), 1000);
+    assert.equal(n.pair, undefined, 'one win together could be luck');
+    assert.equal(pairLine(n.pair), '');
+    n = addToNight(n, team(2, ['Cy', 'Di']), 2000);
+    n = addToNight(n, team(3, ['Bo', 'Ana']), 3000);
+    assert.deepEqual(n.pair, { names: [['Ana', 'Bo']], wins: 2, more: 0 });
+    assert.equal(pairLine(n.pair), 'Best pair tonight: Ana and Bo, with 2 wins together');
+    assert.deepEqual(standingsOf(n).pair, n.pair, 'everyone is sent it');
+  });
+
+  test('pairs with as many wins together are all named, then how many more', () => {
+    let n = addToNight(null, team(1, ['Ana', 'Bo']), 1000);
+    n = addToNight(n, team(2, ['Ana', 'Bo']), 2000);
+    n = addToNight(n, team(3, ['Di', 'Cy']), 3000);
+    n = addToNight(n, team(4, ['Cy', 'Di']), 4000);
+    assert.deepEqual(n.pair, { names: [['Ana', 'Bo'], ['Cy', 'Di']], wins: 2, more: 0 });
+    assert.equal(pairLine(n.pair), 'Best pairs tonight, with 2 wins together each: Ana and Bo; Cy and Di');
+    // a team of four winning twice is six pairs with two wins each
+    const four = ['Ana', 'Bo', 'Cy', 'Di', 'Ed', 'Flo', 'Gus', 'Hal'];
+    let m = addToNight(null, team(1, four.slice(0, 4), four), 1000);
+    m = addToNight(m, team(2, four.slice(0, 4), four), 2000);
+    assert.equal(m.pair.names.length, PAIRS_SHOWN);
+    assert.equal(m.pair.more, 6 - PAIRS_SHOWN);
+    assert.equal(pairLine(m.pair), 'Best pairs tonight, with 2 wins together each: Ana and Bo; Ana and Cy; Ana and Di; and 3 more pairs');
+  });
+
+  test('only Crosstalk teams and Outrank partners are pairs: Whereabouts’ winners tied, each for themselves', () => {
+    let n = addToNight(null, result(1, { game: 'whereabouts/', players: ['Ana', 'Bo', 'Cy'], winners: ['Ana', 'Bo'] }), 1000);
+    n = addToNight(n, result(2, { game: 'whereabouts/', players: ['Ana', 'Bo', 'Cy'], winners: ['Ana', 'Bo'] }), 2000);
+    assert.equal(n.pair, undefined);
+    // Outrank with partners: both partners win
+    n = addToNight(n, result(3, { players: ['Ana', 'Bo', 'Cy', 'Di'], winners: ['Cy', 'Di'] }), 3000);
+    n = addToNight(n, result(4, { players: ['Ana', 'Bo', 'Cy', 'Di'], winners: ['Di', 'Cy'] }), 4000);
+    assert.deepEqual(n.pair, { names: [['Cy', 'Di']], wins: 2, more: 0 });
+    assert.equal(addToNight(null, result(5), 1000).pair, undefined, 'a game for two has one winner');
+  });
+
+  test('a best pair from elsewhere is checked: people in the table, each pair once, and wins that add up', () => {
+    const rows = [{ name: 'Ana', played: 3, won: 3 }, { name: 'Bo', played: 3, won: 2 }, { name: 'Cy', played: 3, won: 0 }];
+    const pair = (p) => cleanStandings({ games: { 'crosstalk/': 3 }, rows, pair: p }).pair;
+    assert.deepEqual(pair({ names: [['ana', 'BO']], wins: 2, more: -4 }), { names: [['Ana', 'Bo']], wins: 2, more: 0 }, 'spelled as the table spells them');
+    assert.equal(pair({ names: [['Ana', 'Bo']], wins: 3 }), undefined, 'more wins together than Bo has wins');
+    assert.equal(pair({ names: [['Ana', 'Bo']], wins: 1 }), undefined, 'one win isn’t enough');
+    assert.equal(pair({ names: [['Ana', 'Mallory']], wins: 2 }), undefined, 'someone not in the table');
+    assert.equal(pair({ names: [['Ana', 'ana']], wins: 2 }), undefined, 'one person isn’t a pair');
+    assert.deepEqual(pair({ names: [['Ana', 'Bo'], ['Bo', 'Ana'], ['<b>', 'x'], 'Ana and Bo'], wins: 2 }).names, [['Ana', 'Bo']]);
+    assert.equal(pair('nonsense'), undefined);
+  });
+});
+
+describe('names the host joins into one person', () => {
+  /** Sam played two games, then changed their name to Sammy for the third. */
+  const night = () => {
+    const four = ['Ana', 'Sam', 'Cy', 'Di'];
+    let n = addToNight(null, team(1, ['Ana', 'Sam'], four), 1000);
+    n = addToNight(n, team(2, ['Ana', 'Sam'], four), 2000);
+    return addToNight(n, team(3, ['Cy', 'Di'], ['Ana', 'Sammy', 'Cy', 'Di']), 3000);
+  };
+
+  test('a name joined to another makes one row, under the name it counts as, in every table, for everyone', () => {
+    const n = night();
+    assert.deepEqual(n.rows.map((r) => r.name), ['Ana', 'Sam', 'Cy', 'Di', 'Sammy']);
+    const j = /** @type {any} */ (joinNames(n, 'Sammy', 'Sam', 4000));
+    assert.deepEqual(j.rows.map((r) => [r.name, r.won, r.played]), [['Ana', 2, 3], ['Sam', 2, 3], ['Cy', 1, 3], ['Di', 1, 3]]);
+    assert.deepEqual(j.by['crosstalk/'].map((r) => r.name), ['Ana', 'Sam', 'Cy', 'Di']);
+    assert.deepEqual(j.joins, [{ name: 'Sammy', as: 'Sam' }]);
+    assert.deepEqual(standingsOf(j).joins, [{ name: 'Sammy', as: 'Sam' }], 'everyone is sent the joins…');
+    assert.ok(!('joined' in standingsOf(j)), '… but not the host’s record of them');
+    // Sammy goes on playing: the games count for Sam
+    const more = addToNight(j, team(4, ['Sammy', 'Ana'], ['Ana', 'Sammy', 'Cy', 'Di']), 5000);
+    assert.deepEqual(more.rows.find((r) => r.name === 'Sam'), { name: 'Sam', played: 4, won: 3, drawn: 0 });
+    assert.deepEqual(more.pair, { names: [['Ana', 'Sam']], wins: 3, more: 0 }, 'the best pair counts them as one too');
+  });
+
+  test('two names that played in the same game are two people, so they can’t be joined', () => {
+    const n = night();
+    assert.equal(joinNames(n, 'Ana', 'Sam'), 'Ana and Sam played in the same game, so they must be two different people.');
+    assert.equal(joinNames(n, 'Sammy', 'sammy'), 'Pick two different names.');
+    assert.equal(joinNames(n, 'Sammy', 'Mallory'), 'Pick two names from tonight’s standings.');
+    const j = /** @type {any} */ (joinNames(n, 'Sammy', 'Sam', 4000));
+    assert.equal(joinNames(j, 'Sammy', 'Sam'), 'Sammy and Sam count as one person already.');
+    assert.equal(joinNames(j, 'Cy', 'Sammy'), 'Cy and Sam played in the same game, so they must be two different people.', 'with Sammy counted as Sam');
+    // a game with both names in it comes in later: they're two people after all, and the join goes
+    const both = addToNight(j, team(5, ['Sam', 'Sammy'], ['Sam', 'Sammy', 'Cy', 'Di']), 6000);
+    assert.equal(both.joins, undefined);
+    assert.deepEqual(both.rows.map((r) => r.name).sort(), ['Ana', 'Cy', 'Di', 'Sam', 'Sammy']);
+  });
+
+  test('a join can be undone, and Sammy is someone of their own again', () => {
+    const j = /** @type {any} */ (joinNames(night(), 'Sammy', 'Sam', 4000));
+    const u = unjoinName(j, 'sammy', 5000);
+    assert.deepEqual(u.rows.map((r) => r.name), ['Ana', 'Sam', 'Cy', 'Di', 'Sammy']);
+    assert.equal(u.joins, undefined);
+    assert.equal(unjoinName(u, 'Sammy', 6000), null, 'nothing to undo');
+    // joined again later, it counts: the latest for each name wins
+    const again = /** @type {any} */ (joinNames(u, 'Sammy', 'Sam', 7000));
+    assert.deepEqual(again.joins, [{ name: 'Sammy', as: 'Sam' }]);
+  });
+
+  test('joins are kept with the table, and when two tables merge, the latest for each name counts, undone ones too', () => {
+    const j = /** @type {any} */ (joinNames(night(), 'Sammy', 'Sam', 4000));
+    assert.deepEqual(cleanNight(JSON.parse(JSON.stringify(j)), 5000).joins, [{ name: 'Sammy', as: 'Sam' }], 'saved with the room, and back');
+    // the room moved on with the join, and it was undone there; the room left behind still has it
+    const undone = unjoinName(j, 'Sammy', 6000);
+    assert.equal(mergeNights(j, undone, 7000).joins, undefined, 'the undo stands');
+    assert.equal(mergeNights(undone, j, 7000).joins, undefined, 'whichever way round');
+    // a join made in only one of them is kept
+    const other = addToNight(night(), team(9, ['Ana', 'Ed'], ['Ana', 'Ed', 'Cy', 'Di']), 3500);
+    assert.deepEqual(mergeNights(other, j, 7000).joins, [{ name: 'Sammy', as: 'Sam' }]);
+    // a join on a clock behind the table's latest still comes after it
+    const behind = /** @type {any} */ (joinNames(undone, 'Sammy', 'Sam', 1));
+    assert.deepEqual(behind.joins, [{ name: 'Sammy', as: 'Sam' }]);
+  });
+
+  test('joins from elsewhere are checked: names in the table, each joined once, and no loops', () => {
+    const rows = [{ name: 'Ana', played: 3, won: 1 }, { name: 'Sam', played: 3, won: 2 }];
+    const joins = (list) => cleanStandings({ games: { 'crosstalk/': 3 }, rows, joins: list }).joins;
+    assert.deepEqual(joins([{ name: ' Sammy ', as: 'sam' }]), [{ name: 'Sammy', as: 'sam' }]);
+    assert.deepEqual(joins([{ name: 'Sammy', as: 'Samuel' }, { name: 'Samuel', as: 'Sam' }]).length, 2, 'one counting as another, in turn');
+    assert.equal(joins([{ name: 'Ana', as: 'Sam' }]), undefined, 'a name with a row of its own isn’t joined to anyone');
+    assert.equal(joins([{ name: 'Sammy', as: 'Mallory' }]), undefined, 'it counts as someone in the table');
+    assert.equal(joins([{ name: 'X', as: 'Y' }, { name: 'Y', as: 'X' }]), undefined, 'a loop');
+    assert.deepEqual(joins([{ name: 'Sammy', as: 'Sam' }, { name: 'sammy', as: 'Ana' }]), [{ name: 'Sammy', as: 'Sam' }], 'each name once');
+    assert.equal(joins('nonsense'), undefined);
+  });
+});
+
 // ---------------------------------------------------------------- over the network
 
 let copies = 0;
@@ -262,5 +397,31 @@ describe('the night’s standings, in a room', () => {
     conn.send({ t: 'night', n: 'nonsense' });
     tick(10);
     assert.equal(latest(P), null);
+  });
+
+  test('the host joins two names for everyone, refuses two who played together, and the joins go with the game', async () => {
+    const { H, P } = await room();
+    H.net.addResult(result(1)); // Ana and Bo
+    H.net.addResult(result(2, { players: ['Ana', 'Bobby'], winners: ['Bobby'] })); // Bo changed their name
+    tick(10);
+    assert.equal(P.net.joinNightNames('Bobby', 'Bo'), 'Only the host can change tonight’s standings.');
+    assert.match(H.net.joinNightNames('Ana', 'Bo'), /played in the same game/);
+    assert.equal(H.net.joinNightNames('Bobby', 'Bo'), '');
+    tick(10);
+    const rows = [{ name: 'Ana', played: 2, won: 1, drawn: 0 }, { name: 'Bo', played: 2, won: 1, drawn: 0 }];
+    assert.deepEqual(latest(P).rows, rows, 'one row for Bo, on everyone’s screen');
+    assert.deepEqual(latest(P).joins, [{ name: 'Bobby', as: 'Bo' }]);
+    assert.deepEqual(latest(H).rows, rows, 'the host’s own page too');
+    // saved with the game, it goes to the next host, who can undo it
+    H.net.handOff(P.view.me);
+    tick(3000);
+    assert.equal(P.view.host, P.view.me, 'Bo hosts now');
+    assert.deepEqual(latest(P).joins, [{ name: 'Bobby', as: 'Bo' }]);
+    assert.equal(H.net.unjoinNightName('Bobby'), 'Only the host can change tonight’s standings.');
+    assert.equal(P.net.unjoinNightName('Bobby'), '');
+    tick(10);
+    assert.deepEqual(latest(H).rows.map((r) => r.name), ['Ana', 'Bo', 'Bobby']);
+    assert.equal(latest(H).joins, undefined);
+    assert.match(P.net.unjoinNightName('Bobby'), /doesn’t count as anyone else/);
   });
 });

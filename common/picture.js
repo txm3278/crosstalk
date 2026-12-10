@@ -25,6 +25,7 @@ export const PICTURE_FONTS = {
   headline: `400 84px ${DISPLAY}`,
   title: `400 44px ${DISPLAY}`,
   body: `500 30px ${BODY}`,
+  pair: `700 30px ${BODY}`,
   name: `700 32px ${BODY}`,
   number: `600 32px ${BODY}`,
   small: `600 26px ${BODY}`,
@@ -84,15 +85,17 @@ function wrapText(text, font, max, measure, most) {
  * @typedef {{ type: 'text', text: string, x: number, y: number, max: number, font: string, fill: string, align: 'left' | 'right' | 'center' }} TextOp
  *   (y is the text's baseline; max is the width it was fitted to)
  * @typedef {{ width: number, height: number, ops: (RectOp | TextOp)[] }} PictureLayout
- * @typedef {{ date: string, line: string, tables: StandingsTable[] }} StandingsPlan what the picture shows:
- *   the day ("Wed 9 Dec"), the night's games in a line, and the tables (standingsTables in night.js)
+ * @typedef {{ date: string, line: string, pair?: string, tables: StandingsTable[] }} StandingsPlan what the picture
+ *   shows: the day ("Wed 9 Dec"), the night's games in a line, the best pair in a line (pairLine in night.js) or ''
+ *   for none, and the tables (standingsTables in night.js)
  */
 
 /**
  * Where everything in the picture of tonight's standings goes, from top to bottom: the site's name and the
- * day, the heading and the night's games, a block for each table (the night as a whole first, then each
- * game's own: a place, a name and the numbers on each row, whoever leads picked out in yellow), and where to
- * play. Long tables stop at FIRST_ROWS or GAME_ROWS rows, with how many more. The height follows from what's on it.
+ * day, the heading, the night's games and the best pair (in yellow), a block for each table (the night as a
+ * whole first, then each game's own: a place, a name and the numbers on each row, whoever leads picked out in
+ * yellow), and where to play. Long tables stop at FIRST_ROWS or GAME_ROWS rows, with how many more. The
+ * height follows from what's on it.
  * @param {StandingsPlan} p @param {(text: string, font: string) => number} measure the width of a text in a font, in px
  * @returns {PictureLayout}
  */
@@ -122,7 +125,9 @@ export function standingsPicture(p, measure) {
   text(p.date, PICTURE_WIDTH - PAD, y + px(F.brand) - 6, PICTURE_WIDTH - PAD - brandEnd, F.small, C.mute, 'right');
   y += px(F.brand) + GAP + px(F.headline);
   text('Tonight’s standings', PAD, y, inner, F.headline, C.ink);
-  y = lines(p.line, PAD, y + 8, inner, F.body, C.mute, 2) + GAP;
+  y = lines(p.line, PAD, y + 8, inner, F.body, C.mute, 2);
+  if (p.pair) y = lines(p.pair, PAD, y + 4, inner, F.pair, C.sun, 3);
+  y += GAP;
 
   p.tables.forEach((t, i) => {
     const top = y;
