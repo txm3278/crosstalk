@@ -29,6 +29,7 @@ export interface RoundView {
   nudgeBy: string | null;
   nudgeIn: number | null; // ms until the asker can be nudged
   takeIn: number | null; // ms until anyone in the round can take an absent asker's turn (0 = now)
+  passIn: number | null; // ms until the host can pass the asker's turn on (0 = now)
   awayIn: number | null; // ms until the host can call off the round, with someone in it gone (0 = now)
   accused: string[]; // who has made their accusation this round
   vote: { by: string; target: string; voted: string[]; mine: boolean | null } | null; // the accusation being voted on
@@ -60,7 +61,7 @@ export interface View {
   settings: { packs: string[]; minutes: number; rounds: number; withRoles: boolean; listSize: number };
   players: Record<string, { name: string; mark: string; online: boolean; plays: boolean }>; // mark: a symbol the player picked, or ''
   upNext: string[]; // who'd play if a round started now
-  deadlineIn: number | null;
+  deadlineIn: number | null; // ms left on the round's clock, or on a vote's (or a last guess's)
   roundLeft: number | null;
   ticking: boolean;
   paused: boolean;

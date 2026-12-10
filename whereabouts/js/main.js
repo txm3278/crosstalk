@@ -31,10 +31,10 @@ const { confirmThen } = startPage({
   title: 'Whereabouts',
   invitees: 'your friends',
   onView(before, v) {
-    // Waits the host counts (taking an absent asker's turn, a nudge, calling off a round, moving on from a
-    // result): redraw as each is over, since the host sends nothing then.
+    // Waits the host counts (taking an absent asker's turn, a nudge, passing a turn on, calling off a
+    // round, moving on from a result): redraw as each is over, since the host sends nothing then.
     const R = v?.round;
-    const waits = v ? [R?.takeIn, R?.awayIn, R?.nudgeIn, v.nextIn].filter((w) => w > 0) : [];
+    const waits = v ? [R?.takeIn, R?.awayIn, R?.nudgeIn, R?.passIn, v.nextIn].filter((w) => w > 0) : [];
     for (const w of waits) setTimeout(() => state.view === v && render(), w + 50);
     soundsFor(before, v);
     nudged(before, v);
@@ -161,7 +161,7 @@ function needed(V) {
 
 // ---------------------------------------------------------------- events
 
-const SIMPLE_ACTIONS = ['start', 'again', 'take', 'nudge', 'next', 'reset', 'clearStats'];
+const SIMPLE_ACTIONS = ['start', 'again', 'take', 'nudge', 'pass', 'next', 'reset', 'clearStats'];
 
 document.addEventListener('click', (e) => {
   const b = /** @type {HTMLButtonElement | null} */ (/** @type {Element} */ (e.target).closest('[data-act]'));
@@ -186,11 +186,12 @@ document.addEventListener('click', (e) => {
   }
 });
 
-// Folding sections stay open or shut across redraws: the questions so far, and the rules during a game.
-// The toggle event doesn't bubble, so it's caught on its way down.
+// Folding sections stay open or shut across redraws: the questions so far, the list of places (from round
+// to round too), and the rules during a game. The toggle event doesn't bubble, so it's caught on its way down.
 document.addEventListener('toggle', (e) => {
   const el = /** @type {HTMLDetailsElement} */ (e.target);
   if (el.id === 'qlog') state.local.logOpen = el.open;
+  else if (el.id === 'placelist') state.local.placesOpen = el.open;
   else if (el.id === 'gamehelp') state.local.helpOpen = el.open;
 }, true);
 

@@ -1,9 +1,11 @@
 /* Whereabouts, on top of ../common/base.css.
    VOICE: game-night poster: punchy, playful, readable at a glance while someone is bluffing.
    IDEA: a trip where one of you lost the itinerary. Each player's secret is a luggage tag with the place
-   and their role written on it; the outsider's tag is blank, dark, with only "the outsider" on it.
+   and their role written on it; the outsider's is the same paper tag with "the outsider" written on it, so
+   nobody can spot it across a table. For the same reason nothing in a round's panel takes the outsider's or
+   the group's colour: those are for the result.
    PICTURE: the paper luggage tag (stencil place name, a punched hole), and the question passing from one name to the next.
-   COLOUR and TYPE: lilac-white by day, ink-violet by night; teal for the group, magenta for the outsider; sun-yellow
+   COLOUR and TYPE: lilac-white by day, ink-violet by night; teal for the group, magenta for the outsider (on results only); sun-yellow
    for clocks and alerts. Saira Stencil One + Instrument Sans.
    LAYOUT: header on top; the round's panel on the left (your tag, the clock, whose turn it is, accusing, the list of
    places); chat, players and points on the right; one column under 900px, the chat right under the panel. */
@@ -22,24 +24,21 @@
 .logo span{color:var(--G)}.logo span+span{color:var(--O)}
 .demo{display:flex;flex-direction:column;gap:22px;background:radial-gradient(120% 80% at 0% 0%,rgba(23,168,150,.28),transparent 60%),radial-gradient(120% 80% at 100% 100%,rgba(224,69,123,.3),transparent 60%),var(--win)}
 .demo-tags{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
-.demo-tags .tag:first-child{transform:rotate(-2deg)}.demo-tags .tag.out{transform:rotate(2deg) translateY(8px)}
+.demo-tags .tag:first-child{transform:rotate(-2deg)}.demo-tags .tag+.tag{transform:rotate(2deg) translateY(8px)}
 .demo-q{display:flex;flex-direction:column;gap:4px;font-size:18px}
 .demo-q p{margin:0}.demo-q .lbl{color:#cfc6e0;font-size:14px;margin-top:6px}
 .rules summary{cursor:pointer;font-weight:700;font-size:19px;padding:12px 0;min-height:44px}
 .rules ol{padding-left:1.3em;margin:0 0 14px;max-width:72ch}.rules li{margin-bottom:6px}
 
-/* the luggage tag: your card. The group's is paper with the place on it; the outsider's is dark */
+/* the luggage tag: your card. Everyone's is paper, the outsider's included: only the words differ */
 .tag{position:relative;display:flex;flex-direction:column;gap:2px;padding:14px 18px 16px 38px;border-radius:10px 22px 22px 10px;background:var(--paper);color:var(--paperink);box-shadow:0 5px 0 color-mix(in srgb,var(--G) 60%,#000),0 14px 30px -18px rgba(20,10,40,.6);overflow-wrap:anywhere}
 .tag::before{content:"";position:absolute;left:13px;top:50%;width:13px;height:13px;margin-top:-6px;border-radius:50%;background:var(--bg);box-shadow:inset 0 0 0 3px color-mix(in srgb,var(--paperink) 25%,transparent)}
 .tag .lbl{font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:color-mix(in srgb,var(--paperink) 60%,transparent)}
 .tag .where{font:400 clamp(30px,4.4vw,44px)/1.05 var(--disp);margin:0 0 6px}
 .tag .role{font-size:20px;font-weight:700}
 .tag p{margin:4px 0 0;font-weight:600}
-.tag.out{background:var(--win);color:var(--wink);box-shadow:0 5px 0 color-mix(in srgb,var(--O) 70%,#000),0 14px 30px -18px rgba(20,10,40,.6)}
-.tag.out .where{color:var(--O)}.tag.out .lbl{color:#cfc6e0}
-.tag.out::before{box-shadow:inset 0 0 0 3px rgba(255,255,255,.2)}
 .tagtop{display:flex;justify-content:space-between;align-items:center;gap:10px}
-.tag .btn{min-height:34px;padding:2px 10px;font-size:14px;border-color:currentColor;color:inherit}
+.tag .btn{min-height:44px;padding:2px 12px;font-size:14px;border-color:currentColor;color:inherit}
 .tag.shut{flex-direction:row;flex-wrap:wrap;align-items:center;justify-content:space-between;background:transparent;color:var(--ink);border:2px dashed color-mix(in srgb,var(--ink) 30%,transparent);box-shadow:none}
 .tag.shut p{margin:0}.tag.shut::before{background:color-mix(in srgb,var(--ink) 15%,transparent);box-shadow:none}
 .panel>.tag,.panel>.watchbar{margin-bottom:18px}
@@ -63,6 +62,8 @@
 .qbox>p{margin:4px 0}
 .qline{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;margin:0 0 6px!important;font-size:22px;font-weight:700;overflow-wrap:anywhere}
 .qline i{font:400 28px/1 var(--disp);font-style:normal;color:var(--sun);-webkit-text-stroke:1px #1b1526}
+/* words for screen readers only, such as "asked" for the arrow */
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .asks .btn{border-color:var(--t,var(--ink))}
 .qlog{margin-top:10px}
 .qlog summary{cursor:pointer;font-weight:600;font-size:15px;min-height:32px}
@@ -79,17 +80,20 @@
 p.note{margin-top:12px}
 .votebar .btn{min-width:88px}
 
-/* the places that could be in play: chips, or buttons for the outsider */
+/* the places that could be in play, folded during a round (the same for everyone): chips, or for the outsider
+   buttons that look just like them, so the list doesn't give them away either */
 .placelist{margin-top:16px;padding:14px;border-radius:16px;background:color-mix(in srgb,var(--ink) 4%,transparent);border:1px solid var(--line)}
-.placelist h3{margin:0 0 2px;font-size:18px}.placelist h3 small{font-size:14px;font-weight:500;color:var(--mute)}
+.placelist h3,.placelist>summary{margin:0 0 2px;font-size:18px;font-weight:700}
+.placelist small{font-size:14px;font-weight:500;color:var(--mute)}
+details.placelist{padding:4px 14px}details.placelist[open]{padding-bottom:14px}
+.placelist>summary{cursor:pointer;min-height:44px;padding:9px 0;margin:0}
 .plgroup h4{margin:10px 0 6px;font-size:14px;text-transform:uppercase;letter-spacing:.05em;color:var(--mute)}
 .places{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px}
-.places li{padding:4px 10px;border-radius:99px;background:var(--panel);border:1px solid var(--line);font-size:15px;font-weight:600}
-.places li.here{background:var(--G);border-color:var(--G);color:var(--Gink)}
+.places li,.pl{display:flex;align-items:center;min-height:40px;padding:4px 12px;border-radius:99px;background:var(--panel);border:1px solid var(--line);color:var(--ink);font:inherit;font-size:15px;font-weight:600}
 .guessing .places li{padding:0;border:0;background:none}
-.pl{min-height:40px;padding:6px 12px;border-radius:99px;border:2px solid color-mix(in srgb,var(--O) 50%,transparent);background:var(--panel);color:var(--ink);font:inherit;font-size:15px;font-weight:600;cursor:pointer;text-align:left}
-.pl:hover{background:var(--Osoft)}
-.pl.sure{background:var(--O);border-color:var(--O);color:var(--Oink)}
+.pl{cursor:pointer;text-align:left}
+.pl:hover{background:color-mix(in srgb,var(--ink) 8%,var(--panel))}
+.pl.sure{background:var(--ink);border-color:var(--ink);color:var(--bg)}
 
 /* someone watching */
 .watchbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;padding:10px 14px;border-radius:14px;background:color-mix(in srgb,var(--ink) 6%,transparent);font-weight:600}
@@ -155,7 +159,7 @@ details.howto:not([open])>summary{margin:0}
    way through carries on, not over */
 @media (prefers-reduced-motion:no-preference){
   .panel.arrive>:nth-child(2){animation-delay:calc(var(--age,0s) + .04s)}.panel.arrive>:nth-child(3){animation-delay:calc(var(--age,0s) + .08s)}.panel.arrive>:nth-child(n+4){animation-delay:calc(var(--age,0s) + .12s)}
-  /* a new round: the tag swings in on its string */
+  /* a new round (once: see render() in ui.js): the tag swings in on its string */
   .panel.arrive>.tag{animation:swing .8s cubic-bezier(.2,1.4,.4,1) both;animation-delay:var(--age,0s);transform-origin:20px 50%}
   /* a round's result: the place card turns over, then who was who */
   .panel.arrive .placecard{animation:flip .6s ease-out both;animation-delay:calc(var(--age,0s) + .3s)}

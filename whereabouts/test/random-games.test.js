@@ -9,7 +9,9 @@
 //   - nobody sees anyone else's role, nor anyone else's vote before it's counted;
 //   - no secret token, and nothing of S.secrets, is ever sent.
 // It also checks that every field is one the screen knows how to clean, that every
-// screen draws, and that the buttons a screen offers send something the host accepts.
+// screen draws, that during a round the outsider's panel and card carry the same
+// classes as everyone else's (so nothing coloured gives them away across a table),
+// and that the buttons a screen offers send something the host accepts.
 // Seeded, so a failure can be replayed. Run with: node --test
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -26,7 +28,7 @@ const STEPS = 500;
 /** Nonsense a doctored page might send. */
 function junk(rng) {
   const values = [null, 0, -1, 5, 99, 'x', 'h', '__proto__', [], ['town'], {}, true, false, 1e9, 'bakery'];
-  const types = ['seat', 'settings', 'start', 'again', 'ask', 'take', 'nudge', 'accuse', 'vote', 'suspect', 'guess', 'clock', 'calloff', 'next', 'kick', 'handoff',
+  const types = ['seat', 'settings', 'start', 'again', 'ask', 'take', 'nudge', 'pass', 'accuse', 'vote', 'suspect', 'guess', 'clock', 'calloff', 'next', 'kick', 'handoff',
     'chat', 'reset', 'clearStats', 'nope'];
   const v = () => pick(rng, values);
   return { type: pick(rng, types), play: v(), packs: v(), minutes: v(), rounds: v(), withRoles: v(), id: v(), yes: v(), place: v(), pause: v(), text: v() };
@@ -90,7 +92,8 @@ function play(rng, check) {
       const player = () => pick(rng, R.ids);
       if (r2 < 0.5) run(R.q.to, { type: 'ask', id: player() });
       else if (r2 < 0.56) run(player(), { type: 'take' });
-      else if (r2 < 0.62) run(anyone(), { type: 'nudge' });
+      else if (r2 < 0.6) run(anyone(), { type: 'nudge' });
+      else if (r2 < 0.62) run(S.host, { type: 'pass' });
       else if (r2 < 0.72) run(player(), { type: 'accuse', id: rng() < 0.5 ? R.outsider : player() });
       else if (r2 < 0.78) run(R.outsider, { type: 'guess', place: rng() < 0.4 ? R.place : pick(rng, R.list) });
       else if (r2 < 0.83) run(S.host, { type: 'clock', pause: rng() < 0.5 });
@@ -153,7 +156,7 @@ function offered(html, V) {
   for (const [, type, id] of html.matchAll(/data-act="(ask|accuse|suspect)" data-id="([^"]+)"/g)) out.push([{ type, id }, `${type} ${id}`]);
   for (const [, i] of html.matchAll(/data-act="guess" data-i="(\d+)"/g)) out.push([{ type: 'guess', place: V.round.list[+i] }, `guess ${i}`]);
   for (const [, ok] of html.matchAll(/data-act="vote" data-ok="([01])"/g)) out.push([{ type: 'vote', yes: ok === '1' }, `vote ${ok}`]);
-  for (const type of ['take', 'nudge', 'calloff', 'play', 'watch']) if (html.includes(`data-act="${type}"`)) out.push([type === 'play' || type === 'watch' ? { type: 'seat', play: type === 'play' } : { type }, type]);
+  for (const type of ['take', 'nudge', 'pass', 'calloff', 'play', 'watch']) if (html.includes(`data-act="${type}"`)) out.push([type === 'play' || type === 'watch' ? { type: 'seat', play: type === 'play' } : { type }, type]);
   return out;
 }
 
@@ -171,6 +174,7 @@ describe('random games', () => {
           if (S.phase === 'over') ended++;
           const R = S.R;
           const isLive = LIVE.includes(S.phase);
+          const looks = new Map(); // during a round: each player in it → the classes on their panel and card
           for (const id of Object.keys(S.players)) {
             const v = viewFor(S, id, now);
             const where = `seed ${g}, step ${step}, ${id} in phase ${S.phase}`;
@@ -210,7 +214,14 @@ describe('random games', () => {
               assert.deepEqual(focusClashes(html), [], `${where}: two controls focus can’t tell apart`);
               // every button the screen offers sends something the host accepts
               for (const [a, what] of offered(html, state.view)) assert.equal(act(structuredClone(S), id, a, { now }), null, `${where}: the ${what} button`);
+              if (isLive && R.ids.includes(id)) {
+                looks.set(id, `${html.match(/<section class="(panel[^"]*)"/)?.[1]} / ${html.match(/<section class="(tag[^"]*)"/)?.[1]}`);
+              }
             }
+          }
+          // the outsider's screen looks like everyone else's in the round (the words aside)
+          if (looks.has(R?.outsider)) {
+            for (const [id, look] of looks) assert.equal(look, looks.get(R.outsider), `seed ${g}, step ${step}, phase ${S.phase}: ${id}’s panel or card differs from the outsider’s`);
           }
         });
       } finally {
