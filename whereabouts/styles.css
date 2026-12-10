@@ -1,0 +1,193 @@
+/* Whereabouts, on top of ../common/base.css.
+   VOICE: game-night poster: punchy, playful, readable at a glance while someone is bluffing.
+   IDEA: a trip where one of you lost the itinerary. Each player's secret is a luggage tag with the place
+   and their role written on it; the outsider's tag is blank, dark, with only "the outsider" on it.
+   PICTURE: the paper luggage tag (stencil place name, a punched hole), and the question passing from one name to the next.
+   COLOUR and TYPE: lilac-white by day, ink-violet by night; teal for the group, magenta for the outsider; sun-yellow
+   for clocks and alerts. Saira Stencil One + Instrument Sans.
+   LAYOUT: header on top; the round's panel on the left (your tag, the clock, whose turn it is, accusing, the list of
+   places); chat, players and points on the right; one column under 900px, the chat right under the panel. */
+:root{
+--G:#17a896;--Gink:#04201c;--Gsoft:light-dark(#d7f4ef,#11312d);--Gtext:light-dark(#0b7a6c,#5fe0cd);
+--O:#e0457b;--Oink:#fff;--Osoft:light-dark(#fde1eb,#3c1424);--Otext:light-dark(#b5245a,#ff8fb4);
+--paper:#fbf6ea;--paperink:#1b1526}
+@supports not (color:light-dark(#000,#fff)){
+  :root{--Gsoft:#d7f4ef;--Gtext:#0b7a6c;--Osoft:#fde1eb;--Otext:#b5245a}
+  @media (prefers-color-scheme:dark){:root{--Gsoft:#11312d;--Gtext:#5fe0cd;--Osoft:#3c1424;--Otext:#ff8fb4}}
+}
+.tG{--t:var(--G);--tink:var(--Gink);--tsoft:var(--Gsoft);--ttext:var(--Gtext)}
+.tO{--t:var(--O);--tink:var(--Oink);--tsoft:var(--Osoft);--ttext:var(--Otext)}
+
+/* landing */
+.logo span{color:var(--G)}.logo span+span{color:var(--O)}
+.demo{display:flex;flex-direction:column;gap:22px;background:radial-gradient(120% 80% at 0% 0%,rgba(23,168,150,.28),transparent 60%),radial-gradient(120% 80% at 100% 100%,rgba(224,69,123,.3),transparent 60%),var(--win)}
+.demo-tags{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.demo-tags .tag:first-child{transform:rotate(-2deg)}.demo-tags .tag.out{transform:rotate(2deg) translateY(8px)}
+.demo-q{display:flex;flex-direction:column;gap:4px;font-size:18px}
+.demo-q p{margin:0}.demo-q .lbl{color:#cfc6e0;font-size:14px;margin-top:6px}
+.rules summary{cursor:pointer;font-weight:700;font-size:19px;padding:12px 0;min-height:44px}
+.rules ol{padding-left:1.3em;margin:0 0 14px;max-width:72ch}.rules li{margin-bottom:6px}
+
+/* the luggage tag: your card. The group's is paper with the place on it; the outsider's is dark */
+.tag{position:relative;display:flex;flex-direction:column;gap:2px;padding:14px 18px 16px 38px;border-radius:10px 22px 22px 10px;background:var(--paper);color:var(--paperink);box-shadow:0 5px 0 color-mix(in srgb,var(--G) 60%,#000),0 14px 30px -18px rgba(20,10,40,.6);overflow-wrap:anywhere}
+.tag::before{content:"";position:absolute;left:13px;top:50%;width:13px;height:13px;margin-top:-6px;border-radius:50%;background:var(--bg);box-shadow:inset 0 0 0 3px color-mix(in srgb,var(--paperink) 25%,transparent)}
+.tag .lbl{font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:color-mix(in srgb,var(--paperink) 60%,transparent)}
+.tag .where{font:400 clamp(30px,4.4vw,44px)/1.05 var(--disp);margin:0 0 6px}
+.tag .role{font-size:20px;font-weight:700}
+.tag p{margin:4px 0 0;font-weight:600}
+.tag.out{background:var(--win);color:var(--wink);box-shadow:0 5px 0 color-mix(in srgb,var(--O) 70%,#000),0 14px 30px -18px rgba(20,10,40,.6)}
+.tag.out .where{color:var(--O)}.tag.out .lbl{color:#cfc6e0}
+.tag.out::before{box-shadow:inset 0 0 0 3px rgba(255,255,255,.2)}
+.tagtop{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.tag .btn{min-height:34px;padding:2px 10px;font-size:14px;border-color:currentColor;color:inherit}
+.tag.shut{flex-direction:row;flex-wrap:wrap;align-items:center;justify-content:space-between;background:transparent;color:var(--ink);border:2px dashed color-mix(in srgb,var(--ink) 30%,transparent);box-shadow:none}
+.tag.shut p{margin:0}.tag.shut::before{background:color-mix(in srgb,var(--ink) 15%,transparent);box-shadow:none}
+.panel>.tag,.panel>.watchbar{margin-bottom:18px}
+
+/* game shell */
+.round{font-weight:700;white-space:nowrap}.rm{display:none}
+.bar .chip{white-space:nowrap}
+
+/* the clocks: the round's, and a vote's */
+.clock{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin:12px 0 0!important;padding:8px 14px;border-radius:12px;background:var(--sun);color:#1b1526;font-weight:700}
+.clock b{font:400 26px/1 var(--disp);font-variant-numeric:tabular-nums}
+.clock.urgent{background:#b3202a;color:#fff}
+.clock.paused{background:color-mix(in srgb,var(--ink) 12%,transparent);color:var(--ink)}
+.clockctl{display:inline-flex;gap:6px;margin-left:auto}
+.clock .btn{min-height:36px;padding:4px 12px;border-color:currentColor;color:inherit;background:transparent}
+.nudged{margin:12px 0 0!important;padding:8px 14px;border-radius:12px;background:var(--sun);color:#1b1526;font-weight:700}
+.endgame{justify-content:flex-end;margin-top:22px}
+
+/* whose turn it is, and the questions so far */
+.qbox{margin-top:14px;padding:12px 14px;border-radius:16px;background:color-mix(in srgb,var(--ink) 5%,transparent)}
+.qbox>p{margin:4px 0}
+.qline{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;margin:0 0 6px!important;font-size:22px;font-weight:700;overflow-wrap:anywhere}
+.qline i{font:400 28px/1 var(--disp);font-style:normal;color:var(--sun);-webkit-text-stroke:1px #1b1526}
+.asks .btn{border-color:var(--t,var(--ink))}
+.qlog{margin-top:10px}
+.qlog summary{cursor:pointer;font-weight:600;font-size:15px;min-height:32px}
+.qlog ol{margin:6px 0 0;padding-left:1.3em;font-size:15px;color:var(--mute)}
+
+/* accusing, and the votes */
+.accuse,.accused{margin-top:14px;padding:12px 14px;border-radius:16px;border:1px dashed color-mix(in srgb,var(--ink) 30%,transparent)}
+.accuse h3,.accused h3{margin:0 0 4px;font-size:18px}
+.accuse .actions{margin-top:10px}
+.accuse .btn.sure{background:var(--O);border-color:var(--O);color:var(--Oink)}
+.accused ul{margin:0;padding-left:1.1em;display:flex;flex-direction:column;gap:4px;overflow-wrap:anywhere}
+.accused small{color:var(--mute)}
+.note{font-size:15px;color:var(--mute);margin:0 0 6px}
+p.note{margin-top:12px}
+.votebar .btn{min-width:88px}
+
+/* the places that could be in play: chips, or buttons for the outsider */
+.placelist{margin-top:16px;padding:14px;border-radius:16px;background:color-mix(in srgb,var(--ink) 4%,transparent);border:1px solid var(--line)}
+.placelist h3{margin:0 0 2px;font-size:18px}.placelist h3 small{font-size:14px;font-weight:500;color:var(--mute)}
+.plgroup h4{margin:10px 0 6px;font-size:14px;text-transform:uppercase;letter-spacing:.05em;color:var(--mute)}
+.places{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px}
+.places li{padding:4px 10px;border-radius:99px;background:var(--panel);border:1px solid var(--line);font-size:15px;font-weight:600}
+.places li.here{background:var(--G);border-color:var(--G);color:var(--Gink)}
+.guessing .places li{padding:0;border:0;background:none}
+.pl{min-height:40px;padding:6px 12px;border-radius:99px;border:2px solid color-mix(in srgb,var(--O) 50%,transparent);background:var(--panel);color:var(--ink);font:inherit;font-size:15px;font-weight:600;cursor:pointer;text-align:left}
+.pl:hover{background:var(--Osoft)}
+.pl.sure{background:var(--O);border-color:var(--O);color:var(--Oink)}
+
+/* someone watching */
+.watchbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;padding:10px 14px;border-radius:14px;background:color-mix(in srgb,var(--ink) 6%,transparent);font-weight:600}
+
+/* a round's result */
+.banner.tO,.banner.tG{background:var(--t);color:var(--tink)}
+.banner .you{font:400 26px/1.1 var(--disp);margin:2px 0 6px}
+.reveal{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:14px;margin-top:14px;align-items:start}
+.placecard{display:flex;flex-direction:column;gap:4px;padding:16px 18px;border-radius:16px;background:var(--paper);color:var(--paperink);box-shadow:0 5px 0 color-mix(in srgb,var(--G) 60%,#000);transform:rotate(-1.5deg)}
+.placecard .lbl{font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:color-mix(in srgb,var(--paperink) 60%,transparent)}
+.placecard b{font:400 clamp(30px,4vw,42px)/1.05 var(--disp);overflow-wrap:anywhere}
+.rolelist{padding:12px 14px;border-radius:16px;background:color-mix(in srgb,var(--ink) 5%,transparent)}
+.rolelist h3{margin:0 0 6px;font-size:18px}
+.rolelist ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}
+.rolelist li{display:flex;flex-wrap:wrap;gap:2px 10px;overflow-wrap:anywhere}
+.rolelist li span{color:var(--mute)}
+.rolelist li.out span{color:var(--Otext);font-weight:700}
+.gains{display:flex;flex-wrap:wrap;gap:6px;margin:14px 0 0!important}
+.gains span{padding:4px 12px;border-radius:99px;background:var(--sun);color:#1b1526;font-weight:600}
+
+/* after a game */
+.standings{width:100%;max-width:480px;border-collapse:collapse;margin-top:16px}
+.standings th{text-align:left;font-size:13px;color:var(--mute);font-weight:600;padding:4px 8px}
+.standings td{padding:8px;border-top:1px solid var(--line);font-weight:600;overflow-wrap:anywhere}
+.standings .n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;width:1%}
+.standings tr.top td{background:color-mix(in srgb,var(--sun) 30%,transparent)}
+.standings em{font-style:normal;font-size:13px;padding:1px 7px;border-radius:99px;background:color-mix(in srgb,var(--ink) 10%,transparent)}
+.recap{margin-top:16px}
+.recap h3{margin:0 0 6px;font-size:18px}
+.recap ol{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px;overflow-wrap:anywhere}
+.wO,.wG{display:inline-block;font-size:13px;font-weight:700;padding:1px 8px;border-radius:99px}
+.wO{background:var(--Osoft);color:var(--Otext)}.wG{background:var(--Gsoft);color:var(--Gtext)}
+
+/* the waiting room */
+.seats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:18px}
+.seatcol{background:color-mix(in srgb,var(--ink) 5%,transparent);border-radius:16px;padding:14px}
+.seatcol h3{margin:0 0 8px;display:flex;align-items:baseline;gap:8px;font-size:20px}
+.seatcol h3 small{font-size:14px;font-weight:500;color:var(--mute);margin-left:auto}
+.seatcol+.seatcol{background:none;border:1px dashed color-mix(in srgb,var(--ink) 30%,transparent)}
+.sel{display:flex;align-items:center;gap:8px;font-weight:600}
+.settings{margin-top:18px;display:grid;gap:16px;background:color-mix(in srgb,var(--ink) 4%,transparent);border:1px solid var(--line);border-radius:16px;padding:16px}
+.settings h3{margin:0 0 8px;font-size:17px}
+.settings h3 small,.sethead small{font-size:14px;font-weight:500;color:var(--mute)}
+.settings .sethead{font-size:19px;margin:0}
+.settings.readonly p{margin:0}
+.packs{display:flex;flex-wrap:wrap;gap:8px}
+.pack{display:inline-flex;align-items:center;gap:8px;min-height:42px;padding:6px 14px 6px 10px;border-radius:99px;border:2px solid var(--line);background:var(--panel);cursor:pointer;font-weight:600;font-size:15px}
+.pack input{width:18px;height:18px;margin:0;accent-color:var(--ink)}
+.pack.on{border-color:var(--ink)}
+.pack small{color:var(--mute);font-weight:500}
+.setrow{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center}
+.hint{font-size:14px;color:var(--mute);margin:6px 0 0}
+.setrow .hint{margin:0;flex:1 1 220px}
+
+/* the side column */
+.tonight .ct small{font-size:14px;font-weight:500;color:var(--mute)}
+details.howto>summary{cursor:pointer;font-weight:700}
+details.howto:not([open])>summary{margin:0}
+.howto p{font-size:14px;margin:8px 0 0}
+
+/* motion: only when something changes, never on the first view of a room, and never for people who
+   prefer less. --age (fresh() in common/dom.js) is minus how long ago the change was, so a rebuild part
+   way through carries on, not over */
+@media (prefers-reduced-motion:no-preference){
+  .panel.arrive>:nth-child(2){animation-delay:calc(var(--age,0s) + .04s)}.panel.arrive>:nth-child(3){animation-delay:calc(var(--age,0s) + .08s)}.panel.arrive>:nth-child(n+4){animation-delay:calc(var(--age,0s) + .12s)}
+  /* a new round: the tag swings in on its string */
+  .panel.arrive>.tag{animation:swing .8s cubic-bezier(.2,1.4,.4,1) both;animation-delay:var(--age,0s);transform-origin:20px 50%}
+  /* a round's result: the place card turns over, then who was who */
+  .panel.arrive .placecard{animation:flip .6s ease-out both;animation-delay:calc(var(--age,0s) + .3s)}
+  .panel.arrive .rolelist{animation:rise .35s ease-out both;animation-delay:calc(var(--age,0s) + .7s)}
+  .panel.arrive .gains span{animation:pop .5s cubic-bezier(.2,1.6,.4,1) both;animation-delay:calc(var(--age,0s) + 1s)}
+  /* a question just asked: the names slide in, the arrow between them first */
+  .qline.new>*{animation:slidein .45s ease-out both;animation-delay:var(--age,0s)}
+  .qline.new>:nth-child(2){animation-delay:calc(var(--age,0s) + .12s)}.qline.new>:nth-child(3){animation-delay:calc(var(--age,0s) + .24s)}
+  .clock.urgent b{animation:blink 1s ease-in-out infinite}
+}
+@keyframes swing{from{opacity:0;transform:rotate(-7deg) translateY(-12px)}}
+@keyframes flip{from{opacity:0;transform:perspective(700px) rotateY(-80deg)}}
+@keyframes slidein{from{opacity:0;transform:translateX(-14px)}}
+@keyframes pop{0%{transform:scale(0)}60%{transform:scale(1.3)}100%{transform:scale(1)}}
+@keyframes blink{50%{opacity:.5}}
+
+/* phones and narrow windows: chat right under the panel, not below everything */
+@media (max-width:900px){
+  .wrap>.mainc,.wrap>.side{display:contents}
+  .wrap .panel{order:1}
+  .wrap .chat{order:2;height:min(380px,60vh)}
+  .wrap .side>:not(.chat){order:3}
+}
+@media (max-width:600px){
+  .demo-tags,.seats,.reveal{grid-template-columns:minmax(0,1fr)}
+  /* a short header: during a round, the round where the room code was (the code is back between games) */
+  .bar{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px 10px;padding:10px 14px}.brand{font-size:24px;grid-row:1;grid-column:1}.meta{gap:8px;grid-row:1;grid-column:3}.meta .round{display:none}
+  .rm{display:block;grid-row:2;grid-column:1/-1;font-size:14px;font-weight:700;color:var(--mute)}
+  .bar.playing .chip{display:none}.bar.playing .rm{grid-row:1;grid-column:2;align-self:center;text-align:right;line-height:1.2}
+  .bar .chip{min-height:34px;padding:2px 8px;font-size:14px}.bar .chip b{font-size:17px}
+  .tag{padding:12px 14px 14px 34px}.tag .role{font-size:18px}
+  .qline{font-size:19px}
+  .clockctl{margin-left:0}
+  .tonight table{font-size:14px}
+}

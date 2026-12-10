@@ -9,7 +9,7 @@ export const MAX_RESULTS = 500; // the oldest go past this
 
 /**
  * @typedef {object} Result
- * @property {string} game the game's folder, as in GAMES (games.js): 'crosstalk/' or 'outrank/'
+ * @property {string} game the game's folder, as in GAMES (games.js): 'crosstalk/', 'outrank/' or 'whereabouts/'
  * @property {string} key the same every time this finished game's view arrives (a reload, a rebuild),
  *   and different for the next game in the same room: for example the room code plus a game number
  * @property {string} room
@@ -24,9 +24,10 @@ export const MAX_RESULTS = 500; // the oldest go past this
 
 /**
  * @typedef {object} Highlight
- * @property {'clue' | 'comeback'} kind a clue to remember (Crosstalk), or a game won from behind (Outrank)
+ * @property {'clue' | 'comeback' | 'outsider'} kind a clue to remember (Crosstalk), a game won from behind (Outrank), or an
+ *   outsider who named the place (Whereabouts)
  * @property {string} text one plain line, such as "“orbit” by Cy, for railway" or "Ana came back from 5 spaces down"
- * @property {number} size how big a moment it is, to pick the night's best: a clue's votes, the spaces made up
+ * @property {number} size how big a moment it is, to pick the night's best: a clue's votes, the spaces made up, the seconds to spare
  */
 
 const OUTCOMES = ['won', 'lost', 'draw', 'watched'];
@@ -47,7 +48,7 @@ export function results() {
 export const sawItEnd = (before, after) =>
   !!before && !!after && before.room === after.room && before.phase !== 'lobby' && before.phase !== 'over' && after.phase === 'over';
 
-const HIGHLIGHT_KINDS = ['clue', 'comeback'];
+const HIGHLIGHT_KINDS = ['clue', 'comeback', 'outsider'];
 
 /** A highlight as it's kept, or null if it isn't a whole one. @returns {Highlight | null} */
 function cleanHighlight(h) {
@@ -177,7 +178,7 @@ const drawn = (r) => (Array.isArray(r.winners) ? !r.winners.length : r.outcome =
 /**
  * The night in a few plain lines, to copy into a group chat: a heading with the date, then for each
  * game (in the order they were first played) how many were played and who won how many, then the
- * best clue and the biggest comeback (the highlights with the greatest size). Null for no games.
+ * best clue, the biggest comeback and the slyest outsider (the highlights with the greatest size). Null for no games.
  * @param {Result[]} night tonight()'s games @param {(game: string) => string} [titleOf] the game's name from its folder
  * @returns {{ heading: string, lines: string[], text: string } | null}
  */
@@ -198,8 +199,9 @@ export function nightSummary(night, titleOf = (g) => g) {
   // the biggest of each kind; between two the same size, the later one
   const best = (kind) =>
     night.filter((r) => r.highlight?.kind === kind).reduce((a, r) => (!a || r.highlight.size > a.highlight.size ? r : a), null)?.highlight;
-  const clue = best('clue'), comeback = best('comeback');
+  const clue = best('clue'), comeback = best('comeback'), outsider = best('outsider');
   if (clue) lines.push(`Best clue: ${clue.text}`);
   if (comeback) lines.push(`Biggest comeback: ${comeback.text}`);
+  if (outsider) lines.push(`Slyest outsider: ${outsider.text}`);
   return { heading, lines, text: [heading, ...lines].join('\n') };
 }

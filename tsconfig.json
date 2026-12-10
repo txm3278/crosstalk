@@ -12,5 +12,5 @@
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["common", "crosstalk", "outrank", "types"]
+  "include": ["common", "crosstalk", "outrank", "whereabouts", "types"]
 }

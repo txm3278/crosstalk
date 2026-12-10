@@ -1,7 +1,7 @@
 {
   "name": "game-night",
   "private": true,
-  "description": "Small online games to play with friends in the browser: Crosstalk and Outrank.",
+  "description": "Small online games to play with friends in the browser: Crosstalk, Outrank and Whereabouts.",
   "type": "module",
   "scripts": {
     "test": "node --test",

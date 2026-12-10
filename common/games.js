@@ -7,6 +7,7 @@ import { armed } from './page.js';
 export const GAMES = [
   { path: 'crosstalk/', title: 'Crosstalk', idPrefix: 'crosstalk-v1-', keys: keysFor('ct-') },
   { path: 'outrank/', title: 'Outrank', idPrefix: 'outrank-v1-', keys: keysFor('or-') },
+  { path: 'whereabouts/', title: 'Whereabouts', idPrefix: 'whereabouts-v1-', keys: keysFor('wa-') },
 ];
 
 /**
