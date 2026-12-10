@@ -23,6 +23,9 @@ export interface NameScore { m: boolean[]; typo?: boolean[]; n: number }
 export interface TeamView {
   members: string[];
   enc: string | null;
+  // who writes the team's clues next round, as things stand: whoever has gone longest without, skipping anyone away
+  // (or whose page has been out of sight a while); null when no round is to come
+  next: string | null;
   words: string[] | null; // your own team's, or both once the game is over (or for someone the host lets see everything)
   code: Code | null; // only for the encryptor (and anyone seeing everything), while clues are written and guessed
   clues: string[] | null;
@@ -94,8 +97,9 @@ export interface View {
   asks: { id: string; team: TeamKey }[] | null;
   myAsk: TeamKey | null;
   // picking a number, locking in, naming the other team's words, chatting or writing clues brought you back from
-  // being away: how many times so far, and why the last time (BACK_ON in rules.js)
-  myBack: { n: number; why: 'pick' | 'lock' | 'tb' | 'name' | 'chat' | 'clue' } | null;
+  // being away, or your page coming back in sight did, after the game marked you away for it ('look'): how many
+  // times so far, and why the last time (BACK_ON and tidyLooks in rules.js)
+  myBack: { n: number; why: 'pick' | 'lock' | 'tb' | 'name' | 'chat' | 'clue' | 'look' } | null;
   myPred: Record<TeamKey, Code> | null; // someone watching: their own guesses at both codes this round
   predRound: { id: string; okA: boolean | null; okB: boolean | null }[] | null; // at the results: how the people watching did (null: no guess)
   predTally: { id: string; name: string; right: number; tried: number }[] | null; // this game's codes guessed by people watching

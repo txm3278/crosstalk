@@ -3,7 +3,8 @@
 import { test, describe, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { page } from '../../common/testing/dom-stub.js';
-import { newGame, addPlayer, act, viewFor, members, shiftClock, expire, TEAMS, OPP, TAKEOVER_AFTER, TIMEOUT_CLUE } from '../js/rules.js';
+import { newGame, addPlayer, act, viewFor, members, shiftClock, expire, TEAMS, OPP, TAKEOVER_AFTER, AWAY_AFTER, TIMEOUT_CLUE } from '../js/rules.js';
+import { PACKS } from '../js/words.js';
 import { state, render, cleanView, recapText, pageTitle, trickiestClue, mostIntercepted, resultRecord, resultAgain, notedBefore, pickAction, guessKey,
   chatScrollTop, focusAfter, forgetOldClues, cluesWritten, spokenResults, spokenNews, replayTo, backNote } from '../js/ui.js';
 import { focusClashes } from '../../common/testing/random.js';
@@ -1412,5 +1413,131 @@ describe('Crosstalk screens: picking that ends on its own, focus, naming, being 
     spokenNews(look(T, 'w'), W);
     assert.equal(act(T, 'h', { type: 'showwords', team: 'A' }), null);
     assert.match(spokenNews(look(T, 'w'), W), /^Cobalt missed its go at naming Coral’s words\. Coral’s words are out: /);
+  });
+});
+
+describe('Crosstalk screens: away by itself, who writes next, the rounds at the end, and the word packs', () => {
+  /** A player's page goes out of sight `ago` ms back, as net.js marks it; the host notes when as it sends views. */
+  const lookAway = (S, id, ago = 0) => {
+    delete S.players[id].elsewhere;
+    viewFor(S, 'h'); // the time starts afresh
+    S.players[id].elsewhere = true;
+    viewFor(S, 'h', Date.now() - ago);
+  };
+  /** One player's row in the lists of players, by name. */
+  const row = (html, name) => html.split('<li').find((x) => x.includes(`>${name}</span>`)) || '';
+
+  test('who writes next: a badge in the list of players for everyone, and a line for the team at the round’s results', () => {
+    const S = started();
+    addPlayer(S, 'w', 'Lu'); // watching
+    S.players.p3.name = '<i>Sam</i>';
+    for (const id of ['h', 'p2', 'w']) {
+      const html = draw(S, id);
+      assert.match(row(html, '&lt;i&gt;Sam&lt;/i&gt;'), /<em class="next" title="Next to write Coral’s clues: [^"]+">writes next<\/em>/, id);
+      assert.match(row(html, 'Alex'), /<em class="next" title="Next to write Cobalt’s clues: [^"]+">writes next<\/em>/, id);
+      assert.ok(!row(html, 'Host').includes('writes next'), 'this round’s encryptor isn’t next');
+      assert.ok(!html.includes('<i>Sam</i>'), 'names are escaped');
+    }
+    playThrough(S);
+    assert.match(draw(S, 'p3'), /<p class="nextup">Next round, you write your team’s clues\.<\/p>/);
+    assert.match(draw(S, 'h'), /<p class="nextup">Next round, &lt;i&gt;Sam&lt;\/i&gt; writes your team’s clues\.<\/p>/);
+    assert.match(draw(S, 'p2'), /<p class="nextup">Next round, Alex writes your team’s clues\.<\/p>/);
+    assert.ok(!draw(S, 'w').includes('class="nextup"'), 'someone watching has the badges');
+    // it skips anyone away
+    assert.equal(act(S, 'p3', { type: 'away', away: true }), null);
+    assert.match(draw(S, 'h'), /Next round, you write your team’s clues\./, 'nobody else on Coral is here');
+  });
+
+  test('an encryptor who looked away: teammates can nudge them, and after a couple of minutes take over', () => {
+    const S = started();
+    const enc = S.teams.A.enc, mate = guesser(S, 'A'), name = S.players[enc].name;
+    lookAway(S, enc, 60000);
+    let html = draw(S, mate);
+    assert.match(html, /data-act="nudge" data-team="A">Nudge /, 'a nudge flashes their tab’s title');
+    assert.ok(!html.includes('data-act="takeover"'), 'not yet');
+    assert.ok(!html.includes('data-wait') && !html.includes('for a couple of minutes.</span>'), 'no countdown either: they may be back any moment');
+    lookAway(S, enc, AWAY_AFTER + 1000);
+    html = draw(S, mate);
+    assert.match(html, new RegExp(`${name} hasn’t looked at the game for a couple of minutes\\.</span><button class="btn team tA" data-act="takeover">Take over as encryptor`));
+    assert.match(html, /data-act="nudge" data-team="A">Nudge /, 'the nudge is still there');
+    assert.ok(!draw(S, 'p2').includes('data-act="takeover"'), 'not for the other team');
+    // a teammate who's away is told they can, once they're back
+    assert.equal(act(S, mate, { type: 'away', away: true }), null);
+    assert.match(draw(S, mate), new RegExp(`${name} hasn’t looked at the game for a couple of minutes, so once you’re back you can take over this round’s clues\\.`));
+    assert.match(draw(S, mate), /Tap “I’m back” first, then you can take over as encryptor\./);
+  });
+
+  test('marked away by the game: everyone sees the badge, and looking again brings you back with a word why', () => {
+    const S = started();
+    playThrough(S);
+    const mate = guesser(S, 'A');
+    lookAway(S, mate, AWAY_AFTER + 1000);
+    for (const k of TEAMS) assert.equal(act(S, members(S, k)[0], { type: 'next' }), null);
+    assert.equal(S.round, 2);
+    assert.equal(S.teams.A.enc, 'h', 'nobody else on Coral is here, so the host writes again');
+    const name = S.players[mate].name;
+    assert.match(row(draw(S, 'p2'), name), /<em class="look"[^>]*>💤<\/em><em class="away"[^>]*>away<\/em>/);
+    const before = look(S, mate);
+    delete S.players[mate].elsewhere; // the page is back in sight
+    const after = look(S, mate);
+    assert.equal(after.players[mate].away, false);
+    assert.equal(backNote(before, after), 'Welcome back. This page was out of sight for a couple of minutes, so the game marked you as away until now.');
+    assert.equal(backNote(after, look(S, mate)), null, 'once');
+    assert.match(draw(S, mate), /If the game has been out of sight on your screen for a couple of minutes, you’re marked as away anyway when the next round starts/, 'the rules say so');
+  });
+
+  test('the end of a game shows its rounds in a strip: intercepts, fumbles and the best clue’s round, read out as a list', () => {
+    const S = started();
+    playThrough(S);
+    finish(S); // Coral intercepted in rounds 2 and 3
+    const V = look(S, 'p2');
+    const trick = trickiestClue(V);
+    const html = draw(S, 'p2');
+    const strip = /<section class="strip">[^]*?<\/section>/.exec(html)?.[0] || '';
+    assert.match(strip, /<h3>Round by round<\/h3>/);
+    assert.match(strip, /<div class="srow" style="--n:3"><span><\/span><b class="rn( best)?">1<\/b><b class="rn( best)?">2<\/b><b class="rn( best)?">3<\/b>/);
+    const lanes = /<span class="ln tA">Coral<\/span>(.*?)<span class="ln tB">Cobalt<\/span>(.*?)<\/div>/.exec(strip);
+    const marks = (lane) => [...lane.matchAll(/<span class="cell[^"]*">(.*?)<\/span>/g)].map((m) => m[1].replace(/<i class="mk (\w)"><\/i>/g, '$1'));
+    assert.deepEqual(marks(lanes[1]), ['q', 'i', 'i'], 'Coral’s intercepts, in rounds 2 and 3');
+    assert.deepEqual(marks(lanes[2]), ['q', 'q', 'q']);
+    assert.equal((strip.match(/class="rn best/g) || []).length, 1);
+    assert.match(strip, new RegExp(`<b class="rn best">${trick.r}</b>`), 'the trickiest clue’s round, before anyone votes');
+    assert.match(strip, /<span><i class="mk b"><\/i>Trickiest clue<\/span>/);
+    assert.match(strip, /<div aria-hidden="true"><div class="srow"/, 'screen readers get the list instead');
+    const said = [...strip.matchAll(/<li>(.*?)<\/li>/g)].map((m) => m[1]);
+    assert.deepEqual(said.map((s) => s.replace(/ The trickiest clue came from this round\./, '')), [
+      'Round 1: No intercepts or fumbles.', 'Round 2: Coral intercepted Cobalt’s code.', 'Round 3: Coral intercepted Cobalt’s code.']);
+    assert.match(said[trick.r - 1], /The trickiest clue came from this round\.$/);
+    assert.deepEqual(focusClashes(html), []);
+    // a vote moves it, with a pop (fresh() in dom.js), but not on a first look
+    assert.ok(!strip.includes('rn best new'));
+    assert.equal(act(S, 'h', { type: 'vote', clue: 'B:1:0' }), null);
+    const voted = draw(S, 'p2');
+    assert.match(voted, /<b class="rn best new" style="--age:-\d+ms">1<\/b>/);
+    assert.match(voted, /<li>Round 1: No intercepts or fumbles\. The best clue came from this round\.<\/li>/);
+    for (const key of Object.keys(state.local)) delete state.local[key];
+    assert.match(draw(S, 'p2'), /<b class="rn best">1<\/b>/, 'a first look');
+    // a fumble and an intercept in the same round sit side by side; a long game goes on over more rows
+    S.teams.A.history[2] = { ...S.teams.A.history[2], decOk: false };
+    for (let r = 4; r <= 9; r++) for (const t of TEAMS) S.teams[t].history.push({ ...S.teams[t].history[0], r });
+    S.teams.B.history[1] = { ...S.teams.B.history[1], decOk: false };
+    const long = draw(S, 'h');
+    assert.deepEqual([...long.matchAll(/<div class="srow" style="--n:(\d)">/g)].map((m) => +m[1]), [5, 4]);
+    assert.match(long, /<span class="cell tA">(<i class="mk i"><\/i><i class="mk f"><\/i>)<\/span>/);
+    assert.match(long, /<li>Round 2: Coral intercepted Cobalt’s code, and Cobalt fumbled its own code\.<\/li>/);
+    assert.match(long, /<li>Round 3: Coral intercepted Cobalt’s code and fumbled its own\.<\/li>/);
+  });
+
+  test('the waiting room offers every word pack, the newer ones too, with how many words and how hard', () => {
+    const S = newGame('ABCDE', 'h');
+    for (const [id, name] of [['h', 'Host'], ['p2', 'Pat'], ['p3', 'Sam'], ['p4', 'Alex']]) addPlayer(S, id, name);
+    const host = draw(S, 'h');
+    for (const [id, p] of Object.entries(PACKS)) {
+      assert.match(host, new RegExp(`data-pack="${id}"( checked)?>${p.name.replace('&', '&amp;')} <small>${p.words.length}</small>\\s*<em class="lvl ${p.level}"`), id);
+    }
+    for (const id of ['house', 'sports', 'music', 'workshop']) assert.ok(host.includes(`data-pack="${id}"`), id);
+    assert.equal(act(S, 'h', { type: 'settings', packs: ['house', 'workshop'] }), null);
+    assert.match(draw(S, 'p2'), /<b>Words:<\/b> Around the house \(easy\), Workshop &amp; garden \(hard\) \(119 in all\)/);
+    assert.deepEqual(focusClashes(host), []);
   });
 });
