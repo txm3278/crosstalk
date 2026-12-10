@@ -71,6 +71,11 @@ export interface View {
   // winner stays on, after a game: the run of wins (RUN_TO_END or more) that the game brought to an end, whose it
   // was (with partners, a pair's: mate), and their names, in case they've left the room since
   ended: { n: number; id: string; name: string; mate?: string; mateName?: string } | null;
+  // winner stays on: the night's longest run of wins (RUN_FROM or more) of the kind being played, games or matches,
+  // whose it is (with partners, a pair's: mate), and their names, in case they've left the room since
+  longest: { n: number; id: string; name: string; mate?: string; mateName?: string } | null;
+  // winner stays on, after a game that took a run past the night's longest run before it: how long the run is now
+  newRecord: number | null;
 }
 // A best-of-3 or best-of-5 match: its length, the wins needed, games played and drawn, who won it (a side's id),
 // and each of its two sides' wins. With partners, a side is two players: `mate` is the second.

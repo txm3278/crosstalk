@@ -228,6 +228,9 @@ describe('random games', () => {
           if (v.match?.who.some((w) => w.mate)) reached.add('match.mate');
           if (v.streak?.mate) reached.add('streak.mate');
           if (v.ended) reached.add('ended');
+          if (v.longest) reached.add('longest');
+          if (v.longest?.mate) reached.add('longest.mate');
+          if (v.newRecord) reached.add('newRecord');
           if (v.final && 'R2' in v.final) reached.add('final.R2');
           if (v.banks?.R2) reached.add('banks.R2');
           if (v.tally?.B2) reached.add('tally.B2');
@@ -253,8 +256,30 @@ describe('random games', () => {
     });
   }
 
-  // Random games seldom see one player win three in a row and then lose, so this one is played on purpose
-  test('a run of wins someone ends: nobody is sent a secret card, every field is one the screen cleans, and every view draws', () => {
+  /**
+   * After a game played on purpose: every view, for everyone in the room, holds no secret card and only fields
+   * the screen cleans, and draws. `check(v, id)` looks at what each view should hold.
+   */
+  function checkAll(S, check) {
+    const kinds = new Map();
+    const none = Object.fromEntries(SPOTS.map((s) => [s, []]));
+    for (const id of Object.keys(S.players)) {
+      if (S.players[id].bot) continue;
+      const v = viewFor(S, id);
+      check(v, id);
+      const secret = secretsFor(S, SPOTS.find((s) => S.final?.[s] === id) ?? null, none);
+      for (const [key, s] of stringsIn(v)) assert.ok(key === 'text' || !secret.has(s), `${id} was sent ${s} (under "${key}")`);
+      kindsIn(v, VIEW_SHAPE.maps, kinds);
+      state.view = cleanView(JSON.parse(JSON.stringify(v)));
+      assert.doesNotThrow(render, `the screen broke for ${id}`);
+      assert.deepEqual(focusClashes(page()), [], `two controls focus can’t tell apart, for ${id}`);
+    }
+    assert.deepEqual(shapeProblems(kinds, VIEW_SHAPE), [], 'view fields VIEW_SHAPE in ui.js doesn’t cover');
+  }
+
+  // Random games seldom see one player win three in a row and then lose, or a run go past the night's longest
+  // run, so these are played on purpose
+  test('a run of wins someone ends, and a run past the longest: nobody is sent a secret card, every field is one the screen cleans, and every view draws', () => {
     const S = newGame('ABCDE', 'h');
     ['h', 'b', 'w', 'x'].forEach((id, i) => addPlayer(S, id, 'Pl' + i));
     assert.equal(act(S, 'h', { type: 'settings', stayOn: true }), null);
@@ -265,24 +290,39 @@ describe('random games', () => {
       if (i % 2) for (const seat of SEATS) act(S, seated(S, seat), { type: 'open', card: S.hands[seat][0], col: openingCols(S.board, seat, 0)[0] });
       assert.equal(act(S, i < 3 ? seated(S, 'B') : 'h', { type: 'resign' }), null);
     }
-    const kinds = new Map();
-    const none = Object.fromEntries(SPOTS.map((s) => [s, []]));
-    for (const id of Object.keys(S.players)) {
-      const v = viewFor(S, id);
-      assert.deepEqual(v.ended, { n: 3, id: 'h', name: 'Pl0' });
+    checkAll(S, (v) => {
+      assert.deepEqual([v.ended, v.longest, v.newRecord], [{ n: 3, id: 'h', name: 'Pl0' }, { n: 3, id: 'h', name: 'Pl0' }, null]);
       reached.add('ended');
-      const secret = secretsFor(S, SPOTS.find((s) => S.final[s] === id) ?? null, none);
-      for (const [key, s] of stringsIn(v)) assert.ok(key === 'text' || !secret.has(s), `${id} was sent ${s} (under "${key}")`);
-      kindsIn(v, VIEW_SHAPE.maps, kinds);
-      state.view = cleanView(JSON.parse(JSON.stringify(v)));
-      assert.doesNotThrow(render, `the screen broke for ${id}`);
-      assert.deepEqual(focusClashes(page()), [], `two controls focus can’t tell apart, for ${id}`);
+      reached.add('longest');
+    });
+    // Black, who ended it, wins four: one past the host's three
+    for (let i = 0; i < 3; i++) {
+      assert.equal(act(S, 'h', { type: 'start' }), null);
+      assert.equal(act(S, seated(S, 'R'), { type: 'resign' }), null);
     }
-    assert.deepEqual(shapeProblems(kinds, VIEW_SHAPE), [], 'view fields VIEW_SHAPE in ui.js doesn’t cover');
+    checkAll(S, (v) => {
+      assert.deepEqual([v.newRecord, v.longest], [4, { n: 4, id: 'b', name: 'Pl1' }]);
+      reached.add('newRecord');
+    });
+  });
+
+  test('a pair’s run, the longest of the night: nobody is sent a secret card, every field is one the screen cleans, and every view draws', () => {
+    const S = newGame('ABCDE', 'h');
+    ['h', 'b', 'w', 'x', 'y'].forEach((id, i) => addPlayer(S, id, 'Pl' + i));
+    assert.equal(act(S, 'h', { type: 'settings', partners: true, stayOn: true }), null);
+    for (let i = 0; i < 2; i++) {
+      assert.equal(act(S, 'h', { type: 'start' }), null);
+      assert.equal(act(S, seated(S, 'B2'), { type: 'resign' }), null); // nobody waiting: the same four play on
+    }
+    checkAll(S, (v) => {
+      assert.deepEqual(v.longest, { n: 2, id: 'h', name: 'Pl0', mate: 'w', mateName: 'Pl2' });
+      reached.add('longest.mate');
+    });
   });
 
   test('between them, the games reached planned moves, time banks, Undo, the daily deal, winner stays on and partners', () => {
-    for (const k of ['plan', 'planGone', 'planned', 'banks', 'mayUndo', 'daily', 'line', 'streak', 'order', 'drawOffer.by', 'match.mate', 'final.R2', 'banks.R2', 'tally.B2', 'streak.mate', 'mySpot.R2', 'ended']) {
+    for (const k of ['plan', 'planGone', 'planned', 'banks', 'mayUndo', 'daily', 'line', 'streak', 'order', 'drawOffer.by', 'match.mate', 'final.R2', 'banks.R2', 'tally.B2', 'streak.mate', 'mySpot.R2', 'ended', 'longest', 'longest.mate',
+      'newRecord']) {
       assert.ok(reached.has(k), `no view had ${k}`);
     }
   });
