@@ -28,7 +28,9 @@ export interface RoundView {
   list: string[]; // the places that could be in play
   asker: string | null; // whose turn it is to ask
   from: string | null; // who asked them, so can't be asked straight back
-  log: { n: number; from: string; to: string }[]; // the latest questions; all of them, once the round is over
+  // the latest questions; all of them, once the round is over. turn: on the first question after a turn
+  // was taken from someone who dropped out, or passed on by the host
+  log: { n: number; from: string; to: string; turn?: 'taken' | 'passed' | null }[];
   nudges: number;
   nudgeBy: string | null;
   nudgeIn: number | null; // ms until the asker can be nudged

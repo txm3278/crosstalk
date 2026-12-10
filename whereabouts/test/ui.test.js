@@ -59,6 +59,15 @@ function pairStarted() {
   return S;
 }
 
+/** The row of the player called `name` in the players card, or ''. */
+const rowOf = (html, name) => [...html.matchAll(/<li>\s*<i class="dot[^]*?<\/li>/g)].map(([li]) => li).find((li) => li.includes(`>${name}</span>`)) || '';
+
+/**
+ * In the round's questions, a name, and with `words`, the arrow before it (with what screen readers
+ * hear for it), kept together so a line never breaks between them.
+ */
+const link = (name, words = '') => (words ? `<wbr><span class="st"><i aria-hidden="true">→</i><span class="sr">${words}</span>${name}</span>` : `<span class="st">${name}</span>`);
+
 /** A fake sessionStorage, for the notes a reload keeps. */
 function fakeStore() {
   const m = new Map();
@@ -323,6 +332,22 @@ describe('Whereabouts screens', () => {
     assert.ok(!page().includes('<img'));
   });
 
+  test('a doctored view with no list of who the vote caught still draws the last guess', () => {
+    const S = started();
+    expire(S, S.ends);
+    for (const id of ['h', 'p3', 'p4']) act(S, id, { type: 'suspect', id: 'p2' }, { now: S.deadline - 1000 });
+    act(S, 'p2', { type: 'suspect', id: 'h' }, { now: S.deadline - 1000 });
+    assert.equal(S.phase, 'last');
+    for (const id of ['p2', 'p3']) {
+      const v = JSON.parse(JSON.stringify(viewFor(S, id, T0)));
+      v.round.caught = null;
+      state.view = cleanView(v);
+      state.viewAt = Date.now();
+      assert.doesNotThrow(render);
+      assert.equal(pageTitle(state.view), 'Round 1 · Whereabouts');
+    }
+  });
+
   test('the list of places is folded the same for everyone, and stays open or shut in this tab', () => {
     const S = started();
     for (const id of ['h', 'p2', 'w']) {
@@ -431,6 +456,7 @@ describe('notes on the list of places', () => {
     const place = S.R.list[0];
     let html = draw(S, 'p2');
     assert.match(html, /Tap the circle by a place to mark it for yourself: ruled out, then maybe, then clear\. Only you see your marks\./);
+    assert.match(html, /Everyone has these notes, and only you see yours\. If someone’s looking over your shoulder, Cover hides them along with your card\./, 'the help says so plainly');
     assert.equal(nextMark(state.local, state.view, place), 'out');
     html = draw(S, 'p2');
     assert.match(html, new RegExp(`<li class="pl out"><button class="plmark" data-act="note" data-i="0"><span class="ring" aria-hidden="true">✕</span><span class="sr">${cap(place)}: ruled out</span></button>`));
@@ -510,8 +536,27 @@ describe('who’s been asked, and the round’s questions', () => {
     assert.match(html, /data-act="ask" data-id="h">Ask Host<b class="qn" aria-hidden="true">0<\/b><span class="sr"> \(not asked yet\)<\/span>/);
     assert.match(html, /The number by each name: questions they’ve had this round/);
     html = draw(S, 'w');
-    assert.match(html, /Sam<\/span>[^]*?<em class="qn" title="Questions they’ve had this round">asked twice<\/em>/);
-    assert.match(html, /Host<\/span>[^]*?<em class="qn"[^>]*>not asked yet<\/em>/);
+    // in the players card, a small number, 0 included, with the words for screen readers
+    const count = (n, words) => `<em class="qn" title="Questions they’ve had this round"><span aria-hidden="true">${n}</span><span class="sr"> ${words}</span></em>`;
+    assert.ok(rowOf(html, 'Sam').includes(count(2, 'asked twice')));
+    assert.ok(rowOf(html, 'Host').includes(count(0, 'not asked yet')));
+    assert.ok(rowOf(html, 'Alex').includes(count(1, 'asked once')));
+    assert.match(html, /<h4>In this round <small>the number: times asked<\/small><\/h4>/);
+    assert.doesNotMatch(html, /asked twice<\/em>|>not asked yet<\/em>/, 'not as a phrase on screen');
+  });
+
+  test('only players in the round have a count: not anyone watching, nor anyone joining at the next round', () => {
+    const S = started();
+    addPlayer(S, 'late', 'Lee'); // mid-round: plays from the next
+    assert.ok(S.players.late.plays);
+    for (const id of ['h', 'w', 'late']) {
+      const html = draw(S, id);
+      assert.match(html, /<h4>Joining next round<\/h4>/);
+      assert.match(html, /<h4>Watching<\/h4>/);
+      for (const name of ['Jo', 'Lee']) assert.doesNotMatch(rowOf(html, name), /class="qn"|asked/, `${id} sees a count by ${name}`);
+      for (const name of ['Host', 'Pat', 'Sam', 'Alex']) assert.match(rowOf(html, name), /<em class="qn"/, `${id} sees no count by ${name}`);
+    }
+    assert.doesNotMatch(rowOf(draw(S, 'w'), 'Jo'), /not asked yet/, 'not “you · not asked yet” for someone watching');
   });
 
   test('once the round is over, the whole chain of who asked whom, beside who was who', () => {
@@ -522,9 +567,30 @@ describe('who’s been asked, and the round’s questions', () => {
     assert.doesNotMatch(draw(S, 'h'), /class="chain"/, 'not during the round');
     act(S, 'p2', { type: 'guess', place: S.R.list.find((p) => p !== S.R.place) }, { now: T0 + PASS_AFTER });
     const html = draw(S, 'h');
-    const arrow = (words) => `<i aria-hidden="true">→</i><span class="sr">${words}</span>`;
-    assert.match(html, /<div class="rolelist">[^]*?<\/div>\s*<div class="chain"><h3>The round’s questions <small>4<\/small><\/h3>/);
-    assert.ok(html.includes(`<li>You${arrow(' asked ')}Sam${arrow(', who asked ')}Alex${arrow(', who asked ')}<b class="o">Pat</b></li><li>Sam${arrow(' asked ')}you</li>`), 'a run for each turn passed on, the outsider’s name standing out');
+    assert.match(html, /<div class="rolelist">[^]*?<\/div>\s*<div class="chain"><h3>The round’s questions <small>4 asked<\/small><\/h3>/);
+    const who = ', who asked ';
+    assert.ok(html.includes(`<li><span class="leg">${link('You')}${link('Sam', ' asked ')}${link('Alex', who)}${link('<b class="o">Pat</b>', who)}</span></li>`
+      + `<li><span class="leg"><small class="why">turn passed on:</small> ${link('Sam')}${link('you', ' asked ')}</span></li>`), 'a run for each turn passed on, which says so, the outsider’s name standing out');
+  });
+
+  test('a long run of questions goes on over lines of six names; a turn taken starts another run, which says so', () => {
+    const S = started();
+    // eight questions in a row, round the table: nine names
+    for (let i = 0; i < 8; i++) assert.equal(act(S, S.R.q.to, { type: 'ask', id: { h: 'p2', p2: 'p3', p3: 'p4', p4: 'h' }[S.R.q.to] }, { now: T0 }), null);
+    assert.equal(S.R.q.to, 'h');
+    S.players.h.online = false;
+    S.players.h.offlineAt = T0;
+    assert.equal(act(S, 'p3', { type: 'take' }, { now: T0 + TAKEOVER_AFTER }), null);
+    assert.equal(act(S, 'p3', { type: 'ask', id: 'p4' }, { now: T0 + TAKEOVER_AFTER }), null);
+    S.players.h.online = true;
+    act(S, 'p2', { type: 'guess', place: S.R.list.find((p) => p !== S.R.place) }, { now: T0 + TAKEOVER_AFTER });
+    const html = draw(S, 'p4');
+    assert.match(html, /The round’s questions <small>9 asked<\/small>/);
+    const o = '<b class="o">Pat</b>';
+    const who = ', who asked ';
+    assert.ok(html.includes(`<li><span class="leg">${link('Host')}${link(o, ' asked ')}${link('Sam', who)}${link('you', who)}${link('Host', who)}${link(o, who)}</span>`
+      + `<span class="leg">${link('Sam', who)}${link('you', who)}${link('Host', who)}</span></li>`
+      + `<li><span class="leg"><small class="why">turn taken:</small> ${link('Sam')}${link('you', ' asked ')}</span></li>`), 'six names, then the rest on the next line; a screen reader hears one sentence');
   });
 });
 
@@ -541,6 +607,32 @@ describe('two outsiders', () => {
     html = draw(S, 'p2');
     assert.match(html, /<b>Outsiders:<\/b> two in a round of 8 players or more, who don’t know about each other \(one with fewer\)/);
     assert.match(html, /<b>Two outsiders<\/b> \(in a round of 8 players or more\): neither knows who the other is/);
+  });
+
+  test('with two chosen and fewer than 8 lined up, the host is told by Start (and Play again) that the first round has one', () => {
+    const S = newGame('ABCDE', 'h');
+    for (const [id, name] of [['h', 'Host'], ['p2', 'Pat']]) addPlayer(S, id, name);
+    act(S, 'h', { type: 'settings', outsiders: 2 });
+    assert.doesNotMatch(draw(S, 'h'), /playing: the first round/, 'not before there are enough to start');
+    addPlayer(S, 'p3', 'Sam');
+    addPlayer(S, 'w', 'Jo');
+    S.players.w.plays = false;
+    const line = (n) => `<span class="mute">${n} playing: the first round will have one outsider. Two need 8 players or more.</span>`;
+    assert.ok(draw(S, 'h').includes(line(3)), 'from who’d play, not who’s in the room');
+    assert.doesNotMatch(draw(S, 'p2'), /playing: the first round/, 'only by the host’s Start button');
+    for (const [id, name] of [['p4', 'Alex'], ['p5', 'Kim'], ['p6', 'Lee'], ['p7', 'Max'], ['p8', 'Ned']]) addPlayer(S, id, name);
+    assert.doesNotMatch(draw(S, 'h'), /playing: the first round/, 'not with 8 lined up');
+    act(S, 'h', { type: 'settings', outsiders: 1 });
+    S.players.p8.online = false;
+    assert.doesNotMatch(draw(S, 'h'), /playing: the first round/, 'nor with one outsider chosen');
+    // after a game, by Play again
+    const T = started();
+    T.settings.outsiders = 2;
+    act(T, 'p2', { type: 'guess', place: T.R.place }, { now: T0 });
+    T.round = T.settings.rounds; // the game's last round
+    act(T, 'h', { type: 'next' }, { now: T0 });
+    assert.equal(T.phase, 'over');
+    assert.ok(draw(T, 'h').includes(line(4)));
   });
 
   test('each outsider’s card says “an outsider”; everyone is told the round has two, in the same words', () => {

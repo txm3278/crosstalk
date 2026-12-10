@@ -31,7 +31,7 @@ const $ = (s) => document.querySelector(s);
 export const VIEW_SHAPE = {
   numbers: ['roundNo', 'rounds', 'gameNo', 'minutes', 'outsiders', 'listSize', 'deadlineIn', 'roundLeft', 'deal', 'asked', 'n', 'ts', 'nudges', 'nudgeIn', 'takeIn',
     'passIn', 'awayIn', 'pts', 'r', 'left', 'nextIn', 'games', 'played', 'won', 'total', 'asOut', 'outWon', 'catches'],
-  oneOf: { phase: PHASES, end: ENDS, winner: ['outsider', 'group'] },
+  oneOf: { phase: PHASES, end: ENDS, winner: ['outsider', 'group'], turn: ['taken', 'passed'] },
   text: ['room', 'host', 'me', 'id', 'name', 'mark', 'packs', 'upNext', 'place', 'role', 'ids', 'list', 'asker', 'from', 'to', 'nudgeBy', 'accused',
     'by', 'target', 'voted', 'yes', 'no', 'none', 'myPick', 'caught', 'outsider', 'others', 'guess', 'winners', 'text'],
   flags: ['withRoles', 'online', 'plays', 'ticking', 'paused', 'outside', 'mine', 'passed', 'elsewhere'],
@@ -64,6 +64,15 @@ const pair = (/** @type {View} */ V) => (V.round?.outsiders || 1) > 1;
 export const outsidersOf = (r) => [r.outsider, ...(r.others || [])];
 /** How many questions someone has had this round, in words. */
 export const timesAsked = (n) => (!n ? 'not asked yet' : n === 1 ? 'asked once' : n === 2 ? 'asked twice' : `asked ${n} times`);
+/**
+ * With two outsiders chosen but fewer than PAIR_FROM lined up, a line by Start (or Play again) saying the
+ * first round will have one, so it's no surprise; otherwise ''. From the view's line-up, as the host deals.
+ */
+const oneOutsiderLine = (/** @type {View} */ V) => {
+  const n = V.upNext.length;
+  if (V.settings.outsiders !== 2 || n < MIN_SEATS || n >= PAIR_FROM) return '';
+  return `<span class="mute">${esc(n)} playing: the first round will have one outsider. Two need ${PAIR_FROM} players or more.</span>`;
+};
 
 /** Ms left of a wait the host sent in the latest view (counted on this device's clock). */
 const waitLeft = (ms) => Math.max(0, ms - (Date.now() - state.viewAt));
@@ -218,7 +227,7 @@ function lobby(/** @type {View} */ V, /** @type {Local} */ L) {
   const item = (id) => playerItem(V, id, { mine: true, tags: V.players[id]?.plays && V.players[id].online && !up.has(id) ? '<em>waiting for a place</em>' : '' });
   const ready = V.upNext.length >= MIN_SEATS;
   const hostControls = `<button class="btn" data-act="start" ${ready ? '' : 'disabled'}>Start the game</button>
-    ${ready ? '' : `<span class="mute">You need at least ${MIN_SEATS} players online.</span>`}`;
+    ${ready ? oneOutsiderLine(V) : `<span class="mute">You need at least ${MIN_SEATS} players online.</span>`}`;
   return `<div class="lobby-top">
       <div style="flex:1 1 280px"><h2>Waiting room</h2>
         ${isHost(V)
@@ -554,31 +563,48 @@ function lastPhase(/** @type {View} */ V, /** @type {Local} */ L) {
 /** Whether this player won the round: an outsider when the outsiders won, everyone else in it when the group did. */
 const wonRound = (/** @type {View} */ V, r) => inRound(V) && (r.winner === 'outsider' ? outsidersOf(r).includes(V.me) : r.winner === 'group' && !outsidersOf(r).includes(V.me));
 
+// Names on one line of the round's questions: a longer run carries on, on the next line.
+const CHAIN_LINE = 6;
+// Why a run of questions starts afresh, from how the turn came to its first asker (rules.js).
+const CHAIN_BREAK = { taken: 'turn taken:', passed: 'turn passed on:' };
+
 /**
  * The round's questions, for its result: who asked whom, in order. Each run of questions, where whoever
- * was asked asked next, is one line ("Host → Sam → Pat"); a turn taken or passed on starts another.
- * The outsiders' names stand out, so everyone can look back at what they asked and were asked.
+ * was asked asked next, is one item ("Host → Sam → Pat"); a turn taken or passed on starts another, which
+ * says so. A long run is split into lines of CHAIN_LINE names, so it reads on a phone. The outsiders'
+ * names stand out, so everyone can look back at what they asked and were asked.
  */
 function questionChain(/** @type {View} */ V) {
   const R = V.round;
   const outs = outsidersOf(R.result);
+  /** @type {{ why: string, ids: string[] }[]} */
   const runs = [];
   for (const q of R.log) {
     const run = runs[runs.length - 1];
-    if (run && run[run.length - 1] === q.from) run.push(q.to);
-    else runs.push([q.from, q.to]);
+    if (run && run.ids[run.ids.length - 1] === q.from) run.ids.push(q.to);
+    else runs.push({ why: CHAIN_BREAK[q.turn] || '', ids: [q.from, q.to] });
   }
   const name = (id, first) => {
     const n = youOr(V, id, first ? 'You' : 'you');
     return outs.includes(id) ? `<b class="o">${n}</b>` : n;
   };
-  // the arrow, and for screen readers the words: "Host asked Sam, who asked Pat"
-  const step = (k) => `<i aria-hidden="true">→</i><span class="sr">${k === 1 ? ' asked ' : ', who asked '}</span>`;
-  const items = runs.map((run) => `<li>${run.map((id, k) => (k ? step(k) : '') + name(id, !k)).join('')}</li>`).join('');
+  // Each name with the arrow before it, and for screen readers the words: "Host asked Sam, who asked Pat".
+  // The two are kept together (styles.css), so a line that's still too long breaks before an arrow,
+  // never inside a name.
+  const step = (id, k) => (k ? `<wbr><span class="st"><i aria-hidden="true">→</i><span class="sr">${k === 1 ? ' asked ' : ', who asked '}</span>${name(id, false)}</span>`
+    : `<span class="st">${name(id, true)}</span>`);
+  const items = runs.map(({ why, ids }) => {
+    const lines = [];
+    for (let at = 0; at < ids.length; at += CHAIN_LINE) {
+      const names = ids.slice(at, at + CHAIN_LINE).map((id, k) => step(id, at + k)).join('');
+      lines.push(`<span class="leg">${!at && why ? `<small class="why">${why}</small> ` : ''}${names}</span>`);
+    }
+    return `<li>${lines.join('')}</li>`;
+  }).join('');
   // the log keeps the latest LOG_MAX questions (rules.js), more than a round has time for; just in case
   const total = R.who.reduce((t, w) => t + (w.asked || 0), 0);
   const lost = total - R.log.length;
-  return `<div class="chain"><h3>The round’s questions <small>${esc(total)}</small></h3>
+  return `<div class="chain"><h3>The round’s questions <small>${esc(total)} asked</small></h3>
     ${lost > 0 ? `<p class="note">The first ${esc(lost)} aren’t kept.</p>` : ''}
     ${items ? `<ol>${items}</ol>` : '<p class="mute">Nobody asked a question.</p>'}</div>`;
 }
@@ -621,7 +647,7 @@ const pastLine = (/** @type {View} */ V, /** @type {PastRound} */ h) =>
 function againControls(/** @type {View} */ V) {
   const ready = V.upNext.length >= MIN_SEATS;
   return `<button class="btn" data-act="again"${ready ? '' : ' disabled'}>Play again</button><button class="btn ghost" data-act="reset">Back to the waiting room</button>
-    ${ready ? '' : `<span class="mute">You need at least ${MIN_SEATS} players online to play again.</span>`}`;
+    ${ready ? oneOutsiderLine(V) : `<span class="mute">You need at least ${MIN_SEATS} players online to play again.</span>`}`;
 }
 
 function overPhase(/** @type {View} */ V, /** @type {Local} */ L) {
@@ -691,16 +717,21 @@ export function outsiderHighlight(/** @type {View} */ V) {
 function playersCard(/** @type {View} */ V) {
   const R = V.round;
   const inIt = R ? R.ids : [];
+  const counting = !!R && live(V);
+  // only for players in the round: someone watching, or joining at the next, hasn't been in it to be asked.
+  // The count is a small number, 0 included (the quiet ones are the point), with words for screen readers.
   const tags = (id) => {
-    if (!R || !live(V)) return '';
-    return `${R.asker === id ? '<em class="hl">asking</em>' : ''}<em class="qn" title="Questions they’ve had this round">${timesAsked(askedOf(V, id))}</em>`
+    if (!counting || !R.ids.includes(id)) return '';
+    const n = askedOf(V, id);
+    return `${R.asker === id ? '<em class="hl">asking</em>' : ''}<em class="qn" title="Questions they’ve had this round"><span aria-hidden="true">${esc(n)}</span><span class="sr"> ${timesAsked(n)}</span></em>`
       + `${R.accused.includes(id) ? '<em title="Has made their accusation this round">has accused</em>' : ''}`;
   };
   const rest = Object.keys(V.players).filter((id) => !inIt.includes(id));
   const next = rest.filter((id) => V.upNext.includes(id));
   const watching = rest.filter((id) => !V.upNext.includes(id));
   const group = (title, ids) => (ids.length ? `<div class="pgroup"><h4>${title}</h4><ul class="ppl">${ids.map((id) => playerItem(V, id, { tags: tags(id), mine: true })).join('')}</ul></div>` : '');
-  return `<section class="card"><h3 class="ct">Players</h3>${group(R ? 'In this round' : 'Playing', inIt)}${group(R ? 'Joining next round' : 'Next game', next)}${group('Watching', watching)}</section>`;
+  const inTitle = !R ? 'Playing' : counting ? 'In this round <small>the number: times asked</small>' : 'In this round';
+  return `<section class="card"><h3 class="ct">Players</h3>${group(inTitle, inIt)}${group(R ? 'Joining next round' : 'Next game', next)}${group('Watching', watching)}</section>`;
 }
 
 /** This game's points so far, during it. */
@@ -745,7 +776,7 @@ const howToBody = (/** @type {View} */ V) => `<ol>
   <li>When time’s up, everyone votes. If the outsider alone gets the most votes, they’re caught, but one last right guess at the place steals the round.</li>
   <li>An outsider’s win scores ${POINTS.outsider}; a group win, ${POINTS.group} each, and ${POINTS.accuser} more for whoever made the accusation that caught them. Most points after the last round wins.</li></ol>
   ${V.settings.outsiders === 2 ? `<p><b>Two outsiders</b> (in a round of ${PAIR_FROM} players or more): neither knows who the other is, and they win or lose together. Catch either one with an accusation and the group wins. Either can name the place: right, and both win; wrong, and both lose. When time’s up, if the most votes go to an outsider (or to both, tied), they’re caught, and either caught outsider can make the last guess: the first counts. A win scores ${POINTS.outsider} for each outsider, and only someone in the group scores for catching one.</p>` : ''}
-  <p>Tap the circle by a place on the list to mark it for yourself: ruled out, then maybe. Only you see your marks, and everyone has them, so using them gives nothing away.</p>
+  <p>Tap the circle by a place on the list to mark it for yourself: ruled out, then maybe. Everyone has these notes, and only you see yours. If someone’s looking over your shoulder, Cover hides them along with your card.</p>
   <p class="mute">Votes take ${VOTE_SECS} seconds at most for an accusation and ${FINAL_SECS} when time’s up, and a caught outsider has ${LAST_SECS} seconds for their last guess. Nobody sees how anyone voted until the votes are in.</p>`;
 
 /** The rules, in the waiting room. */

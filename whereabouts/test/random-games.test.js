@@ -13,7 +13,8 @@
 // It also checks that every field is one the screen knows how to clean, that every
 // screen draws, that during a round an outsider's panel, card and list of places
 // carry the same classes as everyone else's (so nothing gives them away across a
-// table), and that the buttons a screen offers send something the host accepts.
+// table), that only players in the round have a question count by their name, and
+// that the buttons a screen offers send something the host accepts.
 // Seeded, so a failure can be replayed. Run with: node --test
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -250,6 +251,9 @@ function checkGames(g, pair) {
           for (const [a, what] of offered(html, state.view)) assert.equal(act(structuredClone(S), id, a, { now }), null, `${where}: the ${what} button`);
           // a player's marks on the list are their own (notes.js), and nobody made any here
           assert.doesNotMatch(html, /class="pl (out|maybe)/, `${where}: a mark nobody made`);
+          // in the players card, how many questions each has had: only for those in the round (and still in the room)
+          const counts = (html.match(/<em class="qn"/g) || []).length;
+          assert.equal(counts, isLive ? R.ids.filter((x) => S.players[x]).length : 0, `${where}: a question count for someone not in the round`);
           if (isLive && R.ids.includes(id)) looks.set(id, lookOf(html));
         }
       }

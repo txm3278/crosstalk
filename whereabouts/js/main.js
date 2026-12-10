@@ -97,7 +97,7 @@ function soundsFor(before, after) {
       play('turn');
       getAttention('● Time’s up: vote', { buzz: true });
     } else if (after.phase === 'last') {
-      const me = R.caught.includes(after.me);
+      const me = (R.caught || []).includes(after.me); // a doctored view could leave it out
       play(me ? 'turn' : 'clues');
       if (me) getAttention('● Name the place');
     } else if (after.phase === 'reveal') {
@@ -158,7 +158,7 @@ function needed(V) {
   if (V.phase === 'play') return true;
   if (V.phase === 'accuse') return R.vote.target !== V.me && R.vote.by !== V.me && R.vote.mine == null;
   if (V.phase === 'final') return !R.myPick;
-  return V.phase === 'last' && R.caught.includes(V.me);
+  return V.phase === 'last' && (R.caught || []).includes(V.me);
 }
 
 // ---------------------------------------------------------------- events
