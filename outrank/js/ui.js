@@ -3,8 +3,8 @@
 // focus and the chat scroll position intact across rebuilds.
 // Anything another player typed (names, chat) goes through esc() first.
 import {
-  SEATS, OTHER, SEAT_NAMES as SN, SIZE, HAND, HOME, RULES, TIMER_CHOICES, BANK_CHOICES, BANK_GRACE, MATCH_CHOICES, BOT_ID, BOT2_ID, BOT_LEVELS, GRADES, legalCells, linked, cellAt, rankOf, suitOf, rankName,
-  cardName, cardLabel, score, boardAfterMoves, botChoice, whyMove, beats, SUIT_SYMBOLS,
+  SEATS, SPOTS, SPOT_NAMES, OTHER, SEAT_NAMES as SN, SIZE, HAND, HOME, RULES, TIMER_CHOICES, BANK_CHOICES, BANK_GRACE, MATCH_CHOICES, BOT_IDS, BOT_LEVELS, GRADES, legalCells, linked, cellAt, rankOf, suitOf,
+  rankName, cardName, cardLabel, score, boardAfterMoves, botChoice, whyMove, beats, colorOf, moveSpot, SUIT_SYMBOLS,
 } from './rules.js';
 import { soundOn } from '../../common/sound.js';
 import { rememberFocus, restoreFocus, announce, holdWhileBusy, coerceView, esc, fresh } from '../../common/dom.js';
@@ -44,13 +44,15 @@ const armed = (key) => armedFor(state.local.arm, key);
 export const VIEW_SHAPE = {
   numbers: ['depth', 'held', 'deck', 'discards', 'cell', 'cells', 'round', 'cols', 'games', 'draws', 'won', 'played', 'spaces', 'ts', 'n', 'wait', 'turnIn', 'timer', 'bestOf', 'of', 'need',
     'nudges', 'nudgeIn', 'acc', 'grades', 'others', 'bank', 'ms', 'due'],
+  // seat, turn: a color; mySpot, turnAt, upNext, order, nudgeTo, at: a place (with partners, one of four)
   oneOf: {
     seat: SEATS, mySeat: SEATS, turn: SEATS, winner: [...SEATS, 'draw'], phase: ['lobby', 'opening', 'play', 'over'], kind: ['open', 'play', 'discard'], rules: RULES, level: BOT_LEVELS,
-    mark: MARKS, grade: GRADES, how: ['resign', 'agreed'], nudgeTo: SEATS,
+    mark: MARKS, grade: GRADES, how: ['resign', 'agreed'], nudgeTo: SPOTS, mySpot: SPOTS, turnAt: SPOTS, upNext: SPOTS, order: SPOTS, at: SPOTS,
   },
-  text: ['room', 'host', 'me', 'name', 'watchers', 'hand', 'mine', 'reason', 'card', 'took', 'from', 'text', 'R', 'B', 'gameId', 'champ', 'id', 'why', 'nudgeBy', 'daily', 'line'],
-  flags: ['online', 'bot', 'left', 'late', 'underdog', 'tiebreak', 'practice', 'declined', 'mayOffer', 'stayOn', 'mayUndo', 'planned'],
-  maps: ['players', 'seats', 'counts', 'down', 'spaces', 'cards', 'names', 'rematch', 'tally', 'banks'],
+  text: ['room', 'host', 'me', 'name', 'watchers', 'hand', 'mine', 'reason', 'card', 'took', 'from', 'text', 'R', 'B', 'R2', 'B2', 'gameId', 'champ', 'id', 'why', 'nudgeBy', 'daily', 'line',
+    'mate', 'mateName', 'by'],
+  flags: ['online', 'bot', 'left', 'late', 'underdog', 'tiebreak', 'practice', 'declined', 'mayOffer', 'stayOn', 'mayUndo', 'planned', 'partners'],
+  maps: ['players', 'seats', 'counts', 'down', 'spaces', 'cards', 'names', 'rematch', 'tally', 'banks', 'holds'],
   groups: ['board', 'opening', 'last', 'log', 'history', 'final', 'stats', 'chat', 'under', 'settings', 'match', 'who', 'better', 'drawOffer', 'plan', 'planGone', 'streak'],
 };
 const CARD = /^(?:[2-9]|1[0-4])[hdsc]$/; // rank 2 to 14 (ace), then the suit
@@ -90,21 +92,85 @@ export function cleanView(view) {
     else v.match.who = Array.isArray(v.match.who) ? v.match.who.filter((w) => w && typeof w === 'object') : [];
   }
   if (v.tally) {
+    // each color's row, or with partners each place's: only places a view can name
     if (!object(v.tally)) v.tally = null;
-    else for (const s of SEATS) if (!object(v.tally[s]) || !Array.isArray(v.tally[s].grades)) v.tally[s] = null;
+    else v.tally = Object.fromEntries(SPOTS.filter((s) => s in v.tally).map((s) => [s, object(v.tally[s]) && Array.isArray(v.tally[s].grades) ? v.tally[s] : null]));
   }
   // a planned move, and one that couldn't be made: a real card on a real space
   for (const k of ['plan', 'planGone']) if (v[k] && (!object(v[k]) || !realCard(v[k].card) || !onBoard(v[k].cell))) v[k] = null;
-  // the time banks: ms left and ms until due, never less than nothing
+  // the time banks: ms left and ms until due, never less than nothing, for the places in the game
+  const ms = (x) => (Number.isFinite(x) ? Math.max(0, x) : 0);
   if (v.banks) {
-    const ms = (x) => (Number.isFinite(x) ? Math.max(0, x) : 0);
-    v.banks = object(v.banks) ? Object.fromEntries(SEATS.map((s) => [s, { ms: ms(v.banks[s]?.ms), due: v.banks[s]?.due == null ? null : ms(v.banks[s].due) }])) : null;
+    v.banks = object(v.banks)
+      ? Object.fromEntries(SPOTS.filter((s) => s in v.banks).map((s) => [s, { ms: ms(v.banks[s]?.ms), due: v.banks[s]?.due == null ? null : ms(v.banks[s].due) }]))
+      : null;
   }
+  // how many cards each place holds: a small count
+  if (v.holds) v.holds = object(v.holds) ? Object.fromEntries(SPOTS.filter((s) => s in v.holds).map((s) => [s, Math.min(HAND, Math.floor(ms(+v.holds[s])))])) : null;
+  // the order of turns: each place once
+  if (v.order != null) v.order = Array.isArray(v.order) && v.order.length === SPOTS.length && SPOTS.every((s) => v.order.includes(s)) ? v.order : null;
   if (v.daily != null && !DAY.test(v.daily)) v.daily = null;
   const ids = object(v.players) ? v.players : {};
   v.line = Array.isArray(v.line) ? v.line.filter((id) => Object.hasOwn(ids, id)) : [];
   if (v.streak && (!object(v.streak) || !Object.hasOwn(ids, v.streak.id))) v.streak = null;
+  if (v.drawOffer?.by != null && !Object.hasOwn(ids, v.drawOffer.by)) delete v.drawOffer.by;
+  if (v.settings) v.settings.partners = !!v.settings.partners;
+  // a place and its color agree (with two players they're the same), so the screen can go by either
+  if (v.turnAt == null && v.turn) v.turnAt = v.turn;
+  if (v.turnAt) v.turn = colorOf(v.turnAt);
+  if (v.mySpot == null && v.mySeat) v.mySpot = v.mySeat;
+  if (v.mySpot) v.mySeat = colorOf(v.mySpot);
   return v;
+}
+
+// ---------------------------------------------------------------- places at the table
+
+// The places listed side by side: each color's players together, Red's first
+const BY_SIDE = /** @type {import('./types.d.ts').Spot[]} */ (['R', 'R2', 'B', 'B2']);
+
+/** Whether the game set up now has partners: four players, two to a color. */
+const pairs = (/** @type {View} */ V) => !!V.settings.partners;
+
+/** The places in play now: all four with partners, else the two colors. */
+const spotsNow = (/** @type {View} */ V) => (pairs(V) ? SPOTS : SEATS);
+
+/** Whether the game just finished was played by partners (its record lists Red 2 and Black 2). */
+const pairsPlayed = (/** @type {View} */ V) => !!V.final && Object.hasOwn(V.final, 'R2');
+
+/** The places of the game on screen: after a game, the ones it was played in; otherwise those in play now. */
+const spotsShown = (/** @type {View} */ V) => (V.phase === 'over' && V.final ? (pairsPlayed(V) ? SPOTS : SEATS) : spotsNow(V));
+
+/** A place by name: the color with two players, "Red 2" and so on with partners. */
+const placeLabel = (/** @type {View} */ V, spot) => nameAmong(spotsShown(V), spot);
+
+/** A seat by name for the next game, which after a game may have more or fewer places than the one just played. */
+const seatLabel = (/** @type {View} */ V, spot) => nameAmong(spotsNow(V), spot);
+
+const nameAmong = (spots, spot) => (!spot ? '' : (spots.length > 2 ? SPOT_NAMES[spot] : SN[spot]) || SN[colorOf(spot)]);
+
+/** Whether it's your turn: your place, during play. */
+export const myTurn = (/** @type {View | null} */ V) => !!V && V.phase === 'play' && !!V.mySpot && V.turnAt === V.mySpot;
+
+/** The place you played in the game just finished (or play now), or null. */
+const myPlace = (/** @type {View} */ V) => (V.final ? spotsShown(V).find((s) => V.final[s] === V.me) ?? null : V.mySpot);
+
+/** The color you played in the game just finished (or play now), or null. */
+const myColor = (/** @type {View} */ V) => {
+  const s = myPlace(V);
+  return s ? colorOf(s) : null;
+};
+
+/** Whether you place your color's opening card: with partners, only each color's first partner does. */
+const opener = (/** @type {View} */ V) => !!V.mySpot && SEATS.includes(V.mySpot);
+
+/**
+ * The people playing a color, by name, as plain text: "Ana", or with partners
+ * "You and Ana". `joiner` goes between two names.
+ */
+function sideNames(/** @type {View} */ V, color, joiner = ' and ') {
+  const spots = spotsShown(V).filter((s) => colorOf(s) === color);
+  if (spots.length < 2) return whoPlays(V, color);
+  return spots.map((s) => whoPlays(V, s)).join(joiner);
 }
 
 /** Ms left of a wait the host sent in the latest view, counted on this device's clock. */
@@ -118,9 +184,9 @@ const waitLeft = (ms) => Math.max(0, (ms || 0) - (Date.now() - state.viewAt));
  */
 function seatState(/** @type {View} */ V, s) {
   const id = V.seats[s];
-  if (!id) return { open: true, what: `${SN[s]}’s seat is empty`, secs: 0 };
+  if (!id) return { open: true, what: `${seatLabel(V, s)}’s seat is empty`, secs: 0 };
   const p = V.players[id];
-  if (p?.bot) return { open: true, what: `The practice bot is playing ${SN[s]}`, secs: 0, bot: true };
+  if (p?.bot) return { open: true, what: `The practice bot is playing ${seatLabel(V, s)}`, secs: 0, bot: true };
   if (!p || p.online) return null;
   const name = esc(nameOf(V, id));
   if (p.left) return { open: true, what: `${name} left the game`, secs: 0 };
@@ -146,18 +212,18 @@ const RULE_HELP = {
   cutoff: 'at the end, only spaces still linked to your home row count',
   twoace: 'a 2 can be played on an ace (and an ace still beats a 2)',
 };
-const hasBot = (/** @type {View} */ V) => SEATS.some((s) => V.players[V.seats[s]]?.bot);
+const hasBot = (/** @type {View} */ V) => spotsNow(V).some((s) => V.players[V.seats[s]]?.bot);
 const MATCH_NAMES = { 1: 'Single games', 3: 'Best of 3', 5: 'Best of 5' };
 const LEVEL_NAMES = { easy: 'Easy', medium: 'Medium', hard: 'Hard' };
 
-/** Who sat in a seat: during play the current player; after a game, whoever played it. */
+/** Who sat in a place: during play the current player; after a game, whoever played it. */
 const seatId = (/** @type {View} */ V, seat) => (V.phase === 'over' && V.final ? V.final[seat] : V.seats[seat]);
 
-/** "You", a name, or the color, as plain text. */
+/** "You", a name, or the place (the color, or with partners "Red 2" and so on), as plain text. */
 function whoPlays(/** @type {View} */ V, seat) {
   const id = seatId(V, seat);
   if (id && id === V.me) return 'You';
-  return V.players[id]?.name || (V.phase === 'over' && V.final?.names?.[seat]) || SN[seat];
+  return V.players[id]?.name || (V.phase === 'over' && V.final?.names?.[seat]) || placeLabel(V, seat);
 }
 
 /** Where a space is, by row and column as it appears on this screen (turned for Black). */
@@ -177,11 +243,14 @@ export function moveText(V, m, spoken = false) {
     const tie = m.cards.R && m.cards.B && rankOf(m.cards.R) === rankOf(m.cards.B);
     return `Opening cards: Red ${m.cards.R ? card(m.cards.R) : 'card'}, Black ${m.cards.B ? card(m.cards.B) : 'card'}${tie ? ', a tie' : ''}.`;
   }
-  const who = m.bot && V.players[seatId(V, m.seat)]?.bot !== true ? 'The practice bot' : whoPlays(V, m.seat);
+  // with partners, the place says whose move it was (`at`); with two players, the color does
+  const spot = moveSpot(m);
+  const who = m.bot && V.players[seatId(V, spot)]?.bot !== true ? 'The practice bot' : whoPlays(V, spot);
   if (m.kind === 'discard') return `${who}${m.late ? ' ran out of time and' : ''} discarded ${m.card ? 'the ' + card(m.card) : 'a card'}.`;
   const where = spoken && Number.isInteger(m.cell) ? ` on ${placeOf(V, m.cell)}` : '';
-  const took = m.took ? `, taking ${seatId(V, OTHER[m.seat]) === V.me ? 'your' : SN[OTHER[m.seat]] + '’s'} ${card(m.took)}` : '';
-  // a move planned during the other player's turn, made the moment this one began
+  // the card taken was yours if you play (or played) the other color, a partner's card included
+  const took = m.took ? `, taking ${myColor(V) === OTHER[m.seat] ? 'your' : SN[OTHER[m.seat]] + '’s'} ${card(m.took)}` : '';
+  // a move planned during someone else's turn, made the moment this one began
   return `${who} played the ${card(m.card)}${where}${took}${m.planned ? ', planned ahead' : ''}.`;
 }
 
@@ -206,19 +275,27 @@ function header(/** @type {View} */ V) {
   const scoreBox = (s) => {
     const c = V.counts[s];
     const left = c.held + c.deck;
-    const id = seatId(V, s); // after a game, whoever played that color, even if they've gone
-    const name = V.players[id]?.name || (V.phase === 'over' && V.final?.names?.[s]);
-    const who = name ? esc(name) : 'empty seat';
-    const wins = m && inMatch(m, id) ? matchPips(m, id) : '';
+    // after a game, whoever played that color, even if they've gone. With partners, both, the one whose turn it
+    // is marked (see .on in styles.css)
+    const spots = spotsShown(V).filter((x) => colorOf(x) === s);
+    const ids = spots.map((x) => seatId(V, x));
+    const named = spots.map((x, i) => {
+      const name = V.players[ids[i]]?.name || (V.phase === 'over' && V.final?.names?.[x]);
+      const text = `${name ? esc(name) : 'empty seat'}${ids[i] && ids[i] === V.me ? ' (you)' : ''}`;
+      return spots.length > 1 && V.phase === 'play' && V.turnAt === x ? `<span class="on" title="${placeLabel(V, x)}, to play">${text}</span>` : text;
+    });
+    const who = named.join(' · ');
+    const id = ids.find((x) => x && m && inMatch(m, x));
+    const wins = id ? matchPips(m, id) : '';
     if (V.phase === 'lobby') {
-      return `<div class="score s${s}"><span class="sw"></span><span class="sname"><b>${SN[s]}</b> <small>${who}${id && id === V.me ? ' (you)' : ''}</small></span>${wins}</div>`;
+      return `<div class="score s${s}"><span class="sw"></span><span class="sname"><b>${SN[s]}</b> <small>${who}</small></span>${wins}</div>`;
     }
     const held = bump(L, 'spaces' + s, V.spaces[s]);
     const gone = bump(L, 'left' + s, left);
     // on a phone the word "cards" goes, so both scores fit side by side; on a wider screen with little room
     // beside the buttons, the cards left go too, so the header keeps to one row (see styles.css)
     return `<div class="score s${s}${V.turn === s ? ' turn' : ''}"><span class="sw"></span>
-      <span class="sname"><b>${SN[s]}</b> <small>${who}${id && id === V.me ? ' (you)' : ''}</small></span>${wins}
+      <span class="sname"><b>${SN[s]}</b> <small>${who}</small></span>${wins}
       <b class="n${held.cls}" title="Spaces held" data-n="${esc(V.spaces[s])}"${held.style}>${esc(V.spaces[s])}</b><small class="sub">spaces<span class="togo"> · <span class="left${gone.cls}"${gone.style}>${esc(left)}</span><span class="wide"> card${left === 1 ? '' : 's'}</span> left</span></small></div>`;
   };
   // the room code is for inviting people: it shows only between games, which keeps the header short during play
@@ -243,13 +320,30 @@ function matchFor(/** @type {View} */ V) {
   return m;
 }
 
-/** Whether someone is one of a match's two players. */
-const inMatch = (m, id) => !!id && m.who.some((w) => w.id === id);
+/** Whether someone plays in a match: one of its two players, or with partners its four. */
+const inMatch = (m, id) => !!id && m.who.some((w) => w.id === id || w.mate === id);
 
-/** In the waiting room, whether starting goes on with the match: nobody else is sitting down (a seat may still be empty). */
-const matchGoesOn = (/** @type {View} */ V, m) => !!m && !m.champ && SEATS.every((s) => !V.seats[s] || inMatch(m, V.seats[s]));
+/** Which side of a match someone is on (its index in `who`), or -1. */
+const sideIn = (m, id) => (id ? m.who.findIndex((w) => w.id === id || w.mate === id) : -1);
 
-const matchWins = (m, id) => m.who.find((w) => w.id === id)?.won || 0;
+/**
+ * In the waiting room, whether starting goes on with the match: nobody else is sitting down (a seat may still
+ * be empty), and with partners nobody has changed partners: each color's players are one side of the match.
+ */
+function matchGoesOn(/** @type {View} */ V, m) {
+  if (!m || m.champ) return false;
+  const sides = SEATS.map((c) => spotsNow(V).filter((s) => colorOf(s) === c && V.seats[s]).map((s) => sideIn(m, V.seats[s])));
+  if (sides.some((list) => list.includes(-1) || new Set(list).size > 1)) return false;
+  return !(sides[0].length && sides[1].length && sides[0][0] === sides[1][0]);
+}
+
+const matchWins = (m, id) => m.who[sideIn(m, id)]?.won || 0;
+
+/** A side of a match by name, as HTML: "Ana", or with partners "You and Ana". */
+const sideName = (/** @type {View} */ V, w) => {
+  const name = (id, fallback) => esc(id === V.me ? 'You' : V.players[id]?.name || fallback || 'Someone');
+  return w.mate ? `${name(w.id, w.name)} and ${name(w.mate, w.mateName)}` : name(w.id, w.name);
+};
 
 /** A player's wins in the match, as dots out of the wins needed. A new win pops in (not on a first view). */
 function matchPips(m, id) {
@@ -264,10 +358,9 @@ function matchPips(m, id) {
   return `<span class="pips" role="img" aria-label="${won} of ${need} wins in the match" title="Games won in this match: ${won} of ${need}">${dots}</span>`;
 }
 
-/** The match so far, as HTML: "Ana 1 · Bo 0". */
+/** The match so far, as HTML: "Ana 1 · Bo 0" (with partners, "Ana and Cy 1 · Bo and Di 0"). */
 function matchScore(/** @type {View} */ V, m) {
-  const name = (w) => esc(w.id === V.me ? 'You' : V.players[w.id]?.name || w.name || 'Someone');
-  return `${m.who.map((w) => `<span class="pn">${name(w)}</span> <b>${esc(w.won)}</b>`).join(' · ')}${m.draws ? ` · ${esc(m.draws)} drawn` : ''}`;
+  return `${m.who.map((w) => `<span class="pn">${sideName(V, w)}</span> <b>${esc(w.won)}</b>`).join(' · ')}${m.draws ? ` · ${esc(m.draws)} drawn` : ''}`;
 }
 
 /** A match under way: the score, and what it takes to win. A match just won: who won it. */
@@ -275,12 +368,17 @@ function matchLine(/** @type {View} */ V) {
   const m = matchFor(V);
   if (!m) return '';
   if (!m.champ) {
-    // in the waiting room, someone else sitting down means starting begins a new match
-    const other = V.phase === 'lobby' && !matchGoesOn(V, m) ? SEATS.map((s) => V.seats[s]).find((id) => id && !inMatch(m, id)) : null;
-    const anew = other ? ` ${other === V.me ? 'You’re' : `${esc(nameOf(V, other))} is`} sitting down, so the next game starts a new match.` : '';
+    // in the waiting room, someone else sitting down (or with partners, new partners) means starting begins a new match
+    const goesOn = V.phase !== 'lobby' || matchGoesOn(V, m);
+    const other = goesOn ? null : spotsNow(V).map((s) => V.seats[s]).find((id) => id && !inMatch(m, id));
+    const anew = goesOn ? ''
+      : other ? ` ${other === V.me ? 'You’re' : `${esc(nameOf(V, other))} is`} sitting down, so the next game starts a new match.`
+        : ' The partners have changed, so the next game starts a new match.';
     return `<p class="matchline"><b>${MATCH_NAMES[m.of] || 'Match'}:</b> ${matchScore(V, m)}. First to ${esc(m.need)} wins; colors swap each game, and a drawn game doesn’t count.${anew}</p>`;
   }
-  const champ = m.champ === V.me ? 'You win the match' : `${esc(V.players[m.champ]?.name || m.who.find((w) => w.id === m.champ)?.name || 'Someone')} wins the match`;
+  const side = m.who.find((x) => x.id === m.champ);
+  const mine = !!side && (side.id === V.me || side.mate === V.me);
+  const champ = mine ? 'You win the match' : `${side ? sideName(V, side) : 'Someone'} ${side?.mate ? 'win' : 'wins'} the match`;
   const [a, b] = m.who.map((w) => w.won).sort((x, y) => y - x);
   const f = state.local.champFresh; // it pops in as the match is won (see render)
   return `<div class="matchover${f ? ' new' : ''}"${f ? f.style : ''}><b>${champ}!</b> <span>${esc(a)} games to ${esc(b)}${m.draws ? `, with ${esc(m.draws)} drawn` : ''}.</span></div>`;
@@ -371,7 +469,7 @@ function boardView(/** @type {View} */ V, { targets = [], openSpots = [], plans 
     const betterText = better === i ? '. A better move went here' : '';
     return `<div class="${cls}${isPlanned ? ' planned' : ''}"${style} role="img" aria-label="${place}: ${what}${plannedText}${betterText}"${top ? ` title="${cardName(top.card)}${cut ? ': ' + cutText : ''}"` : ''}>${content}${ghost}</div>`;
   });
-  const label = (s, where) => `<div class="rowlabel s${s}"><span class="sw"></span>${SN[s]}’s home row${V.seats[s] === V.me ? ' (yours)' : ''} ${where}</div>`;
+  const label = (s, where) => `<div class="rowlabel s${s}"><span class="sw"></span>${SN[s]}’s home row${V.mySeat === s ? ' (yours)' : ''} ${where}</div>`;
   return `<div class="boardwrap">${label(OTHER[bottom], '')}<div class="grid" role="group" aria-label="Board, ${SN[OTHER[bottom]]}’s home row at the top">${cells.join('')}</div>${label(bottom, '')}${pileView(V, order)}</div>`;
 }
 
@@ -413,7 +511,7 @@ function handView(/** @type {View} */ V, selectable, dim = false) {
     return `<button class="${cls}"${style} data-card="${esc(c)}" aria-pressed="${c === sel}" aria-label="${cardName(c)}${stuck ? ', nowhere to go' : ''}${isPlanned ? ', planned for your next move' : ''}"${selectable ? '' : ' disabled'} title="${cardName(c)}${key}">${face(c)}</button>`;
   });
   for (let i = V.hand.length; i < HAND; i++) cards.push('<span class="hcard none" aria-hidden="true"><span class="pc"></span></span>');
-  const pulse = L.turnFresh && V.phase === 'play' && V.turn === V.mySeat;
+  const pulse = L.turnFresh && myTurn(V);
   return `<div class="hand${pulse ? ' pulse' : ''}" role="group" aria-label="Your hand"${pulse ? L.turnFresh.style : ''}>${cards.join('')}</div>`;
 }
 
@@ -443,9 +541,9 @@ function moveLog(/** @type {View} */ V) {
   return `<section class="card movelog"><h3 class="ct">Latest moves</h3><ul>${items}</ul>${look}</section>`;
 }
 
-/** Games each of the two players sitting down has won tonight, from the scoreboard. */
+/** Games each of the players sitting down (two, or with partners four) has won tonight, from the scoreboard. */
 function headToHead(/** @type {View} */ V) {
-  const ids = SEATS.map((s) => V.seats[s]);
+  const ids = BY_SIDE.filter((s) => spotsNow(V).includes(s)).map((s) => V.seats[s]);
   if (!V.stats.games || ids.some((id) => !id) || hasBot(V)) return '';
   const won = (id) => V.stats.players[id]?.won || 0;
   const draws = V.stats.draws ? ` · ${esc(V.stats.draws)} drawn` : '';
@@ -469,25 +567,31 @@ function settingsLine(/** @type {View} */ V) {
   const S = V.settings;
   const on = S.tiebreak;
   if (!isHost(V)) {
-    return `<div class="setline mute"><p><b>Rules:</b> ${RULE_NAMES[S.rules] || RULE_NAMES.standard}: ${RULE_HELP[S.rules] || RULE_HELP.standard}.</p>
+    return `<div class="setline mute"><p><b>Players:</b> ${S.partners ? `four, as partners: ${PARTNERS_HELP}` : 'two'}.</p>
+      <p><b>Rules:</b> ${RULE_NAMES[S.rules] || RULE_NAMES.standard}: ${RULE_HELP[S.rules] || RULE_HELP.standard}.</p>
       <p><b>A tie on spaces:</b> ${on ? 'more spaces linked to home wins, then fewer discards' : 'stays a draw'}.</p>
       ${clockLine(S)}
       <p><b>Match:</b> ${S.bestOf > 1 ? `best of ${esc(S.bestOf)}: the first to win ${esc(Math.floor(S.bestOf / 2) + 1)} games takes the match, colors swap each game, and a drawn game doesn’t count` : 'single games'}.</p>
-      <p><b>Winner stays on:</b> ${S.stayOn ? `on: after each ${S.bestOf > 1 ? 'match' : 'game'}, the loser’s seat goes to the next person in line` : 'off'}.</p></div>`;
+      <p><b>Winner stays on:</b> ${S.stayOn ? `on: after each ${S.bestOf > 1 ? 'match' : 'game'}, ${S.partners ? 'the losing pair’s seats go' : 'the loser’s seat goes'} to the next person in line` : 'off'}.</p></div>`;
   }
   const select = (id, label, options, chosen) => `<label class="sel setline">${label} <select id="${id}">${options
     .map(([v, text]) => `<option value="${v}"${v === chosen ? ' selected' : ''}>${text}</option>`).join('')}</select></label>`;
   // one dropdown for both kinds of clock, since a game has one or the other: a bank's value starts with "b"
   const clocks = [...TIMER_CHOICES.map((t) => [String(t), t ? `${t} seconds a turn` : 'Off']), ...BANK_CHOICES.filter(Boolean).map((b) => [`b${b}`, `Time bank: ${bankWords(b)} each`])];
   return `<div class="setrows">
+    ${select('players', 'Players', [['2', '2'], ['4', '4, as partners']], S.partners ? '4' : '2')}
     ${select('rules', 'Rules', RULES.map((r) => [r, RULE_NAMES[r]]), S.rules)}
     ${select('tiebreak', 'A tie on spaces', [['0', 'Leave it as a draw'], ['1', 'Break it: more spaces linked to home, then fewer discards']], on ? '1' : '0')}
     ${select('turnTimer', 'Clock', clocks, S.bank ? `b${S.bank}` : String(S.timer))}
     ${select('bestOf', 'Match', MATCH_CHOICES.map((n) => [String(n), MATCH_NAMES[n]]), String(S.bestOf || 1))}
-    ${select('stayOn', 'Winner stays on', [['0', 'Off'], ['1', 'On: the loser’s seat goes to the next in line']], S.stayOn ? '1' : '0')}
+    ${select('stayOn', 'Winner stays on', [['0', 'Off'], ['1', `On: the ${S.partners ? 'losing pair’s seats go' : 'loser’s seat goes'} to the next in line`]], S.stayOn ? '1' : '0')}
     ${matchAsk(V)}
-    <p class="mute hint">${RULE_NAMES[S.rules]}: ${RULE_HELP[S.rules]}. With a turn timer, a player who runs out of time discards their lowest card, and one who doesn’t choose an opening card in time has their middle card placed. With a time bank, each player has that much thinking time for the whole game; once it’s empty, ${GRACE_SECS} seconds a move. In a match, colors swap each game and a drawn game doesn’t count. With winner stays on, people watching get in line, and after each game (or match) the loser’s seat goes to whoever is first.</p></div>`;
+    <p class="mute hint">${S.partners ? `Partners: ${PARTNERS_HELP}. ` : ''}${RULE_NAMES[S.rules]}: ${RULE_HELP[S.rules]}. With a turn timer, a player who runs out of time discards their lowest card, and one who doesn’t choose an opening card in time has their middle card placed. With a time bank, each player has that much thinking time for the whole game; once it’s empty, ${GRACE_SECS} seconds a move. In a match, colors swap each game and a drawn game doesn’t count. With winner stays on, people watching get in line, and after each game (or match) the ${S.partners ? 'losing pair’s seats go to the first two' : 'loser’s seat goes to whoever is first'}.</p></div>`;
 }
+
+// partners in a few words, for the settings, and the order of turns for the help card
+const PARTNERS_HELP = 'two to a color, each with their own three cards from the color’s half deck, which their partner doesn’t see; turns go round the table, the colors taking turns';
+const PARTNERS_TURNS = 'With partners, the lower opening card’s Red 2 or Black 2 moves first, then the other color’s, then the two who placed the opening cards, and round again. Someone out of cards is skipped while their partner plays on. A draw offer or a resignation from either partner is for both.';
 
 const ordinal = (n) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th'}`;
 
@@ -503,13 +607,16 @@ function lineView(/** @type {View} */ V) {
   if (V.streak && V.streak.n > 0) {
     const n = Math.max(1, Math.floor(V.streak.n) || 1);
     const what = V.settings.bestOf > 1 ? (n === 1 ? 'the last match' : `${n} matches in a row`) : n === 1 ? 'the last game' : `${n} games in a row`;
-    parts.push(`${who(V.streak.id)} ${V.streak.id === V.me ? 'have' : 'has'} won ${what}.`);
+    // with partners, the pair holds the table together
+    const mate = V.streak.mate && V.players[V.streak.mate] ? V.streak.mate : null;
+    const plural = !!mate || V.streak.id === V.me;
+    parts.push(`${who(V.streak.id)}${mate ? ` and ${mate === V.me ? 'you' : who(mate)}` : ''} ${plural ? 'have' : 'has'} won ${what}.`);
   }
   // after a game: whoever came on in the loser's place
   if (V.phase === 'over' && V.final) {
-    for (const s of SEATS) {
+    for (const s of spotsNow(V)) {
       const now = V.seats[s];
-      if (now && V.final[s] && now !== V.final[s] && !V.players[now]?.bot) parts.push(`${who(now)} ${now === V.me ? 'take' : 'takes'} ${SN[s]}’s seat for the next game.`);
+      if (now && V.final[s] && now !== V.final[s] && !V.players[now]?.bot) parts.push(`${who(now)} ${now === V.me ? 'take' : 'takes'} ${seatLabel(V, s)}’s seat for the next game.`);
     }
   }
   const line = V.line.filter((id) => V.players[id]);
@@ -529,88 +636,111 @@ function lineView(/** @type {View} */ V) {
 export const matchUnderWay = (/** @type {View} */ V) => !!V.match && !V.match.champ && V.match.games > 0;
 
 /**
- * The host picked another match length part way through a match: it asks
- * first, rather than quietly wiping the score (state.local.matchAsk holds the
- * length picked, until they answer).
+ * The host picked another match length, or another number of players, part
+ * way through a match: it asks first, rather than quietly wiping the score
+ * (state.local.matchAsk holds the length picked, or state.local.playersAsk
+ * whether partners was picked, until they answer).
  */
 function matchAsk(/** @type {View} */ V) {
-  const of = state.local.matchAsk;
-  if (of == null || !matchUnderWay(V) || !MATCH_NAMES[of]) return '';
-  const after = of > 1 ? `Changing to best of ${esc(of)} starts a new match.` : 'Changing to single games ends it.';
+  const of = state.local.matchAsk, four = state.local.playersAsk;
+  if (!matchUnderWay(V) || (four == null && (of == null || !MATCH_NAMES[of]))) return '';
+  const after = four != null ? `Changing to ${four ? 'four players, as partners' : 'two players'} ends it.`
+    : of > 1 ? `Changing to best of ${esc(of)} starts a new match.` : 'Changing to single games ends it.';
   return `<div class="ask" role="alert"><p><b>End the current match?</b> It stands at ${matchScore(V, V.match)}. ${after}</p>
     <div class="actions"><button class="btn sm" data-act="matchlen" data-v="end">End it and change</button><button class="btn ghost sm" data-act="matchlen" data-v="keep">Keep playing it</button></div></div>`;
 }
 
-/** After a game: either player can ask to play again, and the next game starts once both have. The host can start it at once. */
+/**
+ * After a game: each player can ask to play again, and the next game starts
+ * once everyone sitting down has (both, or with partners all four). The host
+ * can start it at once.
+ */
 function rematchLine(/** @type {View} */ V) {
   const R = V.rematch;
   if (!R) return '';
-  const mine = V.mySeat, other = mine && OTHER[mine];
-  const who = (s) => (V.seats[s] ? esc(nameOf(V, V.seats[s])) : SN[s]);
-  if (mine && !isHost(V) && V.players[V.seats[other]]?.bot) {
+  const mine = V.mySpot;
+  const others = spotsNow(V).filter((s) => s !== mine);
+  const who = (s) => (V.seats[s] ? esc(nameOf(V, V.seats[s])) : seatLabel(V, s));
+  const bot = (s) => !!V.players[V.seats[s]]?.bot;
+  if (mine && !isHost(V) && others.every(bot)) {
     return '<button class="btn" data-act="rematch" data-want="1">Play again</button><span class="mute">The practice bot is always up for another game.</span>';
   }
+  const list = (spots) => {
+    const names = spots.map(who);
+    return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+  };
   if (mine && !isHost(V)) {
+    const waiting = others.filter((s) => !R[s] && !bot(s));
+    const asking = others.filter((s) => R[s]);
+    const all = others.length > 1 ? 'you all' : 'you both';
     return R[mine]
-      ? `<button class="btn ghost" data-act="rematch" data-want="0">Not now</button><span class="mute">${signal()}Waiting for ${who(other)} to say yes.</span>`
-      : `<button class="btn" data-act="rematch" data-want="1">Play again</button><span class="mute">${R[other] ? `${who(other)} wants a rematch.` : 'The next game starts once you both say yes.'}</span>`;
+      ? `<button class="btn ghost" data-act="rematch" data-want="0">Not now</button><span class="mute">${signal()}Waiting for ${list(waiting)} to say yes.</span>`
+      : `<button class="btn" data-act="rematch" data-want="1">Play again</button><span class="mute">${asking.length ? `${list(asking)} ${asking.length > 1 ? 'want' : 'wants'} a rematch.` : `The next game starts once ${all} say yes.`}</span>`;
   }
-  const asking = SEATS.filter((s) => R[s] && V.seats[s] && V.seats[s] !== V.me);
+  const asking = spotsNow(V).filter((s) => R[s] && V.seats[s] && V.seats[s] !== V.me);
   return asking.length ? `<span>${asking.map((s) => `${who(s)} wants a rematch.`).join(' ')}</span>` : '';
 }
 
 // ---------------------------------------------------------------- phases
 
 function lobby(/** @type {View} */ V) {
-  // up to two bots: with one in each seat, the host can watch the bot play itself
-  const bots = SEATS.filter((s) => V.players[V.seats[s]]?.bot).length;
-  const spareBot = !V.players[BOT_ID] || !V.players[BOT2_ID];
+  // bots: with one in each seat, the host can watch the bot play itself; with partners, a bot can be anyone's partner
+  const spots = spotsNow(V);
+  const four = spots.length > 2;
+  const bots = spots.filter((s) => V.players[V.seats[s]]?.bot).length;
+  const spareBot = BOT_IDS.some((b) => !V.players[b]);
   const seat = (s) => {
     const id = V.seats[s];
     const mine = id === V.me;
+    const name = seatLabel(V, s);
     let action = '';
-    const addBot = isHost(V) && spareBot ? `<button class="btn ghost sm" data-act="bot" data-seat="${s}">${bots ? 'Add a second bot' : 'Add the practice bot'}</button>` : '';
-    if (!id) action = `<button class="btn team" data-act="seat" data-seat="${s}">${V.mySeat ? 'Switch to' : 'Play'} ${SN[s]}</button>${addBot}`;
+    const more = bots === 0 ? 'Add the practice bot' : bots === 1 ? 'Add a second bot' : 'Add another bot';
+    const addBot = isHost(V) && spareBot ? `<button class="btn ghost sm" data-act="bot" data-seat="${s}">${more}</button>` : '';
+    if (!id) action = `<button class="btn team" data-act="seat" data-seat="${s}">${V.mySeat ? 'Switch to' : 'Play'} ${name}</button>${addBot}`;
     else if (V.players[id].bot) {
       const level = V.players[id].level || 'medium';
       const choose = isHost(V)
         ? `<label class="sel">Level <select id="botLevel${s}" data-id="${esc(id)}">${BOT_LEVELS.map((l) => `<option value="${l}"${l === level ? ' selected' : ''}>${LEVEL_NAMES[l]}</option>`).join('')}</select></label>`
         : `<p class="mute">Level: ${LEVEL_NAMES[level]}.</p>`;
-      action = `${choose}${V.mySeat ? '' : `<button class="btn team sm" data-act="seat" data-seat="${s}">Play ${SN[s]} instead</button>`}
+      const all = bots === spots.length ? `${four ? 'Four' : 'Two'} bots: everyone watches them play. ` : '';
+      action = `${choose}${V.mySeat ? '' : `<button class="btn team sm" data-act="seat" data-seat="${s}">Play ${name} instead</button>`}
         ${isHost(V) ? `<button class="btn ghost sm" data-act="unbot" data-id="${esc(id)}">Remove the bot</button>` : ''}
-        <p class="mute">${bots === 2 ? 'Two bots: everyone watches them play. ' : ''}Practice games don’t count on the scoreboard.</p>`;
+        <p class="mute">${all}Practice games don’t count on the scoreboard.</p>`;
     } else if (mine) action = '<button class="btn ghost sm" data-act="watch">Watch instead</button>';
-    else if (!V.players[id].online) action = `<button class="btn team sm" data-act="seat" data-seat="${s}">${V.players[id].left ? 'They left: play' : 'They’re offline: play'} ${SN[s]}</button>`;
-    return `<div class="seat s${s}"><h3><span class="sw"></span>${SN[s]}</h3>
+    else if (!V.players[id].online) action = `<button class="btn team sm" data-act="seat" data-seat="${s}">${V.players[id].left ? 'They left: play' : 'They’re offline: play'} ${name}</button>`;
+    // with partners: which of the color's two moves first, and who places the opening card
+    const role = four ? `<p class="mute role">${SEATS.includes(s) ? 'Places the opening card' : 'Moves first if the color starts'}</p>` : '';
+    return `<div class="seat s${colorOf(s)}"><h3><span class="sw"></span>${name}</h3>${role}
       <div class="who">${id ? `<i class="dot${V.players[id].online ? ' on' : ''}"></i> ${markHtml(V.players[id].mark)}<span class="pn">${esc(nameOf(V, id))}</span>${mine ? ' <em>you</em>' : ''}` : '<span class="mute">Empty seat</span>'}</div>
       ${action}</div>`;
   };
   const watching = V.watchers.map((id) => `${markHtml(V.players[id]?.mark)}<span class="pn">${esc(nameOf(V, id))}${id === V.me ? ' (you)' : ''}</span>`).join(', ');
-  const ready = SEATS.every((s) => V.seats[s] && V.players[V.seats[s]].online);
+  const ready = spots.every((s) => V.seats[s] && V.players[V.seats[s]].online);
   // in a match the colors swap by themselves, so there's nothing to swap; the host can end it while it's under
-  // way, even with one of its players away
+  // way, even with one of its players away. With partners, the host can also change who partners whom
   const m = matchFor(V);
   const goesOn = matchGoesOn(V, m);
   const hostControls = `<button class="btn" data-act="start" ${ready ? '' : 'disabled'}>${goesOn ? 'Start the next game' : 'Start game'}</button>
-    ${goesOn ? '' : '<button class="btn ghost" data-act="swap">Swap colors</button>'}${m ? endMatchButton() : ''}
-    ${ready ? '' : '<span class="mute">Both seats need a player online.</span>'}`;
+    ${goesOn ? '' : '<button class="btn ghost" data-act="swap">Swap colors</button>'}${four ? '<button class="btn ghost" data-act="partners" title="Red 1 keeps their seat; each press gives them the next partner">Change partners</button>' : ''}${m ? endMatchButton() : ''}
+    ${ready ? '' : `<span class="mute">${four ? 'All four seats need' : 'Both seats need'} a player online.</span>`}`;
+  const first = four ? 'The first four people play, two to a color' : 'The first two people play';
   return `<div class="lobby-top">
       <div style="flex:1 1 280px"><h2>Waiting room</h2>
         ${isHost(V)
-    ? `<p class="mute">Your opponent opens this page, enters their name and the room code. The first two people play; anyone else can watch.</p>
+    ? `<p class="mute">${four ? 'The others open this page and enter their names' : 'Your opponent opens this page, enters their name'} and the room code. ${first}; anyone else can watch.</p>
         <p class="mute">Keep this tab open: your browser is running the game. If you need to go, click Leave and the game moves to another player’s browser.</p>`
-    : `<p class="mute">You’re in. The first two people play; anyone else watches. Waiting for ${esc(nameOf(V, V.host))} to start.</p>`}</div>
+    : `<p class="mute">You’re in. ${first}; anyone else watches. Waiting for ${esc(nameOf(V, V.host))} to start.</p>`}</div>
       ${inviteBox(V.room, state.local.qr)}
     </div>
-    <div class="seats">${seat('R')}${seat('B')}</div>
+    <div class="seats${four ? ' four' : ''}">${spots.map(seat).join('')}</div>
     <div class="watchers"><b>Watching:</b> ${watching || '<span class="mute">nobody</span>'}</div>
     ${lineView(V)}${headToHead(V)}${matchLine(V)}${settingsLine(V)}
     ${isHost(V) ? `<div class="actions">${hostControls}</div>${dailyBox(V)}${moveRoomBox('outrank/', state.local.arm)}` : ''}`;
 }
 
-/** For the host, between games: today's daily deal, the same cards for everyone today, against the bot. */
+/** For the host, between games: today's daily deal, the same cards for everyone today, against the bot. A two-player game. */
 function dailyBox(/** @type {View} */ V) {
-  if (matchUnderWay(V)) return '';
+  if (matchUnderWay(V) || pairs(V)) return '';
   return `<div class="daily"><button class="btn ghost" data-act="daily">Play today’s daily deal</button>
     <span class="mute">Everyone who plays it today gets the same cards. You play Red against the Hard bot, with no Hint or Undo, then copy your result to compare with friends.</span></div>`;
 }
@@ -623,13 +753,24 @@ function opening(/** @type {View} */ V) {
   const cols = V.opening.cols;
   const spots = mine ? cols.map((c) => cellAt(HOME[mine], c)) : [];
   if (!mine) {
-    return `${takeOverBar(V)}<h2>Opening cards</h2><p class="mute">Each player places a card face down in their home row. The lower card goes first.</p>
+    const each = pairs(V) ? 'Red 1 and Black 1 each place' : 'Each player places';
+    return `${takeOverBar(V)}<h2>Opening cards</h2><p class="mute">${each} a card face down in their home row. The lower card goes first.</p>
       ${turnClock(V)}${nudgeLine(V)}${drawLine(V)}${lastMove(V)}${boardView(V)}${gameOptions(V)}`;
+  }
+  if (!opener(V)) {
+    // with partners, the second partner waits while the first places the color's opening card
+    const partner = V.seats[mine];
+    const down = V.opening.down[mine] != null;
+    const text = `${down ? '' : signal()}${partner ? esc(nameOf(V, partner)) : 'Your partner'} ${down ? 'has placed' : 'places'} ${SN[mine]}’s opening card. If ${SN[mine]}’s is the lower card, you make the first move, from your own hand: nobody else sees it, your partner included.`;
+    return `<h2>Opening cards</h2><p class="mute">${text}</p>${turnClock(V)}${nudgeLine(V)}${drawLine(V)}${opponentNote(V)}${first ? '' : lastMove(V)}
+      ${boardView(V)}
+      <div class="handbar">${handView(V, false)}</div>
+      ${gameOptions(V)}`;
   }
   const placed = V.opening.mine;
   const other = V.opening.down[OTHER[mine]];
   const text = placed
-    ? `${other ? '' : signal()}You placed the ${short(placed)} face down.${other ? '' : ` Waiting for ${SN[OTHER[mine]]}.`}`
+    ? `${other != null ? '' : signal()}You placed the ${short(placed)} face down.${other != null ? '' : ` Waiting for ${SN[OTHER[mine]]}.`}`
     : first
       ? 'Pick a card to place face down in the middle of your home row. The lower card goes first, and the higher one holds its space.'
       : 'It’s a tie! Pick another card, then click the glowing space on either side of your first card where you want it. The lower card goes first.';
@@ -648,7 +789,7 @@ function opening(/** @type {View} */ V) {
 
 /** Which move a hint was for: a hint goes once anything moves on. */
 export const hintKey = (/** @type {View} */ V) =>
-  `${V.phase}:${V.turn}:${V.opening ? `${V.opening.round}:${V.opening.mine || ''}` : ''}:${V.log.length ? V.log[V.log.length - 1].n : 0}`;
+  `${V.phase}:${V.turnAt}:${V.opening ? `${V.opening.round}:${V.opening.mine || ''}` : ''}:${V.log.length ? V.log[V.log.length - 1].n : 0}`;
 
 /**
  * In a practice game, the move the bot would make in your seat, worked out
@@ -676,13 +817,13 @@ const undoButton = (/** @type {View} */ V) =>
   (V.mayUndo ? '<button class="btn ghost" id="undo" data-act="undo" title="Take back your last move, and the bot’s reply">Undo</button>' : '');
 
 /**
- * Plan your next move: during the other player's turn, the move you've
- * planned and a way to drop it. On your turn, a short note if your plan
- * couldn't be made: what the other player's move changed.
+ * Plan your next move: during someone else's turn, the move you've planned
+ * and a way to drop it. On your turn, a short note if your plan couldn't be
+ * made: what the moves since changed.
  */
 function planLine(/** @type {View} */ V) {
   if (!V.mySeat || V.phase !== 'play') return '';
-  if (V.turn === V.mySeat) {
+  if (myTurn(V)) {
     const g = V.planGone;
     if (!g) return '';
     const top = V.board[g.cell];
@@ -718,29 +859,31 @@ function hintLine(/** @type {View} */ V) {
 export function keyTargets(V) {
   const sel = state.local.selected;
   if (!V || !V.mySeat || !sel || !(V.hand || []).includes(sel)) return [];
-  if (V.phase === 'play') return V.turn === V.mySeat ? legalCells(V.board, V.mySeat, rankOf(sel), V.settings.rules) : [];
-  if (V.phase === 'opening' && V.opening && !V.opening.mine) return V.opening.cols.map((c) => cellAt(HOME[V.mySeat], c));
+  if (V.phase === 'play') return myTurn(V) ? legalCells(V.board, V.mySeat, rankOf(sel), V.settings.rules) : [];
+  if (V.phase === 'opening' && V.opening && !V.opening.mine && opener(V)) return V.opening.cols.map((c) => cellAt(HOME[V.mySeat], c));
   return [];
 }
 
 /**
- * During the other player's turn, the spaces the selected card could be
- * planned on, for the arrow keys (Enter plans it there). Empty otherwise.
+ * During someone else's turn, the spaces the selected card could be planned
+ * on, for the arrow keys (Enter plans it there). Empty otherwise.
  * @param {View} V @returns {number[]}
  */
 export function planTargets(V) {
   const sel = state.local.selected;
-  if (!V || !V.mySeat || V.phase !== 'play' || V.turn === V.mySeat || !sel || !(V.hand || []).includes(sel)) return [];
+  if (!V || !V.mySeat || V.phase !== 'play' || myTurn(V) || !sel || !(V.hand || []).includes(sel)) return [];
   return legalCells(V.board, V.mySeat, rankOf(sel), V.settings.rules);
 }
 
-/** Whether the keys play now: on your turn, or while you choose an opening card. */
-export const keysLive = (/** @type {View | null} */ V) =>
-  !!V && !!V.mySeat && ((V.phase === 'play' && V.turn === V.mySeat) || (V.phase === 'opening' && !!V.opening && !V.opening.mine));
+/** Whether you choose an opening card now: you place your color's (with partners, the first partner does), and haven't yet. */
+const choosingOpening = (/** @type {View} */ V) => V.phase === 'opening' && !!V.opening && !V.opening.mine && opener(V);
 
-/** Whether 1, 2 and 3 pick a card now: whenever your hand can be picked from, so you can plan while the other player moves. */
+/** Whether the keys play now: on your turn, or while you choose an opening card. */
+export const keysLive = (/** @type {View | null} */ V) => !!V && !!V.mySeat && (myTurn(V) || choosingOpening(V));
+
+/** Whether 1, 2 and 3 pick a card now: whenever your hand can be picked from, so you can plan while others move. */
 export const pickLive = (/** @type {View | null} */ V) =>
-  !!V && !!V.mySeat && !!V.hand?.length && (V.phase === 'play' || (V.phase === 'opening' && !!V.opening && !V.opening.mine));
+  !!V && !!V.mySeat && !!V.hand?.length && (V.phase === 'play' || choosingOpening(V));
 
 /** Where a space is on this screen, as [row, column] from the top left (the board is turned for Black). */
 export const screenPlace = (/** @type {View} */ V, cell) => {
@@ -748,10 +891,10 @@ export const screenPlace = (/** @type {View} */ V, cell) => {
   return [Math.floor(n / SIZE), n % SIZE];
 };
 
-/** For a seated player: a line when the other seat's player is offline, has left, or the seat is empty. */
+/** For a seated player: a line when another seat's player (with partners, any of the other three) is offline, has left, or the seat is empty. */
 function opponentNote(/** @type {View} */ V) {
-  const st = V.mySeat && seatState(V, OTHER[V.mySeat]);
-  if (!st || st.bot) return '';
+  const st = V.mySpot ? spotsNow(V).filter((s) => s !== V.mySpot).map((s) => seatState(V, s)).find((x) => x && !x.bot) : null;
+  if (!st) return '';
   const next = isHost(V)
     ? 'Wait for them, let someone watching take over, or end the game below.'
     : 'Waiting for them to come back, or for someone watching to take over.';
@@ -766,8 +909,11 @@ function opponentNote(/** @type {View} */ V) {
 function gameOptions(/** @type {View} */ V) {
   const buttons = [];
   if (V.mySeat) {
-    if (V.mayOffer) buttons.push('<button class="btn ghost sm" data-act="draw" data-v="offer" title="Ask the other player to end the game as a draw">Offer a draw</button>');
-    buttons.push(`<button class="btn ghost sm" data-act="resign" title="Give up this game: the other player wins">${armed('resign') ? 'Sure? Resign' : 'Resign'}</button>`);
+    // with partners, either partner speaks for both
+    const ask = pairs(V) ? 'Ask the other side to end the game as a draw, for you and your partner' : 'Ask the other player to end the game as a draw';
+    const give = pairs(V) ? 'Give up this game for you and your partner: the other side wins' : 'Give up this game: the other player wins';
+    if (V.mayOffer) buttons.push(`<button class="btn ghost sm" data-act="draw" data-v="offer" title="${ask}">Offer a draw</button>`);
+    buttons.push(`<button class="btn ghost sm" data-act="resign" title="${give}">${armed('resign') ? 'Sure? Resign' : 'Resign'}</button>`);
   }
   if (isHost(V)) buttons.push(`<button class="btn ghost sm" data-act="endgame" title="Stop this game without a result">${armed('endgame') ? 'Sure? End this game' : 'End game'}</button>`);
   return buttons.length ? `<div class="actions endgame">${buttons.join('')}</div>` : '';
@@ -781,13 +927,21 @@ function gameOptions(/** @type {View} */ V) {
 function drawLine(/** @type {View} */ V) {
   const o = V.drawOffer;
   if (!o) return '';
-  const by = esc(whoPlays(V, o.seat)), to = esc(whoPlays(V, OTHER[o.seat]));
+  // with partners: who offered it, for their side, and either of the other side answers
+  const four = pairs(V);
+  const offerer = four && o.by ? (o.by === V.me ? 'You' : esc(nameOf(V, o.by))) : esc(whoPlays(V, o.seat));
+  const by = four ? `${offerer} (${SN[o.seat]})` : offerer;
+  const to = esc(sideNames(V, OTHER[o.seat]));
   if (o.declined) return `<p class="drawline mute">${to} said no to a draw.</p>`;
   if (V.mySeat === OTHER[o.seat]) {
-    return `<div class="drawask" role="group" aria-label="Draw offer"><p><b>${by} offers a draw.</b> Accept it and the game ends level; play on and it’s turned down.</p>
+    const either = four ? ' Either of you can answer.' : '';
+    return `<div class="drawask" role="group" aria-label="Draw offer"><p><b>${by} ${four ? 'offers a draw, for their side' : 'offers a draw'}.</b> Accept it and the game ends level; play on and it’s turned down.${either}</p>
       <div class="actions"><button class="btn" data-act="draw" data-v="yes">Accept the draw</button><button class="btn ghost" data-act="draw" data-v="no">Play on</button></div></div>`;
   }
-  if (V.mySeat === o.seat) return `<p class="drawline mute">${signal()}You offered a draw. Waiting for ${to} to answer.</p>`;
+  if (V.mySeat === o.seat) {
+    const you = !four || !o.by || o.by === V.me ? 'You offered a draw' : `Your partner ${esc(nameOf(V, o.by))} offered a draw, for you both`;
+    return `<p class="drawline mute">${signal()}${you}. Waiting for ${to} to answer.</p>`;
+  }
   return `<p class="drawline mute">${by} offered a draw.</p>`;
 }
 
@@ -808,19 +962,40 @@ function nudgeLine(/** @type {View} */ V) {
   return `<div class="actions nudgebar">${ready ? `<button class="btn ghost sm" id="nudge" data-act="nudge">Nudge ${esc(nameOf(V, target))}</button>` : ''}${sent}</div>`;
 }
 
+/**
+ * With partners, the order of turns from the player on turn: who plays now,
+ * who's next, and the rest, so it's plain whose move it is and whose comes
+ * after. Someone out of cards is skipped, and says so.
+ */
+function turnOrder(/** @type {View} */ V) {
+  if (!pairs(V) || V.phase !== 'play' || !V.order || !V.turnAt) return '';
+  const i = V.order.indexOf(V.turnAt);
+  const ring = V.order.slice(i).concat(V.order.slice(0, i));
+  const items = ring.map((s) => {
+    const out = V.holds?.[s] === 0 && !V.counts[colorOf(s)].deck;
+    const now = s === V.turnAt, next = !now && s === V.upNext;
+    const tag = now ? 'to play' : next ? 'next' : out ? 'out of cards' : '';
+    return `<li class="s${colorOf(s)}${now ? ' now' : ''}${next ? ' next' : ''}${out ? ' out' : ''}" title="${placeLabel(V, s)}"><span class="sw"></span><span class="pn">${esc(whoPlays(V, s))}</span>${tag ? `<em>${tag}</em>` : ''}</li>`;
+  });
+  return `<ol class="order" aria-label="Order of turns, from the player on turn">${items.join('<li class="arrow" aria-hidden="true">›</li>')}</ol>`;
+}
+
 function play(/** @type {View} */ V) {
   if (state.local.catchup != null && replayable(V)) return catchupView(V);
   const mine = V.mySeat;
-  const myTurn = mine && V.turn === mine;
+  const yours = myTurn(V);
+  const four = pairs(V);
+  const at = V.turnAt; // the place on turn: with partners, which of its color's two
+  const onTurn = at ? V.seats[at] : null;
   const sel = state.local.selected;
-  const discarding = !!myTurn && !!sel && !!state.local.pending?.discard; // confirm moves: Discard pressed once
+  const discarding = yours && !!sel && !!state.local.pending?.discard; // confirm moves: Discard pressed once
   const reach = mine && sel ? legalCells(V.board, mine, rankOf(sel), V.settings.rules) : [];
-  const targets = myTurn ? reach : [];
+  const targets = yours ? reach : [];
   let title, hint;
   if (!mine) {
     title = `${SN[V.turn]} to play`;
-    hint = V.seats[V.turn] ? `${esc(nameOf(V, V.seats[V.turn]))} is choosing a card.` : `${SN[V.turn]}’s seat is empty.`;
-  } else if (myTurn) {
+    hint = onTurn ? `${esc(nameOf(V, onTurn))}${four ? ` (${placeLabel(V, at)})` : ''} is choosing a card.` : `${placeLabel(V, at)}’s seat is empty.`;
+  } else if (yours) {
     title = 'Your turn';
     hint = !sel
       ? 'Pick a card from your hand to see where it can go.'
@@ -832,21 +1007,23 @@ function play(/** @type {View} */ V) {
         ? `The ${short(sel)} can go on any glowing space. Or discard it.`
         : `The ${short(sel)} has nowhere to go. Pick another card, or discard it.`;
   } else {
-    title = V.seats[V.turn] ? `${esc(nameOf(V, V.seats[V.turn]))}’s turn` : `${SN[V.turn]}’s turn`;
+    title = onTurn ? `${esc(nameOf(V, onTurn))}’s turn` : `${placeLabel(V, at)}’s turn`;
+    // with partners, the player on turn by name (your partner, or which of the other side), else the color
+    const whom = !four ? SN[V.turn] : at && colorOf(at) === mine ? `your partner ${onTurn ? esc(nameOf(V, onTurn)) : ''}`.trim() : onTurn ? esc(nameOf(V, onTurn)) : placeLabel(V, at);
+    if (four && !V.hand?.length) hint = `${signal()}You’re out of cards, so your turns are skipped. Waiting for ${whom} to play.`;
     // while waiting, a card picked can be planned on a space, to be played the moment your turn starts
-    hint = !sel
-      ? `${signal()}Waiting for ${SN[V.turn]} to play. Pick a card to see where it could go, and plan your next move.`
-      : `${signal()}Waiting for ${SN[V.turn]}. ${reach.length ? `Tap an outlined space to plan the ${short(sel)} there: it’s played the moment your turn starts, if the space is still open to it.` : `The ${short(sel)} has nowhere to go right now.`}`;
+    else if (!sel) hint = `${signal()}Waiting for ${whom} to play. Pick a card to see where it could go, and plan your next move.`;
+    else hint = `${signal()}Waiting for ${whom}. ${reach.length ? `Tap an outlined space to plan the ${short(sel)} there: it’s played the moment your turn starts, if the space is still open to it.` : `The ${short(sel)} has nowhere to go right now.`}`;
   }
   const away = opponentNote(V);
   const watchBar = !mine ? takeOverBar(V) : '';
-  const turnNow = myTurn && state.local.turnFresh;
+  const turnNow = yours && state.local.turnFresh;
   const discard = discarding ? `Press again to discard the ${short(sel)}` : `Discard ${sel ? 'the ' + short(sel) : 'a card'}`;
   const longest = confirmOn() ? 'Press again to discard the 10♦' : 'Discard the 10♦';
-  return `${watchBar}<h2${turnNow ? ` class="yourturn"${state.local.turnFresh.style}` : ''}>${title}</h2><p class="mute">${hint}</p>${turnClock(V)}${nudgeLine(V)}${drawLine(V)}${away}${planLine(V)}${myTurn ? hintLine(V) : ''}${lastMove(V)}
-    ${boardView(V, { targets, plans: myTurn ? [] : reach, planned: myTurn ? null : V.plan })}
+  return `${watchBar}<h2${turnNow ? ` class="yourturn"${state.local.turnFresh.style}` : ''}>${title}</h2><p class="mute">${hint}</p>${turnOrder(V)}${turnClock(V)}${nudgeLine(V)}${drawLine(V)}${away}${planLine(V)}${yours ? hintLine(V) : ''}${lastMove(V)}
+    ${boardView(V, { targets, plans: yours ? [] : reach, planned: yours ? null : V.plan })}
     ${mine ? `<div class="handbar">${handView(V, true, true)}
-      ${myTurn ? `<button class="btn ghost steady${discarding ? ' pending' : ''}" data-act="discard" ${sel ? '' : 'disabled'}>${steady(discard, longest)}</button>${hintButton(V)}` : ''}${undoButton(V)}</div>` : ''}
+      ${yours ? `<button class="btn ghost steady${discarding ? ' pending' : ''}" data-act="discard" ${sel ? '' : 'disabled'}>${steady(discard, longest)}</button>${hintButton(V)}` : ''}${undoButton(V)}</div>` : ''}
     ${gameOptions(V)}`;
 }
 
@@ -864,8 +1041,7 @@ const steady = (words, longest) => `<span>${words}</span><span class="sizer" ari
  */
 function catchupView(/** @type {View} */ V) {
   const r = replayView(V);
-  const myTurn = !!V.mySeat && V.turn === V.mySeat;
-  const turn = myTurn ? '<b>It’s your turn:</b> go back to the game to play.' : `It’s ${esc(whoPlays(V, V.turn))}’s turn.`;
+  const turn = myTurn(V) ? '<b>It’s your turn:</b> go back to the game to play.' : `It’s ${esc(whoPlays(V, V.turnAt))}’s turn.`;
   noteHand(V); // the hand isn't drawn meanwhile: cards drawn now aren't new by the time the player is back
   // the step buttons go above anything that changes as the game goes on, or from one move to the next, so they stay put
   return `<h2>The game so far</h2><p class="mute">Step through the moves made so far; the game carries on meanwhile.</p>
@@ -881,17 +1057,18 @@ function turnClock(/** @type {View} */ V) {
   if (V.turnIn == null || state.turnAt == null) return '';
   const secs = Math.max(0, Math.ceil((state.turnAt - Date.now()) / 1000));
   if (V.phase === 'opening' && V.opening) {
-    // both players choose at once: the clock is on whoever hasn't put a card down
+    // both players choose at once (with partners, each color's first partner): the clock is on whoever hasn't
+    // put a card down
     const waiting = SEATS.filter((s) => V.opening.down[s] == null);
     if (!waiting.length) return '';
-    const mine = !!V.mySeat && waiting.includes(V.mySeat);
+    const mine = !!V.mySpot && waiting.includes(V.mySpot);
     const who = mine ? 'Place a card within' : `${waiting.map((s) => esc(whoPlays(V, s))).join(' and ')} must place a card within`;
     return `<p class="clock${secs <= 10 ? ' urgent' : ''}" data-countdown role="timer">${who} <b>${clockText(secs)}</b>
       ${mine ? '<small>When time runs out, your middle card is placed for you.</small>' : ''}</p>`;
   }
-  if (!V.turn) return '';
-  const mine = V.mySeat === V.turn;
-  const who = mine ? 'Your turn ends in' : `${esc(whoPlays(V, V.turn))}’s turn ends in`;
+  if (!V.turnAt) return '';
+  const mine = myTurn(V);
+  const who = mine ? 'Your turn ends in' : `${esc(whoPlays(V, V.turnAt))}’s turn ends in`;
   return `<p class="clock${secs <= 10 ? ' urgent' : ''}" data-countdown role="timer">${who} <b>${clockText(secs)}</b>
     ${mine ? '<small>When time runs out, your lowest card is discarded.</small>' : ''}</p>`;
 }
@@ -901,10 +1078,10 @@ function turnClock(/** @type {View} */ V) {
  * in it (m:ss), counting down while that seat is on the clock; once it's
  * empty, the grace left for the move (`grace`). `urgent` in the last ten
  * seconds before a discard. main.js calls this every quarter second.
- * @param {NonNullable<View['banks']>} B @param {'R' | 'B'} s @param {number} elapsed
+ * @param {NonNullable<View['banks']>} B @param {import('./types.d.ts').Spot} s @param {number} elapsed
  */
 export function bankShown(B, s, elapsed) {
-  const b = B[s];
+  const b = B[s] || { ms: 0, due: null };
   const running = b.due != null;
   const left = running ? Math.max(0, b.ms - elapsed) : b.ms;
   const due = running ? Math.max(0, b.due - elapsed) : null;
@@ -915,42 +1092,45 @@ export function bankShown(B, s, elapsed) {
 
 /**
  * The time banks during a game: each player's thinking time left for the
- * whole game, the one on the clock counting down (main.js keeps the
- * [data-bank] times going). Once a bank is empty, the grace for each move.
+ * whole game (with partners, each of the four has their own), the one on the
+ * clock counting down (main.js keeps the [data-bank] times going). Once a
+ * bank is empty, the grace for each move. Yours comes first.
  */
 function bankClock(/** @type {View} */ V) {
   const B = V.banks;
   const elapsed = Date.now() - state.viewAt;
-  const order = /** @type {('R' | 'B')[]} */ (V.mySeat ? [V.mySeat, OTHER[V.mySeat]] : SEATS);
+  const all = SPOTS.filter((s) => B[s]);
+  const order = V.mySpot && all.includes(V.mySpot) ? [V.mySpot, ...all.filter((s) => s !== V.mySpot)] : all;
   const items = order.map((s) => {
     const b = bankShown(B, s, elapsed);
-    return `<span class="bank s${s}${b.running ? ' run' : ''}${b.grace ? ' grace' : ''}${b.urgent ? ' urgent' : ''}" data-bank="${s}"><span class="sw"></span>${esc(whoPlays(V, s))} <b>${b.text}</b><i>${b.grace ? ' to move' : ''}</i></span>`;
+    return `<span class="bank s${colorOf(s)}${b.running ? ' run' : ''}${b.grace ? ' grace' : ''}${b.urgent ? ' urgent' : ''}" data-bank="${s}"><span class="sw"></span>${esc(whoPlays(V, s))} <b>${b.text}</b><i>${b.grace ? ' to move' : ''}</i></span>`;
   });
-  const mineRuns = !!V.mySeat && B[V.mySeat].due != null;
+  const mineRuns = !!V.mySpot && B[V.mySpot]?.due != null;
   const note = mineRuns ? `<small>Your time bank runs only while it’s your move. Once it’s empty, you have ${GRACE_SECS} seconds a move, then your lowest card is discarded.</small>` : '';
   return `<p class="clock banks" role="timer" aria-label="Time banks">${items.join('')}${note}</p>`;
 }
 
 /** Someone watching can step in for a player who left, once they've been gone TAKEOVER_AFTER (or at once if they left on purpose). */
 function takeOverBar(/** @type {View} */ V) {
-  const open = SEATS.filter((s) => seatState(V, s));
+  const open = spotsNow(V).filter((s) => seatState(V, s));
   if (!open.length) return `<p class="mute">You’re watching.${V.phase === 'play' && replayable(V) ? ' <button class="btn ghost sm" id="catchupw" data-act="catchup">Catch up on the moves so far</button>' : ''}</p>${lineView(V)}`;
   return `<div class="watchers">${open.map((s) => {
     const st = seatState(V, s);
     return `<div class="offer"><span>${seatText(st)}</span>
-      ${st.open ? `<button class="btn team sm s${s}" data-act="seat" data-seat="${s}">Take over ${SN[s]}</button>` : ''}</div>`;
+      ${st.open ? `<button class="btn team sm s${colorOf(s)}" data-act="seat" data-seat="${s}">Take over ${placeLabel(V, s)}</button>` : ''}</div>`;
   }).join('')}</div>${lineView(V)}`;
 }
 
 function over(/** @type {View} */ V) {
   const w = V.winner;
-  const mine = V.final ? SEATS.find((s) => V.final[s] === V.me) : V.mySeat; // the color you played, even if seats changed since
-  const title = w === 'draw' ? 'It’s a draw' : mine === w ? 'You win!' : `${esc(whoPlays(V, w))} wins!`;
+  const mine = myColor(V); // the color you played, even if seats changed since
+  // with partners, the winning pair by name: "Ana and Bo win!"
+  const title = w === 'draw' ? 'It’s a draw' : mine === w ? 'You win!' : pairsPlayed(V) ? `${esc(sideNames(V, w))} win!` : `${esc(whoPlays(V, w))} wins!`;
   const lost = mine && w !== 'draw' && mine !== w;
   const m = matchFor(V);
   const midMatch = !!m && !m.champ; // the next game carries the match on, in swapped colors
-  // a match just won, its two players still sitting down: the next game starts a new match, the colors still swapping
-  const nextMatch = !!m?.champ && SEATS.every((s) => inMatch(m, V.seats[s]));
+  // a match just won, its players still sitting down: the next game starts a new match, the colors still swapping
+  const nextMatch = !!m?.champ && spotsNow(V).every((s) => inMatch(m, V.seats[s]));
   const hostControls = midMatch
     ? `<button class="btn" data-act="again">Next game</button>
     <button class="btn ghost" data-act="reset">Back to the waiting room</button>
@@ -1075,9 +1255,9 @@ const WEAK = ['inaccuracy', 'mistake', 'blunder']; // the grades that make a mov
  */
 export function turningPoints(V, leads) {
   const h = V.history || [];
-  const mine = V.final ? SEATS.find((s) => V.final[s] === V.me) : null;
+  const mine = V.final ? myPlace(V) : null; // with partners, your own moves, not your partner's
   const weak = mine
-    ? h.filter((m) => m.seat === mine && WEAK.includes(m.grade)).sort((a, b) => GRADES.indexOf(b.grade) - GRADES.indexOf(a.grade) || a.n - b.n).slice(0, 3)
+    ? h.filter((m) => m.seat && moveSpot(m) === mine && WEAK.includes(m.grade)).sort((a, b) => GRADES.indexOf(b.grade) - GRADES.indexOf(a.grade) || a.n - b.n).slice(0, 3)
     : null;
   let swing = null;
   for (let k = 1; k < leads.length; k++) {
@@ -1115,7 +1295,7 @@ function turnsView(V, leads) {
 function leadChart(V, leads, k) {
   const n = leads.length;
   if (n < 2) return '';
-  const up = V.final && V.final.B === V.me ? 'B' : 'R'; // whose lead goes up
+  const up = V.final && myColor(V) === 'B' ? 'B' : 'R'; // whose lead goes up
   const sign = up === 'R' ? 1 : -1;
   const W = 300, H = 64, PAD = 5;
   const most = Math.max(2, ...leads.map((d) => Math.abs(d)));
@@ -1168,17 +1348,19 @@ function leadChart(V, leads, k) {
 function tallyView(/** @type {View} */ V) {
   const T = V.tally;
   if (!T) return '';
-  // worked out by the host, so it counts every move, the other player's face-down discards too
-  const rows = SEATS.map((s) => {
+  // worked out by the host, so it counts every move, others' face-down discards too. With partners, a row for
+  // each of the four, partners together
+  const rows = BY_SIDE.map((s) => {
     const t = T[s];
     if (!t) return '';
     const counts = GRADES.map((g, i) => [g, Math.max(0, Math.floor(t.grades[i]) || 0)]).filter(([, k]) => k)
       .map(([g, k]) => `<span class="grade g-${g}" title="${GRADE_LOOK[g][1]}"><b aria-hidden="true">${GRADE_LOOK[g][0]}</b> ${k}<span class="or-sr"> ${GRADE_LOOK[g][1]}</span></span>`);
     const others = Math.max(0, Math.floor(t.others) || 0);
     if (!counts.length && !others) return '';
-    // the row is named for whoever played the color at the end: moves someone else made in that seat aren't theirs
-    const note = others ? `<small class="mute">Not counting ${others} move${others === 1 ? '' : 's'} ${t.bot ? 'the practice bot' : 'someone else'} made as ${SN[s]}.</small>` : '';
-    return `<li class="s${s}"><span class="sw"></span><span class="pn">${esc(whoPlays(V, s))}</span>${t.acc == null ? '' : `<span class="acc">${esc(t.acc)}% accuracy</span>`}<span class="gcounts">${counts.join('')}</span>${note}</li>`;
+    // the row is named for whoever played the place at the end: moves someone else made in that seat aren't theirs
+    const note = others ? `<small class="mute">Not counting ${others} move${others === 1 ? '' : 's'} ${t.bot ? 'the practice bot' : 'someone else'} made as ${placeLabel(V, s)}.</small>` : '';
+    const where = pairsPlayed(V) ? ` <small class="mute">${placeLabel(V, s)}</small>` : '';
+    return `<li class="s${colorOf(s)}"><span class="sw"></span><span class="pn">${esc(whoPlays(V, s))}</span>${where}${t.acc == null ? '' : `<span class="acc">${esc(t.acc)}% accuracy</span>`}<span class="gcounts">${counts.join('')}</span>${note}</li>`;
   }).join('');
   if (!rows) return '';
   return `<section class="tally" aria-label="How each player’s moves rated"><h3>How the moves rated</h3><ul>${rows}</ul>
@@ -1201,39 +1383,45 @@ export function dayText(key) {
   return Number.isNaN(date.getTime()) ? String(key) : date.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
 }
 
-/** The name of whoever played a color in a finished game, as plain text (never "You": the text is for others to read). */
-const playedBy = (/** @type {View} */ V, s) => V.final?.names?.[s] || V.players[V.final?.[s]]?.name || SN[s];
+/** The name of whoever played a place in a finished game, as plain text (never "You": the text is for others to read). */
+const playedBy = (/** @type {View} */ V, s) => V.final?.names?.[s] || V.players[V.final?.[s]]?.name || placeLabel(V, s);
+
+/** Whoever played a color in a finished game, as plain text: a name, or with partners "Ana & Bo". */
+const sidePlayed = (/** @type {View} */ V, c) => spotsShown(V).filter((s) => colorOf(s) === c).map((s) => playedBy(V, s)).join(' & ');
 
 /**
  * A finished game as a short text to paste into the group chat: who beat
  * whom and by how much, each player's accuracy, the final board, and the
  * game's best and worst moves. The best is the move that swung the lead
  * furthest its player's way; the worst, the lowest-graded move this player's
- * view shows (the other player's face-down discards aren't graded for them).
+ * view shows (others' face-down discards aren't graded for them). With
+ * partners, a side is both its players, and each move names its player.
  * @param {View} V
  */
 export function recapText(V) {
   const n = V.spaces, w = V.winner;
-  const both = `${playedBy(V, 'R')} (Red) and ${playedBy(V, 'B')} (Black)`;
+  const both = `${sidePlayed(V, 'R')} (Red) and ${sidePlayed(V, 'B')} (Black)`;
   let head;
   if (w === 'draw') head = V.how === 'agreed' ? `${both} agreed to a draw, at ${n.R} spaces to ${n.B}.` : `${both} drew, ${n.R} spaces each.`;
   else {
     const l = OTHER[w];
-    const how = V.how === 'resign' ? `, when ${playedBy(V, l)} resigned` : n[w] === n[l] ? ', on the tiebreak' : '';
-    head = `${playedBy(V, w)} (${SN[w]}) beat ${playedBy(V, l)} (${SN[l]}), ${n[w]} spaces to ${n[l]}${how}.`;
+    const how = V.how === 'resign' ? `, when ${sidePlayed(V, l)} resigned` : n[w] === n[l] ? ', on the tiebreak' : '';
+    head = `${sidePlayed(V, w)} (${SN[w]}) beat ${sidePlayed(V, l)} (${SN[l]}), ${n[w]} spaces to ${n[l]}${how}.`;
   }
   const lines = [`Outrank: ${head}`];
   const m = matchFor(V);
   if (m?.champ) {
     const [a, b] = m.who.map((x) => x.won).sort((x, y) => y - x);
-    lines.push(`${V.players[m.champ]?.name || m.who.find((x) => x.id === m.champ)?.name || 'Someone'} wins the best of ${m.of}, ${a} games to ${b}.`);
+    const c = m.who.find((x) => x.id === m.champ);
+    const champ = c?.mate ? `${V.players[c.id]?.name || c.name} & ${V.players[c.mate]?.name || c.mateName}` : V.players[m.champ]?.name || c?.name || 'Someone';
+    lines.push(`${champ} ${c?.mate ? 'win' : 'wins'} the best of ${m.of}, ${a} games to ${b}.`);
   }
-  const acc = SEATS.filter((s) => V.tally?.[s]?.acc != null).map((s) => `${playedBy(V, s)} ${V.tally[s].acc}%`);
+  const acc = BY_SIDE.filter((s) => V.tally?.[s]?.acc != null).map((s) => `${playedBy(V, s)} ${V.tally[s].acc}%`);
   if (acc.length) lines.push(`Accuracy: ${acc.join(', ')}.`);
   lines.push('', 'The final board, Black’s home row at the top:', ...boardSquares(V.board));
   const h = V.history || [];
   const leads = leadsOf(V);
-  const mover = (x) => (x.bot ? 'the practice bot' : playedBy(V, x.seat)); // it follows "Best move:" or "Worst move:"
+  const mover = (x) => (x.bot ? 'the practice bot' : playedBy(V, moveSpot(x))); // it follows "Best move:" or "Worst move:"
   // the best move: the furthest the lead swung its player's way; between two the same, the better grade, then the earlier
   const rank = (x) => (x.grade ? GRADES.indexOf(x.grade) : GRADES.length);
   let best = null;
@@ -1244,7 +1432,9 @@ export function recapText(V) {
   });
   const notes = [];
   if (best) {
-    const took = best.x.took ? `, taking ${playedBy(V, OTHER[best.x.seat])}’s ${cardLabel(best.x.took)}` : '';
+    // whose card was taken: with partners, the other color's (which of the two played it, the move doesn't say)
+    const from = pairsPlayed(V) ? SN[OTHER[best.x.seat]] : playedBy(V, OTHER[best.x.seat]);
+    const took = best.x.took ? `, taking ${from}’s ${cardLabel(best.x.took)}` : '';
     notes.push(`Best move: ${mover(best.x)}’s ${cardLabel(best.x.card)} at move ${best.x.n}${took}, a swing of ${best.gain} space${best.gain === 1 ? '' : 's'}.`);
   }
   // the worst move, from Good down: a discard says only that it was one, since the card stays face down to others
@@ -1295,11 +1485,11 @@ function shareBox(/** @type {View} */ V) {
 
 /** After a game: anyone can sit in an empty seat, or one whose player is offline, for the next game. */
 function nextSeats(/** @type {View} */ V) {
-  const buttons = SEATS.filter((s) => V.seats[s] !== V.me).map((s) => {
+  const buttons = spotsNow(V).filter((s) => V.seats[s] !== V.me).map((s) => {
     const st = seatState(V, s);
-    // the bot's seat is for someone watching: a player taking it would be left with nobody to play
+    // the bot's seat is for someone watching: a player taking it would leave their own seat empty
     if (!st || (st.bot && V.mySeat)) return '';
-    return `<div class="offer"><span>${st.what}.</span><button class="btn team sm s${s}" data-act="seat" data-seat="${s}">Play ${SN[s]} next game</button></div>`;
+    return `<div class="offer"><span>${st.what}.</span><button class="btn team sm s${colorOf(s)}" data-act="seat" data-seat="${s}">Play ${seatLabel(V, s)} next game</button></div>`;
   }).join('');
   return buttons ? `<div class="watchers">${buttons}</div>` : '';
 }
@@ -1318,17 +1508,22 @@ function playerItem(/** @type {View} */ V, id) {
     canHost ? `<button class="x" data-act="handoff" data-id="${esc(id)}" title="Move the game to ${esc(p.name)}’s browser">${armed('handoff:' + id) ? 'Sure? Make host' : 'Make host'}</button>` : '',
     canRemove ? `<button class="x" data-act="kick" data-id="${esc(id)}" title="Remove ${esc(p.name)} from the room">${armed('kick:' + id) ? 'Sure? Remove' : 'Remove'}</button>` : '',
   ].join('');
-  const turn = inGame && p.seat && V.turn === p.seat;
+  // whose turn it is, and with partners who's next and who's run out of cards
+  const spot = p.seat ? spotsNow(V).find((s) => V.seats[s] === id) : null;
+  const turn = V.phase === 'play' && !!spot && V.turnAt === spot;
+  const next = pairs(V) && V.phase === 'play' && !!spot && !turn && V.upNext === spot;
+  const out = pairs(V) && V.phase === 'play' && !!spot && V.holds?.[spot] === 0 && !V.counts[colorOf(spot)].deck;
   const place = V.line.indexOf(id); // winner stays on: their place in line
   return `<li><i class="dot${p.online ? ' on' : ''}" title="${p.online ? 'Online' : 'Offline'}"></i>
     <span class="who">${id === V.me ? myMarkButton(p.mark) : markHtml(p.mark)}<span class="pn">${esc(p.name)}</span>${p.bot ? `<em>bot · ${(LEVEL_NAMES[p.level] || 'Medium').toLowerCase()}</em>` : ''}${id === V.me ? '<em>you</em>' : ''}${id === V.host ? '<em>host</em>' : ''}
-      ${turn ? '<em class="hl">to play</em>' : ''}${place >= 0 ? `<em>${place ? `${ordinal(place + 1)} in line` : 'next in line'}</em>` : ''}${p.online ? '' : '<em>offline</em>'}</span>
+      ${turn ? '<em class="hl">to play</em>' : ''}${next ? '<em>next</em>' : ''}${out ? '<em>out of cards</em>' : ''}${place >= 0 ? `<em>${place ? `${ordinal(place + 1)} in line` : 'next in line'}</em>` : ''}${p.online ? '' : '<em>offline</em>'}</span>
     ${actions ? `<span class="acts">${actions}</span>` : ''}</li>`;
 }
 
 function playersCard(/** @type {View} */ V) {
-  const groups = SEATS.map((s) => `<div class="pgroup s${s}"><h4><span class="sw"></span>${SN[s]}</h4>
-    <ul class="ppl">${V.seats[s] ? playerItem(V, V.seats[s]) : '<li class="mute">Empty seat</li>'}</ul></div>`);
+  // a group for each color: its player, or with partners both, in their places
+  const groups = SEATS.map((c) => `<div class="pgroup s${c}"><h4><span class="sw"></span>${SN[c]}</h4>
+    <ul class="ppl">${spotsNow(V).filter((s) => colorOf(s) === c).map((s) => (V.seats[s] ? playerItem(V, V.seats[s]) : `<li class="mute">${pairs(V) ? `${seatLabel(V, s)}: empty seat` : 'Empty seat'}</li>`)).join('')}</ul></div>`);
   if (V.watchers.length) groups.push(`<div class="pgroup"><h4>Watching</h4><ul class="ppl">${V.watchers.map((id) => playerItem(V, id)).join('')}</ul></div>`);
   return `<section class="card"><h3 class="ct">Players</h3>${groups.join('')}</section>`;
 }
@@ -1366,7 +1561,9 @@ const howTo = (/** @type {View} */ V) => `<section class="card howto"><h3 class=
   <li>Then draw back up to three, so you can plan your next move while the other player takes theirs.</li>
   <li>Waiting for your turn? Pick a card and tap an outlined space to plan it: it’s played the moment your turn starts, if that space is still open to it.</li>
   <li>${endText(V.settings)}</li>
-  <li>Either player can offer a draw, or resign and give the other the win.</li></ol>
+  <li>Either player can offer a draw, or resign and give the other the win.</li>
+  ${V.settings.partners ? `<li>${PARTNERS_TURNS}</li>` : ''}</ol>
+  <p class="mute">With four players, partners share a color: each has their own three cards, drawn from the color’s half deck, and nobody sees their partner’s. Red 1 and Black 1 place the opening cards.</p>
   <p class="mute">Against the practice bot, Hint shows what the bot would do in your seat, and Undo takes back your last move and the bot’s reply. The daily deal gives everyone the same cards each day, against the Hard bot, with no Hint or Undo. After a game, the replay jumps to your weakest moves and the biggest swing, a chart shows who was ahead after every move, and Copy makes a recap for the group chat.</p>
   <p class="mute keys">On a keyboard: 1, 2 and 3 pick a card, the arrow keys move between the glowing spaces, Enter plays (with confirm moves on, Enter on the waiting space plays it; during the other player’s turn, Enter plans it), D discards, and Escape lets go of the card.</p></section>`;
 
@@ -1380,8 +1577,8 @@ function endText(/** @type {View['settings']} */ s) {
   const most = cutoff ? 'most spaces still linked to home wins: cut-off spaces don’t count' : 'most spaces wins';
   const tie = !s.tiebreak ? 'A tie is a draw.' : cutoff ? 'On a tie, fewest discards.' : 'On a tie, most spaces linked to home, then fewest discards.';
   // winner stays on: what happens to the seats after the game
-  const stay = s.stayOn ? ` Then the loser’s seat goes to the next in line${s.bestOf > 1 ? ', once a match is won' : ''}.` : '';
-  return `When both run out of cards, ${most}. ${tie}${stay}`;
+  const stay = s.stayOn ? ` Then the ${s.partners ? 'losing pair’s seats go' : 'loser’s seat goes'} to the next in line${s.bestOf > 1 ? ', once a match is won' : ''}.` : '';
+  return `When ${s.partners ? 'both colors' : 'both'} run out of cards, ${most}. ${tie}${stay}`;
 }
 
 const prefs = () =>
@@ -1394,8 +1591,8 @@ export function pageTitle(/** @type {View | null} */ V) {
   if (!V) return 'Outrank';
   if (V.phase === 'lobby') return t('Waiting room');
   if (V.phase === 'opening') return t('Opening cards');
-  if (V.phase === 'play') return t(V.mySeat && V.turn === V.mySeat ? 'Your turn' : `${whoPlays(V, V.turn)}’s turn`);
-  const mine = V.final ? SEATS.find((s) => V.final[s] === V.me) : V.mySeat;
+  if (V.phase === 'play') return t(myTurn(V) ? 'Your turn' : `${whoPlays(V, V.turnAt)}’s turn`);
+  const mine = myColor(V);
   return t(mine && V.winner === mine ? 'You win!' : 'Game over');
 }
 
@@ -1407,17 +1604,22 @@ export function pageTitle(/** @type {View | null} */ V) {
  */
 export function resultFor(V) {
   if (!V || V.phase !== 'over' || !V.final || !V.gameId || !V.winner) return null;
-  if (SEATS.every((s) => V.final[s] === BOT_ID || V.final[s] === BOT2_ID)) return null; // two bots: nobody's game
-  const mine = SEATS.find((s) => V.final[s] === V.me);
+  const spots = BY_SIDE.filter((s) => spotsShown(V).includes(s)); // with partners, all four, partners together
+  if (spots.every((s) => BOT_IDS.includes(V.final[s]))) return null; // bots only: nobody's game
+  const mine = myColor(V);
   /** @type {'won' | 'lost' | 'draw' | 'watched'} */
   const outcome = !mine ? 'watched' : V.winner === 'draw' ? 'draw' : V.winner === mine ? 'won' : 'lost';
-  const players = SEATS.map((s) => V.final.names?.[s] || V.players[V.final[s]]?.name || SN[s]);
+  const players = spots.map((s) => playedBy(V, s));
   const how = V.how === 'resign' ? `, ${SN[OTHER[V.winner]]} resigned`
     : V.how === 'agreed' ? ', a draw by agreement'
       : V.winner === 'draw' ? ', a draw' : V.spaces.R === V.spaces.B ? `, ${SN[V.winner]} on the tiebreak` : '';
   const m = matchFor(V);
-  const champ = m?.champ ? `; ${V.players[m.champ]?.name || m.who.find((w) => w.id === m.champ)?.name || 'Someone'} won the match` : '';
-  const winner = V.winner === 'draw' ? null : players[SEATS.indexOf(V.winner)];
+  const c = m?.champ ? m.who.find((w) => w.id === m.champ) : null;
+  const champName = c?.mate ? `${V.players[c.id]?.name || c.name} and ${V.players[c.mate]?.name || c.mateName}` : V.players[m?.champ]?.name || c?.name || 'Someone';
+  const champ = m?.champ ? `; ${champName} won the match` : '';
+  // the winners: one name, or with partners both
+  const winners = V.winner === 'draw' ? [] : spots.filter((s) => colorOf(s) === V.winner).map((s) => players[spots.indexOf(s)]);
+  const winner = winners.length ? winners.join(' and ') : null;
   /** @type {import('../../common/records.js').Result} */
   const r = {
     game: 'outrank/',
@@ -1428,7 +1630,7 @@ export function resultFor(V) {
     summary: `${V.daily ? `Daily deal ${V.daily}: ` : ''}${SN.R} ${V.spaces.R}, ${SN.B} ${V.spaces.B}${how}${champ}${V.practice ? ' (practice)' : ''}`,
     players,
     practice: !!V.practice,
-    winners: winner ? [winner] : [],
+    winners,
   };
   const behind = winner ? deepestHole(V, V.winner) : 0;
   if (behind >= COMEBACK_MIN) r.highlight = { kind: 'comeback', text: `${winner} came back from ${behind} spaces down`, size: behind };
@@ -1505,7 +1707,7 @@ export function render() {
   // looking back is during one game only; a new game, or its end, takes the player back to it
   if (V.phase !== 'play' || L.catchupGame !== V.gameId) L.catchup = null;
   L.catchupGame = V.gameId;
-  if (L.matchAsk != null && !(isHost(V) && matchUnderWay(V) && (V.phase === 'lobby' || V.phase === 'over'))) L.matchAsk = null;
+  if ((L.matchAsk != null || L.playersAsk != null) && !(isHost(V) && matchUnderWay(V) && (V.phase === 'lobby' || V.phase === 'over'))) L.matchAsk = L.playersAsk = null;
   // a new phase closes any pile left open, so it can't pop up again by itself in a later game
   if (L.pilePhase !== undefined && L.pilePhase !== V.phase) L.pile = null;
   L.pilePhase = V.phase;
@@ -1521,10 +1723,10 @@ export function render() {
   Object.assign(L, { lastGame: V.gameId, lastN });
   const moved = fresh(L, 'move', lastKey, { ms: 1400 });
   L.moveFresh = moved && L.quietMove !== lastKey ? moved : null;
-  // a new turn: the turn passing, or the other player's planned move coming straight back after yours (the turn
-  // never seemed to leave you)
-  const reply = V.last?.kind === 'play' && V.last.planned && V.last.seat !== V.turn ? `:${lastN}` : '';
-  L.turnFresh = fresh(L, 'turn', `${V.phase}:${V.turn}${reply}`, { ms: 1200 });
+  // a new turn: the turn passing, or others' planned moves coming straight back after yours (the turn never
+  // seemed to leave you)
+  const reply = V.last?.kind === 'play' && V.last.planned && moveSpot(V.last) !== V.turnAt ? `:${lastN}` : '';
+  L.turnFresh = fresh(L, 'turn', `${V.phase}:${V.turnAt}${reply}`, { ms: 1200 });
   L.champFresh = fresh(L, 'champ', V.match?.champ ? `${V.match.champ}:${V.match.games}` : '', { ms: 1600 });
 
   const focus = rememberFocus();
@@ -1558,8 +1760,8 @@ export function render() {
 function pendingStillGood(/** @type {View} */ V, L) {
   const { card, cell } = L.pending;
   if (card !== L.selected || !V.mySeat || !(V.hand || []).includes(card)) return false;
-  if (L.pending.discard) return V.phase === 'play' && V.turn === V.mySeat;
-  if (V.phase === 'play') return V.turn === V.mySeat && legalCells(V.board, V.mySeat, rankOf(card), V.settings.rules).includes(cell);
-  if (V.phase === 'opening') return !V.opening.mine && V.opening.cols.some((c) => cellAt(HOME[V.mySeat], c) === cell);
+  if (L.pending.discard) return myTurn(V);
+  if (V.phase === 'play') return myTurn(V) && legalCells(V.board, V.mySeat, rankOf(card), V.settings.rules).includes(cell);
+  if (V.phase === 'opening') return choosingOpening(V) && V.opening.cols.some((c) => cellAt(HOME[V.mySeat], c) === cell);
   return false;
 }
