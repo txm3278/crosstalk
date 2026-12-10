@@ -292,7 +292,9 @@ export function newGame(room, hostId) {
     // With partners each of the four has their own
     bank: noBank(),
     bankFrom: bankStopped(),
-    plans: {}, // id → { card, cell }: a move planned during the other player's turn, made as theirs starts
+    // id → { card, cell, held }: a move planned during the other player's turn, made as theirs starts (held: the card
+    // on top of that space when it was planned, or null)
+    plans: {},
     planGone: {}, // id → { card, cell }: a planned move that couldn't be made any more, for a note to its player
     // practice: the game as it stood before each of the player's moves, newest last, for taking moves back
     // (see snapshot). It holds both hands and decks, so it never goes in a view
@@ -493,6 +495,9 @@ export function expire(S, now = Date.now()) {
     }
   } else if (S.turnEnds && now >= S.turnEnds && S.phase === 'play') {
     S.turnEnds = null;
+    // a card the clock discards (a turn timer, or an empty time bank and its grace) is the player's move: against
+    // the bot, Undo takes back just that and the bot's reply, as for a move they made themselves
+    keepForUndo(S, S.turn);
     discardCard(S, S.turn, lowest(S.hands[S.turn], S.settings.rules), true);
   } else if (S.turnEnds && now >= S.turnEnds && S.phase === 'opening') {
     S.turnEnds = null;
@@ -597,6 +602,7 @@ function setPartners(S, on) {
     S.settings.partners = false;
   }
   S.rematch = noRematch(S);
+  S.streak = noStreak(); // a run of wins was a player's or a pair's: with a new number of players, it starts again
 }
 
 /** The people playing a color, first partner first: one, or two with partners (null for an empty place). */
@@ -805,9 +811,14 @@ function logMove(S, move, rate = null) {
   // the bot's moves say so, even after someone takes its seat (the list otherwise names whoever plays the seat now)
   const spot = move.seat && moveSpot(move);
   if (spot && botIn(S, spot)) move = { ...move, bot: true };
-  if (move.seat) drawAfterMove(S, move.seat);
+  if (move.seat) drawAfterMove(S, move);
   const mover = spot && seated(S, spot);
-  if (mover) delete S.planGone[mover]; // the note about a plan that couldn't be made goes once they've moved
+  // the note about a plan that couldn't be made goes once they've moved, and so does a plan still waiting (on a
+  // draw offer, see runPlan): it was for this turn
+  if (mover) {
+    delete S.planGone[mover];
+    delete S.plans[mover];
+  }
   const entry = { n: ++S.moves, ...move };
   S.last = { ...entry };
   S.log.push(entry);
@@ -815,13 +826,29 @@ function logMove(S, move, rate = null) {
   S.history.push(rate ? { ...entry, rate } : entry);
 }
 
-/** A move made with a draw on offer: playing on turns the offer down, and one already turned down goes. */
-function drawAfterMove(S, seat) {
+/**
+ * A move made with a draw on offer: one already turned down goes, and a move
+ * chosen by the side it was offered to turns it down. Only a person's own
+ * choice answers an offer: a card the clock discarded doesn't, nor does a bot
+ * whose partner is a person (the answer is theirs). A color played only by
+ * bots answers at once (see the draw action), so its moves don't need to. A
+ * planned move waits while an offer is open to its player (see runPlan), and
+ * is made the moment they turn it down: the offer still shows as turned down
+ * until the next move after that, so the others see the answer.
+ */
+function drawAfterMove(S, move) {
   const o = S.drawOffer;
   if (!o) return;
-  if (o.declined) S.drawOffer = null;
-  else if (o.seat !== seat) o.declined = true;
+  if (o.declined) {
+    if (!move.planned) S.drawOffer = null;
+  } else if (o.seat !== move.seat && !move.late && (!move.bot || allBots(S, move.seat))) o.declined = true;
 }
+
+/** Whether every place of a color is a practice bot's. */
+const allBots = (S, color) => spotsOf(S).filter((s) => colorOf(s) === color).every((s) => botIn(S, s));
+
+/** Whether a draw is on offer to a color, waiting for its answer. */
+const offeredTo = (S, color) => !!S.drawOffer && !S.drawOffer.declined && S.drawOffer.seat !== color;
 
 /**
  * Both opening cards are in: turn them up, and the lower card starts. A tie
@@ -924,7 +951,7 @@ function finish(S, early = null) {
  * - On a draw, whoever already held the table (won the game before) keeps it, and the other player steps
  *   down. With neither holding it (their first game together, say), both stay and play again.
  * - A practice bot gives its seat to the next in line after any game, won or lost, so it only plays while
- *   nobody is waiting; the person who played it stays.
+ *   nobody is waiting; the person who played it stays. A win by bots holds nothing, and ends the run of wins.
  * - Not after a daily deal, which is someone's game against the bot.
  * - With partners, it goes by pairs: the losing pair's two seats go to the next two in line (with only one
  *   waiting, they take the first partner's seat, and the second partner stays on). The winning pair holds
@@ -942,10 +969,9 @@ function stayOnAfterGame(S) {
   const holds = (ids) => ids.length > 0 && ids.length === holding.length && ids.every((id) => holding.includes(id));
   if (S.winner !== 'draw') {
     const [w, mate] = people(S.winner);
-    if (w) {
-      const n = holds(people(S.winner)) ? S.streak.n + 1 : 1;
-      S.streak = mate ? { id: w, n, mate } : { id: w, n };
-    }
+    const n = w && holds(people(S.winner)) ? S.streak.n + 1 : 1;
+    // a win by bots alone holds nothing, and ends whoever's run of wins it was
+    S.streak = !w ? noStreak() : mate ? { id: w, n, mate } : { id: w, n };
   }
   const bots = spots.filter((s) => botIn(S, s));
   let out = bots;
@@ -980,12 +1006,17 @@ export const lineOf = (S) => S.line.filter((id, i) => has(S.players, id) && !S.p
 
 /**
  * After any change: drops what's left over from players who've gone or moved:
- * places in line of people now playing or gone, and plans made by someone no
- * longer sitting in a game.
+ * places in line of people now playing or gone, a run of wins whose holder
+ * isn't playing any more (with partners, either of the pair, or a pair split
+ * up), and plans made by someone no longer sitting in a game.
  */
 function tidy(S) {
   if (!S.settings.stayOn) S.line = [];
   else S.line = lineOf(S);
+  const run = S.streak;
+  const holding = [run.id, run.mate].filter(Boolean);
+  const gone = holding.some((id) => !has(S.players, id) || !S.players[id].seat || S.players[id].bot);
+  if (holding.length && (gone || (run.mate && S.players[run.id].seat !== S.players[run.mate].seat))) S.streak = noStreak();
   for (const k of ['plans', 'planGone']) {
     for (const id of Object.keys(S[k])) if (!has(S.players, id) || !S.players[id].seat || S.phase !== 'play') delete S[k][id];
   }
@@ -1148,16 +1179,23 @@ function playCard(S, id, spot, card, cell, now, planned = false) {
 /**
  * The player whose turn has just begun planned their move: it's made now if
  * it still can be, or dropped with a note to them (the moves since may have
- * taken the space, or cut it off from their home row). Each player's turn
- * begins with at most one plan, so this goes round at most once per place.
+ * taken the space, or cut it off from their home row, or with partners their
+ * partner may have played there first: a plan never covers a partner's card
+ * it didn't mean to). Each player's turn begins with at most one plan, so
+ * this goes round at most once per place. While a draw is offered to them,
+ * the plan waits: playing it would turn the offer down before they've seen
+ * it. Once they answer, it's made (act() comes back here after every action).
  */
 function runPlan(S, now) {
   for (let i = 0; i < SPOTS.length && S.phase === 'play'; i++) {
     const id = seated(S, S.turn);
-    if (!id || !has(S.plans, id)) return;
+    if (!id || !has(S.plans, id) || offeredTo(S, colorOf(S.turn))) return;
     const plan = S.plans[id];
     delete S.plans[id];
-    if (playCard(S, id, S.turn, plan.card, plan.cell, now, true)) {
+    const top = S.board[plan.cell];
+    // their own color holds the space now, and didn't when they planned (saves from before plans kept it: an empty space)
+    const covered = !!top && top.seat === colorOf(S.turn) && top.card !== (plan.held ?? null);
+    if (covered || playCard(S, id, S.turn, plan.card, plan.cell, now, true)) {
       S.planGone[id] = { card: plan.card, cell: plan.cell };
       return;
     }
@@ -1402,7 +1440,8 @@ const ACTIONS = {
     if (S.turn === spot) return 'It’s your turn: play the card now.';
     if (typeof a.card !== 'string' || !S.hands[spot].includes(a.card)) return 'That card isn’t in your hand.';
     if (!Number.isInteger(a.cell) || !legalCells(S.board, seat, rankOf(a.card), S.settings.rules).includes(a.cell)) return 'That card can’t go there.';
-    S.plans[id] = { card: a.card, cell: a.cell };
+    // held: the card on top of the space now (null if it's empty), so a partner playing there first drops the plan
+    S.plans[id] = { card: a.card, cell: a.cell, held: S.board[a.cell]?.card ?? null };
     delete S.planGone[id];
   },
 
@@ -1427,9 +1466,10 @@ const ACTIONS = {
   },
 
   // Draws by agreement, during a game: {} offers one, and the other player answers { accept: true | false }.
-  // Making a move turns an offer down too. Against the practice bot, it answers at once: it takes a draw
-  // only when it holds fewer spaces than you. With partners, either partner offers for both, and either of
-  // the other two answers for theirs (a bot answers only when both of them are bots).
+  // Making a move turns an offer down too, but only a move the player chose (see drawAfterMove). Against the
+  // practice bot, it answers at once: it takes a draw only when it holds fewer spaces than you. With partners,
+  // either partner offers for both, and either of the other two answers for theirs (a bot answers only when
+  // both of them are bots).
   draw(S, a, { id, seat, phase }) {
     if ((phase !== 'opening' && phase !== 'play') || !seat) return 'Only a player can offer a draw, during a game.';
     const o = S.drawOffer;
@@ -1447,8 +1487,7 @@ const ACTIONS = {
     S.offeredAt[seat] = S.moves;
     S.drawOffer = { seat, by: id, declined: false };
     const other = OTHER[seat];
-    const answering = spotsOf(S).filter((s) => colorOf(s) === other);
-    if (answering.every((s) => botIn(S, s))) {
+    if (allBots(S, other)) {
       const n = score(S.board, S.settings.rules);
       if (n[other] < n[seat]) finish(S, agreed(S));
       else S.drawOffer.declined = true;

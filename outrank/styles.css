@@ -161,6 +161,12 @@ button.cell{cursor:pointer}
   .scores{grid-row:2;grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
   .score{flex-wrap:wrap;gap:2px 8px;padding:6px 10px;min-width:0}
   .score .sname{flex:1 1 calc(100% - 20px);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  /* with partners, each name on a line of its own beside the color, so both show (and the underline on whoever
+     is to play): side by side, the second name was lost to the "…" */
+  .score .sname.two{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:.3em;align-items:baseline}
+  .score .sname.two small{display:flex;flex-direction:column;min-width:0}
+  .score .sname.two small>span{overflow:hidden;text-overflow:ellipsis;padding-bottom:2px}
+  .score .sname.two .sep{display:none}
   .score .wide{display:none}
   .score small{font-size:12px}
   /* beside the room code there's no room for the match's length: the dots and the line under the result say it */
@@ -276,7 +282,7 @@ button.cell.plan:hover,button.cell.plan:focus-visible{background:color-mix(in sr
 .turns{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-top:8px}
 .turns .gm{display:inline-block;min-width:1.6em;padding:0 4px;margin-right:4px;border-radius:99px;background:var(--g);color:var(--gink,#fff);font-size:13px;text-align:center}
 .leadchart{max-width:min(480px,42vh);min-width:min(100%,300px);margin:10px auto 0}
-.leadchart svg{display:block;width:100%;height:auto;border-radius:10px;background:color-mix(in srgb,var(--ink) 5%,transparent);touch-action:manipulation}
+.leadchart svg{display:block;width:100%;height:auto;border-radius:10px;background:color-mix(in srgb,var(--ink) 5%,transparent);touch-action:manipulation;cursor:pointer}
 .leadkey{display:flex;justify-content:space-between;gap:10px;font-size:13px;font-weight:700;color:var(--mute);margin-bottom:3px}
 .leadkey>span{display:inline-flex;align-items:center;gap:6px}
 .leadchart .area{stroke:none}
@@ -305,3 +311,17 @@ button.cell.plan:hover,button.cell.plan:focus-visible{background:color-mix(in sr
 .order li.out{opacity:.55}
 .order em{font-style:normal;font-size:12px;font-weight:600;color:var(--mute)}
 .order li.now em{color:var(--ttext)}
+/* in each place's pill, the cards they hold (a small card with the count on it) and, with a time bank, their
+   time left, so the banks don't take rows of their own above the board */
+.order .held{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-width:1.2em;height:1.5em;padding:0 2px;border:1.5px solid currentColor;border-radius:3px;font-size:11px;font-weight:700;line-height:1;opacity:.7}
+.order .otime b{font:400 17px/1 var(--disp);font-variant-numeric:tabular-nums}
+.order .otime.urgent b,.order .otime.grace b{color:var(--bad)}
+/* on a phone the pills are tighter, without the arrows between them (their order, and "to play" and "next", say it) */
+@media (max-width:600px){
+  .order{gap:4px;font-size:13px}
+  .order li{gap:4px;padding:2px 7px}
+  .order li .pn{max-width:6.5em}
+  .order li.arrow{display:none}
+  .order .otime b{font-size:15px}
+  .order em{font-size:11px}
+}

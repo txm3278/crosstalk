@@ -4,7 +4,7 @@ import * as net from '../../common/net.js';
 import * as rules from './rules.js';
 import {
   state, render, cleanView, moveText, clockText, pageTitle, confirmOn, setConfirm, hintFor, keyTargets, keysLive, pickLive, screenPlace, replayStep, resultFor, matchUnderWay,
-  planTargets, bankShown, recapText, dailyText, myTurn,
+  planTargets, bankShown, recapText, dailyText, myTurn, leadAt,
 } from './ui.js';
 import { toast, copyText } from '../../common/page.js';
 import { startPage } from '../../common/setup.js';
@@ -205,7 +205,12 @@ document.addEventListener('click', (e) => {
     net.send({ type: 'undo' });
   } else if (a === 'daily') net.send({ type: 'daily' });
   else if (a === 'line') net.send({ type: 'line', join: b.dataset.v === 'join' });
-  else if (a === 'jump' || a === 'swing' || a === 'lead') jumpTo(+b.dataset.v);
+  else if (a === 'jump' || a === 'swing') jumpTo(+b.dataset.v);
+  else if (a === 'lead') {
+    // a tap on the lead chart jumps to the move nearest where it landed: on a phone a move's strip is too thin to aim at
+    const box = b.getBoundingClientRect();
+    if (box.width) jumpTo(leadAt(+b.dataset.n, (e.clientX - box.left) / box.width));
+  }
   else if (a === 'recap' && state.view) {
     const daily = !!state.view.daily;
     copyText(daily ? dailyText(state.view) : recapText(state.view), daily ? 'Your result is copied. Paste it to friends to compare.' : 'Game recap copied. Paste it into your group chat.',
