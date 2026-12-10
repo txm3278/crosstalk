@@ -109,8 +109,52 @@ describe('the picture of the result', () => {
     assert.deepEqual(st.intercepts.map((m) => placeOf(st, m)), ['Coral 2', 'Coral 3'], 'where Coral’s intercepts fell');
     assert.deepEqual(st.fumbles, []);
     for (const w of [...S.teams.A.words, ...S.teams.B.words]) assert.ok(all.includes(w.toUpperCase()), w);
-    assert.ok(all.includes('TRICKIEST CLUE'));
+    const c = cardContent(look(S, 'h'));
+    assert.ok(all.includes(`TRICKIEST CLUE · ROUND ${c.best.r}`), 'the best clue’s box names its round');
     assert.equal(layout.ops[0].type, 'rect', 'the background goes first');
+  });
+
+  test('the round the best clue came from is marked in the strip: its number on a yellow pill, and in the legend', () => {
+    const S = finished();
+    for (const id of ['h', 'p2']) assert.equal(act(S, id, { type: 'name', skip: true }), null);
+    // before anyone votes, the trickiest clue: one of Coral's, in round 2 or 3, which Cobalt put on the wrong number
+    let c = cardContent(look(S, 'h'));
+    assert.equal(c.best.t, 'A');
+    assert.ok([2, 3].includes(c.best.r), `round ${c.best.r}`);
+    const marked = (layout) => {
+      const ops = layout.ops;
+      const nums = ops.filter((op) => op.type === 'text' && op.font === CARD_FONTS.small && /^\d+$/.test(op.text));
+      // a yellow pill behind a number: wider than tall, and wider than the dots for intercepts
+      const pills = ops.filter((op) => op.type === 'rect' && op.fill === CARD_COLORS.sun && op.w > op.h && op.h > MARK && op.r === op.h / 2);
+      return nums.filter((n) => pills.some((p) => Math.abs(p.x + p.w / 2 - n.x) < 1 && n.y > p.y && n.y < p.y + p.h))
+        .map((n) => ({ r: +n.text, dark: n.fill === CARD_COLORS.dark }));
+    };
+    let layout = cardLayout(c, measure);
+    allInside(layout);
+    assert.deepEqual(marked(layout), [{ r: c.best.r, dark: true }], 'only the best clue’s round');
+    assert.ok(texts(layout).includes('Trickiest clue'), 'the legend says what the pill means');
+    const others = layout.ops.filter((op) => op.type === 'text' && /^\d+$/.test(op.text) && +op.text !== c.best.r && op.font === CARD_FONTS.small);
+    assert.ok(others.every((op) => op.fill === CARD_COLORS.mute), 'the other rounds as before');
+    // a vote moves it: to the round of the clue that leads it
+    assert.equal(act(S, 'p2', { type: 'vote', clue: 'A:1:0' }), null);
+    c = cardContent(look(S, 'h'));
+    assert.deepEqual([c.best.label, c.best.t, c.best.r], ['Best clue', 'A', 1]);
+    layout = cardLayout(c, measure);
+    allInside(layout);
+    assert.deepEqual(marked(layout), [{ r: 1, dark: true }]);
+    assert.ok(texts(layout).includes('BEST CLUE · ROUND 1'));
+    assert.ok(texts(layout).includes('Best clue'), 'in the legend');
+    // a long game: still the one round, in whichever row it falls
+    c.teams.forEach((T) => { T.rounds = Array.from({ length: 23 }, (_, i) => ({ r: i + 1, intercept: false, fumble: i % 7 === 0 })); });
+    c.best.r = 17;
+    layout = cardLayout(c, measure);
+    allInside(layout);
+    assert.deepEqual(marked(layout), [{ r: 17, dark: true }]);
+    // and none without a best clue
+    c.best = null;
+    layout = cardLayout(c, measure);
+    assert.deepEqual(marked(layout), []);
+    assert.ok(!texts(layout).some((s) => /clue/i.test(s)));
   });
 
   test('words still hidden show as question marks; long names and reasons are cut to fit', () => {

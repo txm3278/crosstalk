@@ -182,7 +182,7 @@ textarea{display:block;font:inherit;font-size:16px;width:100%;min-height:76px;pa
   .panel.arrive .res{animation:flip .55s ease-out both;animation-delay:calc(var(--age,0s) + var(--rc,0s))}
   .panel.arrive .res>*{animation:rise .3s ease-out both;animation-delay:calc(var(--age,0s) + var(--rc,0s) + var(--rd,0s))}
   .panel.arrive .ticket{animation:drop .5s cubic-bezier(.2,1.4,.4,1) both;animation-delay:calc(var(--age,0s) + var(--rc,0s) + var(--rd,.1s))}
-  .panel.arrive .results~.verdict{animation-delay:calc(var(--age,0s) + 1.4s)}
+  .panel.arrive .results~:is(.verdict,.nextup){animation-delay:calc(var(--age,0s) + 1.4s)}
   .pips i.new,.cnt.new{animation:pop .6s cubic-bezier(.2,1.6,.4,1) both;animation-delay:var(--age,0s)}
   .score.late .pips i.new,.score.late .cnt.new{animation-delay:calc(var(--age,0s) + 1.3s)}
   .clock.urgent b{animation:blink 1s ease-in-out infinite}
@@ -309,6 +309,9 @@ details.howto:not([open])>summary{margin:0}
 
 /* be right back, and captains, in the player lists */
 .ppl em.away{background:color-mix(in srgb,var(--sun) 45%,transparent);color:var(--ink)}
+/* next round's encryptor, as things stand: an outline, so it doesn't read as the yellow "encryptor" badge */
+.ppl em.next{background:none;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ink) 45%,transparent)}
+.nextup{margin-top:14px!important;font-weight:600}
 .ppl em.captain{background:var(--t,var(--ink));color:var(--tink,var(--bg));font-weight:700}
 .awaybar{background:color-mix(in srgb,var(--sun) 35%,var(--panel))}
 
@@ -350,10 +353,32 @@ details.howto:not([open])>summary{margin:0}
 .rpgs{grid-column:2;display:flex;flex-wrap:wrap;gap:2px 12px;font-size:14px}
 .rpg small{font-weight:500;color:var(--mute)}
 
+/* after a game: the rounds in a strip, as on the picture of the result. A row per team (its lane) under the
+   round numbers: a yellow dot for an intercept, a red ring for a fumble (shapes as well as colours), a faint
+   dot for neither; the best clue's round on a yellow pill. Screen readers get the list beside it instead. */
+.strip{margin-top:16px;padding:12px 14px;border-radius:16px;border:1px solid var(--line)}
+.shead{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 14px}
+.shead h3{margin:0;font-size:19px}
+.skey{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:14px;color:var(--mute)}
+.skey span{display:inline-flex;align-items:center;gap:5px}
+.srow{display:grid;grid-template-columns:max-content repeat(var(--n),minmax(0,56px));align-items:center;row-gap:6px;margin-top:10px}
+.rn{justify-self:center;font:400 17px/1 var(--disp);color:var(--mute);padding:3px 6px;border-radius:99px}
+.rn.best{background:var(--sun);color:#1b1526}
+.ln{font-size:14px;font-weight:700;color:var(--ttext);padding-right:10px}
+.cell{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:3px;min-height:30px;padding:4px 2px;background:var(--tsoft)}
+.cell.s{border-radius:99px 0 0 99px}.cell.e{border-radius:0 99px 99px 0}.cell.s.e{border-radius:99px}
+.mk{display:inline-block;width:14px;height:14px;border-radius:50%;flex:none}
+.mk.i{background:var(--sun);box-shadow:inset 0 0 0 2px #b8870c}
+.mk.f{border:3px solid var(--bad)}
+.mk.q{width:6px;height:6px;background:color-mix(in srgb,var(--ink) 25%,transparent)}
+.mk.b{width:24px;border-radius:99px;background:var(--sun)}
+
 @media (prefers-reduced-motion:no-preference){
-  /* a mark just filled in, a player a captain just picked, and the replay stepping to another round: each
-     keyed with fresh() (common/dom.js), so a redraw carries it on and nothing moves on a first look */
+  /* a mark just filled in, a player a captain just picked, the replay stepping to another round, and the best
+     clue's round as the vote moves it: each keyed with fresh() (common/dom.js), so a redraw carries it on and
+     nothing moves on a first look */
   .meter i.new{animation:pop .5s cubic-bezier(.2,1.6,.4,1) both;animation-delay:var(--age,0s)}
   .tcol .ppl li.new{animation:rise .45s ease-out both;animation-delay:var(--age,0s)}
   .rpround.turn{animation:rise .3s ease-out both;animation-delay:var(--age,0s)}
+  .rn.best.new{animation:pop .5s cubic-bezier(.2,1.6,.4,1) both;animation-delay:var(--age,0s)}
 }

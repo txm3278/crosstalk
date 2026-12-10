@@ -1,7 +1,7 @@
 // Tests for the game rules. Run with: node --test
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { act, viewFor, newGame, addPlayer, members, wordsMatch, typoOf, clueProblem, expire, normalizeState, parseCustomWords, wordPool, shiftClock, removable, useSavedSettings, findClue, CODES, OPP, TIMEOUT_CLUE, TAKEOVER_AFTER, NUDGE_EVERY, ADD_TIME } from '../js/rules.js';
+import { act, viewFor, newGame, addPlayer, members, wordsMatch, typoOf, clueProblem, expire, normalizeState, parseCustomWords, wordPool, shiftClock, removable, useSavedSettings, findClue, CODES, OPP, TIMEOUT_CLUE, TAKEOVER_AFTER, AWAY_AFTER, NUDGE_EVERY, ADD_TIME } from '../js/rules.js';
 import { WORDS, PACKS } from '../js/words.js';
 
 /** A lobby with a host (h) and three friends: h and p3 on Coral (A), p2 and p4 on Cobalt (B). */
@@ -446,6 +446,33 @@ describe('word packs and custom words', () => {
     assert.deepEqual(viewFor(S, 'h').settings.custom, ['inside joke', 'the lake house']);
     assert.equal(viewFor(S, 'p2').settings.custom, null);
     assert.equal(viewFor(S, 'p2').settings.customCount, 2);
+  });
+
+  test('every pack has a name, a level and a game’s worth of words, and no word (or its plural) is in two packs', () => {
+    for (const [id, pack] of Object.entries(PACKS)) {
+      assert.ok(pack.name && ['easy', 'medium', 'hard'].includes(pack.level), id);
+      assert.ok(pack.words.length >= 40, `${id} has ${pack.words.length} words`);
+      for (const w of pack.words) assert.match(w, /^[a-z]+$/, `${id}: “${w}” is one plain word, in lower case`);
+    }
+    const all = Object.entries(PACKS).flatMap(([id, pack]) => pack.words.map((w) => ({ id, w })));
+    for (let i = 0; i < all.length; i++) {
+      for (let j = i + 1; j < all.length; j++) {
+        if (all[i].id !== all[j].id) assert.ok(!wordsMatch(all[i].w, all[j].w), `${all[i].w} (${all[i].id}) and ${all[j].w} (${all[j].id})`);
+      }
+    }
+  });
+
+  test('the newer packs: home, sport, music and the workshop, each dealt on its own or with the rest', () => {
+    for (const id of ['house', 'sports', 'music', 'workshop']) {
+      assert.ok(PACKS[id], id);
+      const S = lobby();
+      ok(S, 'h', { type: 'settings', packs: [id] });
+      assert.equal(viewFor(S, 'p2').settings.poolSize, PACKS[id].words.length);
+      ok(S, 'h', { type: 'start' });
+      for (const w of [...S.teams.A.words, ...S.teams.B.words]) assert.ok(PACKS[id].words.includes(w), w);
+    }
+    const every = Object.keys(PACKS);
+    assert.equal(wordPool({ packs: every, custom: [] }).length, every.reduce((n, id) => n + PACKS[id].words.length, 0), 'no word is dealt from two packs');
   });
 });
 
@@ -2210,5 +2237,205 @@ describe('captains pick teams', () => {
     G.picking = { capA: 'h', capB: 'p2', turn: 'A', pool: ['p3'] };
     normalizeState(G);
     assert.equal(G.picking, null);
+  });
+});
+
+describe('away by itself', () => {
+  /** A player's page goes out of sight `ago` ms back, as net.js marks it (elsewhere); the host notes when as it sends views. */
+  const lookAway = (S, id, ago = 0) => {
+    S.players[id].elsewhere = true;
+    viewFor(S, 'h', Date.now() - ago);
+  };
+  /** The page is back in sight, as net.js marks it. */
+  const lookBack = (S, id) => delete S.players[id].elsewhere;
+  /** A lobby with three on Coral: h, p3 and p5 (Jo). */
+  const three = () => {
+    const S = lobby();
+    addPlayer(S, 'p5', 'Jo');
+    return S;
+  };
+
+  test('a page out of sight for two minutes: marked away as the next round starts, skipped, and back on looking again', () => {
+    const S = three();
+    ok(S, 'h', { type: 'start' });
+    playRound(S);
+    moveOn(S);
+    assert.equal(S.teams.A.enc, 'p3');
+    assert.equal(viewFor(S, 'h').teams.A.next, 'p5', 'Jo writes next…');
+    lookAway(S, 'p5', AWAY_AFTER + 1000);
+    assert.equal(viewFor(S, 'h').teams.A.next, 'h', '…unless she’s still not looking');
+    assert.equal(S.players.p5.away, undefined, 'nobody is marked away part way through a round');
+    playRound(S);
+    moveOn(S);
+    assert.equal(S.players.p5.away, true, 'marked as the round started');
+    assert.equal(S.teams.A.enc, 'h', 'and skipped');
+    const seen = viewFor(S, 'p2').players.p5;
+    assert.deepEqual([seen.away, seen.elsewhere], [true, true], 'everyone sees the badge, and that her page is out of sight');
+    assert.equal(viewFor(S, 'p5').myBack, null);
+    // Jo looks at the game again: back at once, and told why
+    lookBack(S, 'p5');
+    const v = viewFor(S, 'p5');
+    assert.equal(v.players.p5.away, false);
+    assert.deepEqual(v.myBack, { n: 1, why: 'look' });
+    assert.equal(viewFor(S, 'p5').myBack.n, 1, 'once');
+    playRound(S);
+    moveOn(S);
+    assert.equal(S.teams.A.enc, 'p5', 'her turn: she has waited longest');
+  });
+
+  test('not before two minutes, and not an encryptor part way through: a teammate can take over from them then', () => {
+    const S = started();
+    playRound(S);
+    lookAway(S, 'p3', 60000); // Sam has been looking away for a minute as round 2 starts
+    moveOn(S);
+    assert.equal(S.teams.A.enc, 'p3', 'a minute isn’t long enough');
+    assert.equal(S.players.p3.away, undefined);
+    const wait = viewFor(S, 'h').teams.A.takeoverIn;
+    assert.ok(wait > AWAY_AFTER - 61000 && wait <= AWAY_AFTER - 60000, `the host’s page knows when it can take over (${wait})`);
+    assert.match(act(S, 'h', { type: 'takeover' }), /^If Sam still isn’t looking at the game in \d+ seconds, you can take over\.$/);
+    // minutes later, with the clues still to come: he isn't marked away, and the clues are still his to send…
+    const later = Date.now() + 5 * 60000;
+    assert.equal(act(S, 'p2', { type: 'chat', text: 'hello?' }, { now: later }), null);
+    assert.equal(S.players.p3.away, undefined);
+    assert.equal(viewFor(S, 'h', later).teams.A.takeoverIn, 0, '…unless a teammate takes them over');
+    assert.equal(viewFor(S, 'p2', later).teams.A.takeoverIn, null, 'only for his own team');
+    const used = S.teams.A.used.length;
+    assert.equal(act(S, 'h', { type: 'takeover' }, { now: later }), null);
+    assert.equal(S.teams.A.enc, 'h');
+    assert.equal(S.teams.A.used.length, used + 1, 'with a fresh code');
+    // an encryptor who looks back in time keeps the job
+    const T = started();
+    lookAway(T, T.teams.B.enc, AWAY_AFTER - 1000);
+    lookBack(T, T.teams.B.enc);
+    assert.equal(viewFor(T, guesser(T, 'B')).teams.B.takeoverIn, null);
+  });
+
+  test('doing something starts the wait again; what the page sends on its own doesn’t', () => {
+    const S = started();
+    playRound(S);
+    lookAway(S, 'p4', AWAY_AFTER + 1000);
+    ok(S, 'p4', { type: 'chat', text: 'still here' }); // the host hadn't heard yet that Alex's page is back in sight
+    ok(S, 'h', { type: 'next' });
+    ok(S, 'p2', { type: 'next' });
+    assert.equal(S.teams.B.enc, 'p4', 'not marked away: he just did something');
+    assert.equal(S.players.p4.away, undefined);
+    playRound(S);
+    lookAway(S, 'p2', AWAY_AFTER + 1000);
+    ok(S, 'p2', { type: 'progress', n: 1, auto: true }); // sent by the page, not by Pat
+    ok(S, 'h', { type: 'next' });
+    ok(S, 'p4', { type: 'next' });
+    assert.equal(S.players.p2.away, true);
+    assert.equal(S.teams.B.enc, 'p4', 'nobody else on Cobalt is here, so Alex goes again');
+  });
+
+  test('passing, or going away, hands the job only to someone looking at the game; tapping “Be right back” stays', () => {
+    const S = three();
+    ok(S, 'h', { type: 'start' });
+    lookAway(S, 'p3', AWAY_AFTER + 1000);
+    ok(S, 'h', { type: 'pass' });
+    assert.equal(S.teams.A.enc, 'p5', 'Sam was next, but isn’t looking');
+    assert.equal(S.players.p3.away, undefined, 'only skipped: he’s marked away as a round starts');
+    lookAway(S, 'h', AWAY_AFTER + 1000);
+    ok(S, 'p5', { type: 'away', away: true });
+    assert.equal(S.teams.A.enc, 'p5', 'nobody to hand it to');
+    ok(S, 'p5', { type: 'away', away: false });
+    assert.equal(act(S, 'p5', { type: 'pass' }), 'No teammate is here to pass to.');
+    // tapping it while the game has you marked away makes it yours: looking again doesn't undo it
+    const T = three();
+    ok(T, 'h', { type: 'start' });
+    playRound(T);
+    lookAway(T, 'p5', AWAY_AFTER + 1000);
+    moveOn(T);
+    assert.equal(T.players.p5.away, true);
+    ok(T, 'p5', { type: 'away', away: true });
+    lookBack(T, 'p5');
+    assert.deepEqual([viewFor(T, 'p5').players.p5.away, viewFor(T, 'p5').myBack], [true, null]);
+    // nor does looking away and back undo a tap of “Be right back”
+    ok(T, 'p3', { type: 'away', away: true });
+    lookAway(T, 'p3', AWAY_AFTER + 1000);
+    lookBack(T, 'p3');
+    assert.equal(viewFor(T, 'p3').players.p3.away, true);
+  });
+
+  test('someone offline keeps their time; it goes with them, and older saves and a hand-off are looked after', () => {
+    const S = three();
+    ok(S, 'h', { type: 'start' });
+    lookAway(S, 'p5', 1000);
+    const at = S.hiddenAt.p5;
+    S.players.p5.online = false; // a phone that drops the connection while out of sight…
+    delete S.players.p5.elsewhere;
+    viewFor(S, 'h');
+    assert.equal(S.hiddenAt.p5, at, '…is still out of sight');
+    S.players.p5.online = true; // and comes back with the page in sight
+    viewFor(S, 'h');
+    assert.equal(S.hiddenAt.p5, undefined);
+    lookAway(S, 'p5');
+    S.players.p5.online = false;
+    ok(S, 'h', { type: 'kick', id: 'p5' });
+    viewFor(S, 'h');
+    assert.deepEqual(S.hiddenAt, {});
+    lookAway(S, 'p3', 5000);
+    const old = JSON.parse(JSON.stringify(S));
+    shiftClock(old, 1000);
+    assert.equal(old.hiddenAt.p3, S.hiddenAt.p3 + 1000, 'a hand-off moves it onto the new host’s clock');
+    delete old.hiddenAt;
+    normalizeState(old);
+    assert.deepEqual(old.hiddenAt, {}, 'a save from before has none');
+    assert.ok(!JSON.stringify(viewFor(S, 'p2')).includes('hiddenAt'), 'it stays with the host');
+  });
+});
+
+/** Who writes each team's clues next, in a view. */
+const nextUp = (v) => ({ A: v.teams.A.next, B: v.teams.B.next });
+
+describe('who writes next', () => {
+  test('whoever on the team has waited longest, skipping anyone away or offline, and everyone sees it', () => {
+    const S = lobby();
+    addPlayer(S, 'p5', 'Jo'); // Coral: h, p3, p5
+    addPlayer(S, 'w', 'Lu');
+    ok(S, 'w', { type: 'team', team: null });
+    assert.equal(viewFor(S, 'h').teams.A.next, null, 'not before a game');
+    ok(S, 'h', { type: 'start' });
+    for (const id of ['h', 'p2', 'p3', 'w']) assert.deepEqual(nextUp(viewFor(S, id)), { A: 'p3', B: 'p4' }, id);
+    ok(S, 'p3', { type: 'away', away: true });
+    assert.equal(nextUp(viewFor(S, 'w')).A, 'p5');
+    ok(S, 'p3', { type: 'away', away: false });
+    S.players.p3.online = false;
+    assert.equal(nextUp(viewFor(S, 'w')).A, 'p5');
+    S.players.p3.online = true;
+    assert.equal(nextUp(viewFor(S, 'w')).A, 'p3');
+    guessing(S);
+    assert.equal(nextUp(viewFor(S, 'w')).A, 'p3', 'while guessing');
+    for (const k of ['A', 'B']) {
+      S.teams[k].code.forEach((v, i) => ok(S, guesser(S, k), { type: 'pick', k: 'decode', i, v }));
+      ok(S, guesser(S, k), { type: 'lock' });
+    }
+    assert.equal(S.phase, 'reveal');
+    assert.equal(nextUp(viewFor(S, 'w')).A, 'p3', 'at the results');
+    moveOn(S);
+    assert.equal(S.teams.A.enc, 'p3', 'as it said');
+    assert.equal(nextUp(viewFor(S, 'w')).A, 'p5');
+  });
+
+  test('only when there’s a round to come: none in the last round, nor once the game is over', () => {
+    const S = started(6);
+    assert.deepEqual(nextUp(viewFor(S, 'h')), { A: 'p3', B: 'p4' });
+    for (let r = 1; r < 6; r++) {
+      playRound(S);
+      assert.equal(S.after, 'next');
+      assert.ok(nextUp(viewFor(S, 'h')).A, `at round ${r}’s results`);
+      moveOn(S);
+    }
+    assert.equal(S.round, 6);
+    assert.deepEqual(nextUp(viewFor(S, 'h')), { A: null, B: null }, 'the last of six rounds');
+    playRound(S);
+    assert.equal(S.after, 'tiebreak');
+    assert.deepEqual(nextUp(viewFor(S, 'h')), { A: null, B: null }, 'a tiebreak comes next, not a round');
+    const G = started();
+    playRound(G, { decode: { A: true, B: false } });
+    moveOn(G);
+    playRound(G, { decode: { A: true, B: false } });
+    assert.equal(G.after, 'over');
+    assert.deepEqual(nextUp(viewFor(G, 'h')), { A: null, B: null }, 'Cobalt fumbled twice: the game is over');
   });
 });

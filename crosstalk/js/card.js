@@ -1,6 +1,6 @@
 // The picture of a finished game, to save or post in a group chat: the final score, both teams' players
 // and words, how each team did at naming the other's, a strip of the rounds showing where each team's
-// intercepts and fumbles fell, and the game's best clue. What it shows comes
+// intercepts and fumbles fell, and the game's best clue, with its round marked in the strip. What it shows comes
 // from cardContent() in ui.js. cardLayout() works out where everything goes, as a list of shapes and
 // lines of text, without the page, so the tests can check it in Node; drawCard() paints that list on a
 // canvas, and makeCardFile() and shareFile() turn it into a picture and share or save it, in the browser.
@@ -14,6 +14,10 @@ const INSET = 30; // inside a block
 export const MARK = 32;
 const LANE = 52;
 const ROUND_WIDTH = { least: 2 * MARK + 14, most: 128 };
+const PILL = 36; // how tall the pill is behind the number of the round the best clue came from
+
+/** The round the game's best clue came from, if the strip of rounds shows it, or null. */
+const bestRound = (c, rounds) => (c.best && rounds.includes(c.best.r) ? c.best.r : null);
 
 // The site's colours (base.css, styles.css), on the night-time background, which reads well in any chat app.
 // An intercept is marked in the yellow of the game's intercept pips, and a fumble in the red of its fumble pips.
@@ -194,7 +198,8 @@ export function cardLayout(c, measure) {
 
   // the rounds, in a strip: in each team's lane, a dot where it intercepted the other team's code and a ring where
   // it fumbled its own, as the game's pips do, under the round's number. A long game goes on over more rows, so
-  // each round stays wide enough for its marks.
+  // each round stays wide enough for its marks. The round the best clue came from has its number on a pill in the
+  // yellow of the best-clue box below, which names the round too.
   const rounds = [...new Set(c.teams.flatMap((T) => T.rounds.map((x) => x.r)))].sort((a, b) => a - b);
   if (rounds.length) {
     const top = y;
@@ -206,15 +211,19 @@ export function cardLayout(c, measure) {
       const d = Math.round(s * 0.55);
       if (fumble) rect(cx - d / 2, cy - d / 2, d, d, d / 2, hole);
     };
-    // the heading, and what the marks mean on the right
+    /** A pill `w` by `h`, centred on cx and on a line of small text with its baseline at `base`: the best clue's round. */
+    const pill = (cx, base, w, h) => rect(cx - w / 2, base - px(F.small) * 0.36 - h / 2, w, h, h / 2, C.sun);
+    // the heading, and what the marks mean on the right (each `w` across: the best clue's pill is wider than a dot)
     let cy = top + INSET + px(F.small);
-    const key = 24, legend = [{ s: 'Intercept', fumble: false }, { s: 'Fumble', fumble: true }];
-    const keyW = legend.reduce((sum, { s }) => sum + key + 10 + measure(s, F.small), 0) + 28;
+    const key = 24, best = bestRound(c, rounds);
+    const legend = [{ s: 'Intercept', w: key, fumble: false }, { s: 'Fumble', w: key, fumble: true }, ...(best ? [{ s: c.best.label, w: 2 * key, pill: true }] : [])];
+    const keyW = legend.reduce((sum, { s, w }) => sum + w + 10 + measure(s, F.small), 0) + 28 * (legend.length - 1);
     let kx = right - keyW;
-    for (const { s, fumble } of legend) {
-      mark(kx + key / 2, cy - px(F.small) * 0.36, key, fumble, C.panel);
-      text(s, kx + key + 10, cy, measure(s, F.small) + 1, F.small, C.mute);
-      kx += key + 10 + measure(s, F.small) + 28;
+    for (const { s, w, fumble, pill: isPill } of legend) {
+      if (isPill) pill(kx + w / 2, cy, w, key);
+      else mark(kx + w / 2, cy - px(F.small) * 0.36, key, fumble, C.panel);
+      text(s, kx + w + 10, cy, measure(s, F.small) + 1, F.small, C.mute);
+      kx += w + 10 + measure(s, F.small) + 28;
     }
     text('ROUND BY ROUND', left, cy, right - keyW - 24 - left, F.small, C.mute);
     // the rounds, as many to a row as fit, and the rows as even as can be
@@ -226,7 +235,11 @@ export function cardLayout(c, measure) {
     for (let i = 0; i < rounds.length; i += per) {
       const row = rounds.slice(i, i + per);
       cy += 22 + px(F.small);
-      row.forEach((r, j) => text(String(r), x0 + (j + 0.5) * w, cy, w - 4, F.small, C.mute, 'center'));
+      row.forEach((r, j) => {
+        const cx = x0 + (j + 0.5) * w;
+        if (r === best) pill(cx, cy, Math.min(w - 4, Math.max(PILL * 1.5, measure(String(r), F.small) + 28)), PILL);
+        text(String(r), cx, cy, w - 4, F.small, r === best ? C.dark : C.mute, 'center');
+      });
       for (const T of c.teams) {
         cy += 12;
         const mid = cy + LANE / 2;
@@ -247,12 +260,13 @@ export function cardLayout(c, measure) {
     y = top + h + GAP;
   }
 
-  // the game's best clue
+  // the game's best clue, and the round it came from (marked in the strip)
   if (c.best) {
     const top = y;
     const at = ops.length;
     let cy = top + INSET + px(F.small);
-    text(c.best.label.toUpperCase(), PAD + INSET, cy, inner - 2 * INSET, F.small, C.dark);
+    const from = bestRound(c, rounds) !== null ? ` · ROUND ${c.best.r}` : '';
+    text(c.best.label.toUpperCase() + from, PAD + INSET, cy, inner - 2 * INSET, F.small, C.dark);
     cy = lines(c.best.text, PAD + INSET, cy + 8, inner - 2 * INSET, F.clue, C.dark, 3);
     const h = cy + INSET - top;
     ops.splice(at, 0, { type: 'rect', x: PAD, y: top, w: inner, h, r: 24, fill: C.sun });
