@@ -6,17 +6,19 @@
 // the room to another game (with a heads-up first, and a way to stay behind),
 // changing your symbol during a game, quick reactions, checking the connection
 // when a phone wakes up, keeping the host's screen on, and between games the
-// dock at the foot of the screen: the vote for what to play next, tonight's
-// standings (which the host keeps for the whole room, and takes along to the
-// next game), and the switch for notifications on your turn (also on the first
-// page). Each game's main.js calls startPage() once, then handles its own
-// buttons and forms.
+// dock at the foot of the screen: the vote for what to play next (with the
+// host's "Pick for us"), tonight's standings (which the host keeps for the
+// whole room, and takes along to the next game; game by game, with a picture
+// to share), and the switch for notifications on your turn (also on the first
+// page). It also tells the host whenever the page goes out of sight or comes
+// back, so the room sees who's looking (net.js). Each game's main.js calls
+// startPage() once, then handles its own buttons and forms.
 import * as net from './net.js';
 import { session, load, save, remove, savedName, recentRoom, noteMovedOn } from './storage.js';
 import { setSound, soundOn, unlockAudio } from './sound.js';
 import { toast, showError, setHash, showRejoin, armed, justArmed, inviteLink, canShare, takePastedCodes } from './page.js';
 import { MARKS, MARK_NAMES, cleanMark, savedMark, saveMark } from './profile.js';
-import { GAMES, roomToReopen, reopenable, tokenFor, noteVotes, votesFor } from './games.js';
+import { GAMES, roomToReopen, reopenable, tokenFor, noteVotes, votesFor, votedPick, mostVoted } from './games.js';
 import { keepAwake } from './awake.js';
 import { REACTIONS, isReaction } from './chat.js';
 import { announceMessage } from './dom.js';
@@ -24,7 +26,8 @@ import {
   showHeadsUp, hideHeadsUp, floatReaction, openMarkPicker, closeMarkPicker, showDock, hideDock, showStandings, closeStandings, standingsOpen,
 } from './overlays.js';
 import { onNoted, playingAs } from './records.js';
-import { ranked, gamesLine, nameKey } from './night.js';
+import { gamesLine, nameKey, standingsTables } from './night.js';
+import { makePicture, sharePicture } from './picture.js';
 import { notifySupported, notifyOn, notifyBlocked, switchNotify, notifyFrom, registerWorker, clearNotifications } from './notify.js';
 
 /** @type {(s: string) => any} */
@@ -535,6 +538,7 @@ export function startPage(o) {
       votes = {};
       noteVotes(votes);
     }
+    if (V?.phase !== 'over') delete state.local.picked; // the next result's "Pick for us" tosses afresh
     if (V) return;
     standings = null;
     closeStandings();
@@ -592,7 +596,10 @@ export function startPage(o) {
   function standingsCame(s) {
     standings = s && s.rows.length ? s : null;
     if (!standings) closeStandings();
-    else if (standingsOpen()) showStandings(standingsModel(), { open: false });
+    else if (standingsOpen()) {
+      showStandings(standingsModel(), { open: false });
+      preparePicture();
+    }
     showDockNow();
   }
 
@@ -600,13 +607,68 @@ export function startPage(o) {
     const me = nameKey(nameIn(state.view));
     return {
       line: gamesLine(standings.games, titleOf),
-      rows: ranked(standings.rows).map((r) => ({ ...r, you: !!me && nameKey(r.name) === me })),
+      tables: standingsTables(standings, titleOf).map((t) => ({ ...t, rows: t.rows.map((r) => ({ ...r, you: !!me && nameKey(r.name) === me })) })),
       note: 'The host’s page keeps this for the whole room, from game to game. Games against the practice bot aren’t in it.',
+      onPicture: shareStandings,
     };
   }
 
   function openStandings() {
-    if (standings) showStandings(standingsModel());
+    if (!standings) return;
+    showStandings(standingsModel());
+    preparePicture();
+  }
+
+  // The picture of the standings (picture.js), made as the standings open, and again when they change while
+  // they're open: a phone's share sheet only opens straight after a tap, so it must be ready by then.
+  let picture = { key: '', file: /** @type {Promise<File> | null} */ (null) };
+  function preparePicture() {
+    if (!standings) return;
+    const plan = {
+      date: new Date().toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }),
+      line: gamesLine(standings.games, titleOf),
+      tables: standingsTables(standings, titleOf),
+    };
+    const key = JSON.stringify(plan);
+    if (picture.key === key) return;
+    const file = makePicture(plan, `game-night-standings-${new Date().toISOString().slice(0, 10)}.png`);
+    file.catch(() => null); // a failure shows when someone asks for it
+    picture = { key, file };
+  }
+
+  /** Shares the picture of the standings, or saves it where the device can't share it. */
+  async function shareStandings() {
+    if (!standings) return;
+    preparePicture();
+    try {
+      const how = await sharePicture(await picture.file, 'Tonight’s standings');
+      if (how === 'saved') toast('Saved a picture of tonight’s standings. Post it in your group chat.');
+    } catch {
+      picture.key = ''; // to try again next time
+      toast('Your browser couldn’t make the picture.');
+    }
+  }
+
+  // ---------------------------------------------------------------- pick for us
+
+  /**
+   * Host: "Pick for us", beside the votes for what's next (moveRoomBox in games.js): the game with the most
+   * votes, a tie settled at random (and kept, so asking again doesn't toss again). Another game goes through
+   * "Sure?" and the heads-up, as its own button does. This one, when the most votes are for the same again,
+   * stays: the host starts the next game.
+   */
+  function pickForUs() {
+    const L = state.local;
+    const armedFor = L.arm && typeof L.arm.key === 'string' && L.arm.key.startsWith('pick:') && armed(L.arm, L.arm.key) ? L.arm.key.slice(5) : '';
+    const path = votedPick(votes, armedFor || L.picked || '');
+    if (!path) return toast('Nobody has voted yet.');
+    L.picked = path;
+    if (path !== here?.path) return confirmThen('pick:' + path, () => moveTo(path));
+    L.arm = null;
+    render();
+    toast(mostVoted(votes).length > 1
+      ? 'A tie, and the toss says the same again. Start the next game when you’re ready.'
+      : 'The most votes are for the same again. Start the next game when you’re ready.');
   }
 
   // ---------------------------------------------------------------- notifications on your turn
@@ -694,7 +756,8 @@ export function startPage(o) {
     else if (a === 'move-game') {
       const path = b.dataset.game;
       confirmThen('move:' + path, () => moveTo(path));
-    } else if (a === 'mymark') changeMark();
+    } else if (a === 'pick-voted') pickForUs();
+    else if (a === 'mymark') changeMark();
     else if (a === 'react' && isReaction(b.dataset.emoji)) {
       const wait = net.react(b.dataset.emoji);
       if (wait) restReactions(wait);
@@ -765,11 +828,14 @@ export function startPage(o) {
   // Coming back into view: a wake lock goes when the page is hidden, so take it again (awake.js);
   // and a phone that slept may have lost its connection without a word, so check it now rather
   // than at the next ping (net.js, Waking up). The same when the network comes back.
+  // Either way, the host hears whether this page is in sight, so the room sees who's looking (net.js).
   document.addEventListener('visibilitychange', () => {
+    net.lookAway(document.visibilityState === 'hidden');
     if (document.visibilityState !== 'visible') return;
     keepAwake(net.hostingForOthers());
     net.checkConnection();
   });
+  net.lookAway(document.visibilityState === 'hidden'); // a page opened behind another, say
   addEventListener('online', () => net.checkConnection());
 
   // Browsers only start audio after a click or key press.

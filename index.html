@@ -98,6 +98,15 @@
   .vs li:first-child{border-top:0;padding-top:0}
   .vs li small{display:block;font-size:14px}
   .vs .note{margin:10px 0 0;font-size:14px}
+  /* a friend who played under two names, joined into one person: each join with Undo, and the way to join two
+     more, folded away (showJoins in common/home.js) */
+  .same{margin-top:12px;font-size:15px}
+  .vs .joins li{padding:2px 0;border-top:0}
+  .same summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}
+  .same details p{margin:0 0 10px}
+  .samerow{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px}
+  .samerow select{flex:1 1 9em;max-width:100%}
+  .same [role=status]{margin:6px 0 0;min-height:1.5em}
   .hubfoot{max-width:1100px;margin:0 auto;padding:0 max(5vw,16px) 40px;color:var(--mute);font-size:14px}
 </style>
 </head>
@@ -145,6 +154,7 @@
     <h2 id="vs-h">Head to head</h2>
     <ul class="rivals"></ul>
     <p class="note mute"></p>
+    <div class="same"></div>
   </section>
   <section class="past" id="past" aria-labelledby="past-h" hidden>
     <div class="head"><h2 id="past-h">Your games on this device</h2><button class="btn ghost sm" type="button" data-act="export">Export all (CSV)</button></div>

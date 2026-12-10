@@ -59,7 +59,8 @@ export interface View {
   rounds: number;
   gameNo: number;
   settings: { packs: string[]; minutes: number; rounds: number; withRoles: boolean; listSize: number };
-  players: Record<string, { name: string; mark: string; online: boolean; plays: boolean }>; // mark: a symbol the player picked, or ''
+  // mark: a symbol the player picked, or ''; elsewhere: their page is out of sight (common/looking.js)
+  players: Record<string, { name: string; mark: string; online: boolean; plays: boolean; elsewhere?: boolean }>;
   upNext: string[]; // who'd play if a round started now
   deadlineIn: number | null; // ms left on the round's clock, or on a vote's (or a last guess's)
   roundLeft: number | null;

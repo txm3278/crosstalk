@@ -507,13 +507,48 @@ describe('between games', () => {
     assert.ok(dockShown());
   });
 
+  test('“Pick for us” goes where the most votes are, after “Sure?” and the heads-up; a tie is tossed once; the same again stays', async () => {
+    const { page, pat } = await hosting();
+    playOne(pat);
+    $('#game').append(h('button', { 'data-act': 'pick-voted' })); // as moveRoomBox draws it, once someone has voted
+    $('[data-act=pick-voted]').click();
+    assert.match($('#toast').textContent, /Nobody has voted yet/);
+    // Pat wants Crosstalk, the host Whereabouts: a tie, and the toss says Whereabouts
+    pat.net.vote('crosstalk/');
+    voteFor('whereabouts/').click();
+    tick(300);
+    const toss = mock.method(Math, 'random', () => 0.99);
+    $('[data-act=pick-voted]').click();
+    assert.equal(page.state.local.arm.key, 'pick:whereabouts/');
+    assert.match(moveRoomBox('outrank/', page.state.local.arm), /Sure\? Take everyone to Whereabouts/);
+    // asked again after "Sure?" has gone by, it doesn't toss again (its time set back, rather than waited out: a
+    // tab left from the test before would reconnect as Pat after a few seconds)
+    toss.mock.mockImplementation(() => 0);
+    page.state.local.arm.at -= 3500;
+    assert.doesNotMatch(moveRoomBox('outrank/', page.state.local.arm), /Sure\?/);
+    $('[data-act=pick-voted]').click();
+    assert.equal(page.state.local.arm.key, 'pick:whereabouts/');
+    tick(500);
+    $('[data-act=pick-voted]').click();
+    assert.ok(headsUpShown());
+    assert.match($('.headsup .hu-msg').textContent, /Taking everyone to Whereabouts/);
+    $('.headsup button').click(); // Call it off
+    // the most votes for the same again: nobody goes, and the host is told to start the next game
+    voteFor('outrank/').click();
+    pat.net.vote('outrank/');
+    tick(300);
+    $('[data-act=pick-voted]').click();
+    assert.equal(headsUpShown(), false);
+    assert.match($('#toast').textContent, /The most votes are for the same again/);
+    toss.mock.restore();
+  });
+
   test('tonight’s standings: the host’s page adds each game, everyone sees them, and they go along to the next game', async () => {
     const { pat } = await hosting();
     assert.equal(pat.nights.at(-1) ?? null, null);
     playOne(pat);
-    assert.deepEqual(pat.nights.at(-1), {
-      games: { 'outrank/': 1 }, rows: [{ name: 'Ana', played: 1, won: 1, drawn: 0 }, { name: 'Pat', played: 1, won: 0, drawn: 0 }],
-    });
+    const both = [{ name: 'Ana', played: 1, won: 1, drawn: 0 }, { name: 'Pat', played: 1, won: 0, drawn: 0 }];
+    assert.deepEqual(pat.nights.at(-1), { games: { 'outrank/': 1 }, rows: both, by: { 'outrank/': both } });
     const button = $('.dock [data-dock=standings]');
     assert.equal(button.hidden, false);
     button.click();
@@ -521,7 +556,7 @@ describe('between games', () => {
     const rows = doc.querySelectorAll('.nightdlg tbody tr').map((tr) => tr.textContent);
     assert.deepEqual(rows, ['Ana (you)11', 'Pat01']);
     assert.equal($('.nightdlg p').textContent, '1 game: Outrank 1');
-    $('.nightdlg .btn').click();
+    $('.nightdlg [data-night=close]').click();
     assert.equal(standingsOpen(), false);
     assert.equal(doc.activeElement, $('.dock [data-dock=standings]'), 'focus back on its button');
     // the host takes everyone to Crosstalk, where a new room opens with the night so far

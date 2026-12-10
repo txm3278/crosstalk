@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import { MARKS, MARK_NAMES, cleanMark, savedMark, saveMark, markHtml, myMarkButton } from '../profile.js';
 import {
   results, noteResult, resultsSummary, resultsCsv, sawItEnd, MAX_RESULTS, isPractice, tonight, nightSummary, NIGHT_GAP, NIGHT_OVER,
-  playingAs, onNoted, opponents, headToHead,
+  playingAs, onNoted, opponents, headToHead, nameJoins, joinNames, unjoinName, sameAs, withJoins,
 } from '../records.js';
 import { GAMES, moveRoomBox } from '../games.js';
 import { findRoom, PEER_SCRIPT } from '../probe.js';
@@ -381,6 +381,79 @@ describe('head to head', () => {
     assert.equal(box.querySelectorAll('.rivals li').length, 1, 'filled in again, not added to');
     assert.equal(box.querySelector('.rivals li').textContent, 'You and Ana: 1 to 0');
     assert.equal(box.querySelector('.note').hidden, true);
+    delete globalThis.document;
+  });
+});
+
+describe('the same person under two names', () => {
+  beforeEach(() => window.localStorage.clear());
+  /** @param {number} n @param {Partial<import('../records.js').Result>} [extra] @returns {import('../records.js').Result} */
+  const game = (n, extra = {}) => ({
+    game: 'outrank/', key: `ROOMA:${n}`, room: 'ROOMA', outcome: 'won', summary: 'Done.', players: ['Me', 'Ana'], winners: ['Me'], at: 1000 + n, ...extra,
+  });
+
+  test('a join counts one name as another, follows on, is kept on this device only, and each undoes on its own', () => {
+    assert.deepEqual(nameJoins(), []);
+    assert.equal(joinNames('Sammy', 'Sam'), true);
+    assert.equal(joinNames(' sammy ', 'SAM'), false, 'one person already');
+    assert.equal(joinNames('Sam', 'sam'), false);
+    assert.equal(joinNames('', 'Sam'), false);
+    assert.equal(joinNames('Samantha', 'Sammy'), true, 'joined to the person Sammy counts as');
+    assert.deepEqual(nameJoins(), [{ name: 'Sammy', as: 'Sam' }, { name: 'Samantha', as: 'Sam' }]);
+    const same = sameAs(nameJoins());
+    assert.equal(same('samantha'), 'Sam');
+    assert.equal(same('Bo'), 'Bo');
+    assert.equal(unjoinName('sammy'), true);
+    assert.deepEqual(nameJoins(), [{ name: 'Samantha', as: 'Sam' }], 'the other join stays');
+    assert.equal(unjoinName('Nobody'), false);
+    // what's kept is checked as it's read
+    window.localStorage.setItem('gn-same', JSON.stringify([{ name: 'A', as: 'a' }, { name: 'x'.repeat(30), as: 'Bo' }, 'nonsense', { name: 'Cy' }, { name: 'X'.repeat(20), as: 'Di' }]));
+    assert.deepEqual(nameJoins(), [{ name: 'x'.repeat(20), as: 'Bo' }], 'each name joined once');
+    // and a loop can't hang anything
+    window.localStorage.setItem('gn-same', JSON.stringify([{ name: 'A', as: 'B' }, { name: 'B', as: 'A' }]));
+    assert.equal(sameAs(nameJoins())('A'), 'B');
+  });
+
+  test('results with joins: each name as the person it counts as, each person once; the results themselves as noted', () => {
+    const list = [game(1, { players: ['Me', 'Sammy', 'Sam'], winners: ['Sammy'], me: 'Me' })];
+    const joined = withJoins(list, [{ name: 'Sammy', as: 'Sam' }]);
+    assert.deepEqual([joined[0].players, joined[0].winners], [['Me', 'Sam'], ['Sam']]);
+    assert.deepEqual(list[0].players, ['Me', 'Sammy', 'Sam']);
+    assert.equal(withJoins(list, []), list);
+  });
+
+  test('on the home page, head to head counts them as one, past games show the name they count as, and Undo puts it back', () => {
+    const doc = installDom();
+    const vs = make('section', { id: 'vs', hidden: true }, make('ul', { class: 'rivals' }), make('p', { class: 'note' }), make('div', { class: 'same' }));
+    const past = make('section', { id: 'past', hidden: true }, make('ul', { class: 'tallies' }), make('ul', { class: 'latest' }), make('button', { 'data-act': 'export' }));
+    doc.body.append(vs, past);
+    const list = [game(3, { players: ['Me', 'Bo'] }), game(2, { players: ['Me', 'Sam'], outcome: 'lost', winners: ['Sam'] }), game(1, { players: ['Me', '<b>Sammy</b>'] })];
+    for (const r of [...list].reverse()) noteResult(r);
+    showHeadToHead(vs, list, 'Me');
+    const rows = () => vs.querySelectorAll('.rivals li').map((li) => li.textContent);
+    assert.deepEqual(rows(), ['You and <b>Sammy</b>: 1 to 0', 'You and Bo: 1 to 0', 'You and Sam: 0 to 1']);
+    assert.equal(vs.querySelector('.joins').hidden, true, 'no joins yet');
+    const [count, as] = vs.querySelectorAll('select');
+    assert.deepEqual(count.children.map((o) => o.textContent), ['<b>Sammy</b>', 'Bo', 'Me', 'Sam'], 'every name, as text');
+    const join = vs.querySelector('.samerow button');
+    count.value = 'Sam';
+    as.value = 'Sam';
+    join.click();
+    assert.match(vs.querySelector('[role=status]').textContent, /Pick two different names/);
+    count.value = '<b>Sammy</b>';
+    join.click();
+    assert.deepEqual(rows(), ['You and Sam: 1 to 1Also played as <b>Sammy</b>', 'You and Bo: 1 to 0']);
+    assert.equal(vs.querySelector('.joins li').textContent, '<b>Sammy</b> counts as Sam. Undo');
+    assert.match(vs.querySelector('[role=status]').textContent, /counts as Sam now/);
+    assert.match(past.querySelector('.latest').children[2].textContent, /Done\. · Me, Sam$/, 'past games too');
+    assert.deepEqual(count.children.map((o) => o.textContent), ['Bo', 'Me', 'Sam'], 'Sammy is Sam now');
+    assert.deepEqual(JSON.parse(window.localStorage.getItem('gn-results')).map((r) => r.players[1]), ['Bo', 'Sam', '<b>Sammy</b>'], 'the games stay as noted');
+    // undone: two people again, and focus goes on to the way to join names, not the top of the page
+    vs.querySelector('.joins button').click();
+    assert.equal(rows().length, 3);
+    assert.equal(vs.querySelector('.joins').hidden, true);
+    assert.equal(doc.activeElement, vs.querySelector('summary'));
+    assert.match(past.querySelector('.latest').children[2].textContent, /Me, <b>Sammy<\/b>$/);
     delete globalThis.document;
   });
 });

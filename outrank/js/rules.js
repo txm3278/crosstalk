@@ -14,6 +14,7 @@
 // viewFor() builds what one player may see (never anyone else's hand).
 
 import { claimStatsRow } from '../../common/scoreboard.js';
+import { lookOf } from '../../common/looking.js';
 
 export const SEATS = ['R', 'B']; // the two colors
 export const OTHER = { R: 'B', B: 'R' };
@@ -1587,6 +1588,7 @@ export function viewFor(S, id, now = Date.now()) {
       left: !q.online && q.offlineAt === 0, // left on purpose: their seat can be taken at once
       // a seated player who dropped out mid-game: ms until someone watching can take over (0 = now)
       wait: !q.online && q.seat && midGame ? Math.max(0, TAKEOVER_AFTER - (now - (q.offlineAt ?? 0))) : null,
+      ...lookOf(q), // their page is out of sight just now
     };
   }
   // cards in each color's hands (with partners, both hands together), its deck and its discards

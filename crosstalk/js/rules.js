@@ -10,6 +10,7 @@
 // and cover it in test/rules.test.js.
 import { PACKS, DEFAULT_PACKS } from './words.js';
 import { claimStatsRow } from '../../common/scoreboard.js';
+import { lookOf } from '../../common/looking.js';
 
 export const TEAMS = ['A', 'B'];
 export const OPP = { A: 'B', B: 'A' };
@@ -1482,7 +1483,7 @@ export function viewFor(S, id, now = Date.now()) {
   const players = {};
   for (const pid of Object.keys(S.players)) {
     const q = S.players[pid];
-    players[pid] = { name: q.name, team: q.team, online: q.online, mark: q.mark || '', away: !!q.away };
+    players[pid] = { name: q.name, team: q.team, online: q.online, mark: q.mark || '', away: !!q.away, ...lookOf(q) };
   }
 
   const teams = {};

@@ -12,6 +12,7 @@ import { rememberFocus, restoreFocus, announce, holdWhileBusy, coerceView, esc, 
 import { armed, inviteBox, signal, confetti } from '../../common/page.js';
 import { reactionsBar } from '../../common/chat.js';
 import { markHtml, myMarkButton } from '../../common/profile.js';
+import { lookHtml } from '../../common/looking.js';
 import { moveRoomBox } from '../../common/games.js';
 /** @import { View, Local, PageState } from './types.d.ts' */
 
@@ -34,7 +35,7 @@ export const VIEW_SHAPE = {
   oneOf: { myTeam: TEAMS, team: TEAMS, myAsk: TEAMS, winner: TEAMS, turn: TEAMS, phase: ['lobby', 'clue', 'guess', 'reveal', 'tiebreak', 'over'], after: ['next', 'tiebreak', 'over'], clockFrom: CLOCK_FROM },
   text: ['room', 'host', 'me', 'id', 'name', 'spectators', 'seers', 'members', 'enc', 'words', 'clues', 'notes', 'guess', 'packs', 'custom', 'reason', 'from', 'text',
     'readyBy', 'nudgeBy', 'by', 'dec', 'icp', 'tbLast', 'mark', 'clue', 'myVote', 'capA', 'capB', 'pool'],
-  flags: ['online', 'sent', 'locked', 'decOk', 'icpOk', 'late', 'tbIn', 'm', 'typo', 'ready', 'pause', 'okA', 'okB', 'held', 'away', 'skip', 'missed'],
+  flags: ['online', 'sent', 'locked', 'decOk', 'icpOk', 'late', 'tbIn', 'm', 'typo', 'ready', 'pause', 'okA', 'okB', 'held', 'away', 'skip', 'missed', 'elsewhere'],
   maps: ['players', 'teams', 'result', 'tbResult'],
   groups: ['settings', 'stats', 'wins', 'chat', 'history', 'draft', 'pickBy', 'myLock', 'tb', 'asks', 'myPred', 'predRound', 'predTally', 'votes', 'gone',
     'named', 'picking'],
@@ -230,7 +231,7 @@ function playerItem(/** @type {View} */ V, id, cls = '') {
     <i class="dot${p.online ? ' on' : ''}" title="${p.online ? 'Online' : 'Offline'}"></i>
     <span class="who"><span class="pn">${mark}${esc(p.name)}</span>
       ${id === V.me ? '<em>you</em>' : ''}${id === V.host ? '<em>host</em>' : ''}${captain ? '<em class="captain">captain</em>' : ''}
-      ${encrypting ? '<em class="enc">encryptor</em>' : ''}${sees ? '<em class="seer" title="The host lets them see both teams’ words this game">sees all</em>' : ''}${p.online ? '' : '<em>offline</em>'}${p.away ? '<em class="away" title="Be right back: not picked to write clues until they’re back">away</em>' : ''}</span>
+      ${encrypting ? '<em class="enc">encryptor</em>' : ''}${sees ? '<em class="seer" title="The host lets them see both teams’ words this game">sees all</em>' : ''}${p.online ? '' : '<em>offline</em>'}${lookHtml(p)}${p.away ? '<em class="away" title="Be right back: not picked to write clues until they’re back">away</em>' : ''}</span>
     ${actions ? `<span class="acts">${actions}</span>` : ''}
   </li>`;
 }
@@ -1099,7 +1100,21 @@ export function resultRecord(/** @type {View} */ V) {
     players: TEAMS.flatMap(names),
     winners: w ? names(w) : [],
     ...(highlight ? { highlight } : {}),
+    ...namedBy(V, names),
   };
+}
+
+/**
+ * For tonight's standings: how many of the other team's words each player's team named, in the tiebreak or
+ * in its go after the game, for each team that has had it. Nothing while neither has.
+ * @param {(t: string) => string[]} names @returns {{ named?: { name: string, n: number }[] }}
+ */
+function namedBy(/** @type {View} */ V, names) {
+  const named = TEAMS.flatMap((t) => {
+    const n = V.tbResult?.[t]?.n ?? V.teams[t].named?.n;
+    return Number.isInteger(n) ? names(t).map((name) => ({ name, n })) : [];
+  });
+  return named.length ? { named } : {};
 }
 
 /**
@@ -1154,14 +1169,16 @@ export function cardContent(/** @type {View} */ V) {
 /**
  * The record to note again, or null. `noted` is the finished game this tab noted when it saw it end
  * (main.js); while that game's result is up, the best-clue vote can change its highlight (another clue
- * leads, or the leader gains a vote), and the night's summary should have the latest. A tab that
- * didn't see the game end noted nothing, so it has nothing to note again.
+ * leads, or the leader gains a vote), and the night's summary should have the latest; and each team's go
+ * at naming the other team's words comes in, which tonight's standings count. A tab that didn't see the
+ * game end noted nothing, so it has nothing to note again.
  * @param {import('../../common/records.js').Result | null} noted
  */
 export function resultAgain(noted, /** @type {View | null} */ V) {
   if (!noted || V?.phase !== 'over') return null;
   const r = resultRecord(V);
-  return r.key === noted.key && JSON.stringify(r.highlight) !== JSON.stringify(noted.highlight) ? r : null;
+  const changed = (k) => JSON.stringify(r[k]) !== JSON.stringify(noted[k]);
+  return r.key === noted.key && (changed('highlight') || changed('named')) ? r : null;
 }
 
 /**

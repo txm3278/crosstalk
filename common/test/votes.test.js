@@ -6,7 +6,8 @@ import { resetNetwork, rawClient, findPeer } from '../testing/fake-peer.js'; // 
 import { test, describe, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { keysFor } from '../storage.js';
-import { moveRoomBox, votesLine, noteVotes } from '../games.js';
+import { moveRoomBox, votesLine, noteVotes, mostVoted, votedPick } from '../games.js';
+import { focusClashes } from '../testing/random.js';
 import { BUILD } from '../version.js';
 import * as outrank from '../../outrank/js/rules.js';
 
@@ -282,7 +283,7 @@ describe('the host’s box for playing something else', () => {
     assert.equal(votesLine('outrank/', {}), '');
     assert.doesNotMatch(moveRoomBox('outrank/', null, {}), /nextvotes/);
     const box = moveRoomBox('outrank/', null, { 'outrank/': 1, 'crosstalk/': 3, 'quiz/': 2 });
-    assert.match(box, /<p class="nextvotes">Votes for what’s next: Crosstalk 3, same again 1<\/p>/);
+    assert.match(box, /<p class="nextvotes">Votes for what’s next: Crosstalk 3, same again 1 <button [^>]*data-act="pick-voted"[^>]*>Pick for us<\/button><\/p>/);
     assert.match(box, /data-act="move-game" data-game="crosstalk\/"/, 'the buttons are as they were');
   });
 
@@ -291,5 +292,32 @@ describe('the host’s box for playing something else', () => {
     assert.match(moveRoomBox('crosstalk/', null), /Votes for what’s next: Outrank 2/);
     noteVotes(/** @type {any} */ ('nonsense'));
     assert.doesNotMatch(moveRoomBox('crosstalk/', null), /nextvotes/);
+  });
+});
+
+describe('pick for us', () => {
+  test('the game with the most votes; a tie settled at random, and a pick made stands while it still leads', () => {
+    assert.deepEqual(mostVoted({}), []);
+    assert.deepEqual(mostVoted({ 'crosstalk/': 2, 'outrank/': 1 }), ['crosstalk/']);
+    assert.deepEqual(mostVoted({ 'whereabouts/': 2, 'crosstalk/': 2, 'quiz/': 5 }), ['crosstalk/', 'whereabouts/'], 'games the site has, in its order');
+    assert.equal(votedPick({}), '', 'nobody has voted');
+    assert.equal(votedPick({ 'crosstalk/': 2, 'outrank/': 1 }, '', () => 0.99), 'crosstalk/');
+    const tie = { 'whereabouts/': 2, 'crosstalk/': 2 };
+    assert.equal(votedPick(tie, '', () => 0), 'crosstalk/');
+    assert.equal(votedPick(tie, '', () => 0.999), 'whereabouts/');
+    assert.equal(votedPick(tie, 'whereabouts/', () => 0), 'whereabouts/', 'asked again, it doesn’t toss again');
+    assert.equal(votedPick({ 'crosstalk/': 3, 'whereabouts/': 2 }, 'whereabouts/', () => 0.99), 'crosstalk/', 'unless that one no longer leads');
+  });
+
+  test('the host’s box has it beside the votes, only once someone has voted, and asks “Sure?” with where it goes', () => {
+    assert.doesNotMatch(moveRoomBox('outrank/', null, {}), /pick-voted/);
+    const box = moveRoomBox('outrank/', null, { 'crosstalk/': 1 });
+    assert.match(box, /data-act="pick-voted"[^>]*>Pick for us</);
+    assert.deepEqual(focusClashes(box), [], 'its own focus key');
+    const armed = moveRoomBox('outrank/', { key: 'pick:crosstalk/', at: Date.now() }, { 'crosstalk/': 1 });
+    assert.match(armed, /data-act="pick-voted"[^>]*>Sure\? Take everyone to Crosstalk</);
+    assert.match(armed, /data-game="crosstalk\/">Crosstalk</, 'Crosstalk’s own button isn’t asking');
+    tick(3100);
+    assert.match(moveRoomBox('outrank/', { key: 'pick:crosstalk/', at: Date.now() - 3100 }, { 'crosstalk/': 1 }), />Pick for us</, 'after a while it asks again');
   });
 });
