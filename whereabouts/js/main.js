@@ -3,7 +3,8 @@
 // sound cues.
 import * as net from '../../common/net.js';
 import * as rules from './rules.js';
-import { state, render, cleanView, clockText, pageTitle, resultRecord } from './ui.js';
+import { state, render, cleanView, clockText, pageTitle, resultRecord, outsidersOf } from './ui.js';
+import { nextMark } from './notes.js';
 import { toast } from '../../common/page.js';
 import { startPage } from '../../common/setup.js';
 import { announceMessage } from '../../common/dom.js';
@@ -61,7 +62,7 @@ function rememberSettings(v) {
   if (!state.local.settingsChanged || !v || v.host !== v.me || v.phase !== 'lobby') return;
   state.local.settingsChanged = false;
   const S = v.settings;
-  save(localStorage, PREFS_KEY, { packs: S.packs, minutes: S.minutes, rounds: S.rounds, withRoles: S.withRoles });
+  save(localStorage, PREFS_KEY, { packs: S.packs, minutes: S.minutes, rounds: S.rounds, withRoles: S.withRoles, outsiders: S.outsiders });
 }
 
 // ---------------------------------------------------------------- sound cues
@@ -91,16 +92,17 @@ function soundsFor(before, after) {
   if (stepped) {
     if (after.phase === 'accuse' && inRound(after)) {
       play('turn');
-      if (R.vote.target !== after.me && R.vote.by !== after.me) getAttention('● Vote: is someone the outsider?', { buzz: true });
+      if (R.vote.target !== after.me && R.vote.by !== after.me) getAttention(`● Vote: is someone ${R.outsiders > 1 ? 'an' : 'the'} outsider?`, { buzz: true });
     } else if (after.phase === 'final' && inRound(after)) {
       play('turn');
       getAttention('● Time’s up: vote', { buzz: true });
     } else if (after.phase === 'last') {
-      play(R.caught === after.me ? 'turn' : 'clues');
-      if (R.caught === after.me) getAttention('● Name the place');
+      const me = R.caught.includes(after.me);
+      play(me ? 'turn' : 'clues');
+      if (me) getAttention('● Name the place');
     } else if (after.phase === 'reveal') {
       const r = R.result;
-      if (r.end !== 'void') play(!inRound(after) || (r.winner === 'outsider') === (r.outsider === after.me) ? 'good' : 'bad');
+      if (r.end !== 'void') play(!inRound(after) || (r.winner === 'outsider') === outsidersOf(r).includes(after.me) ? 'good' : 'bad');
     } else if (after.phase === 'over') play((after.winners || []).includes(after.me) || !after.score.some((x) => x.id === after.me) ? 'win' : 'lose');
     if (after.phase !== 'play') return;
   }
@@ -156,7 +158,7 @@ function needed(V) {
   if (V.phase === 'play') return true;
   if (V.phase === 'accuse') return R.vote.target !== V.me && R.vote.by !== V.me && R.vote.mine == null;
   if (V.phase === 'final') return !R.myPick;
-  return V.phase === 'last' && R.caught === V.me;
+  return V.phase === 'last' && R.caught.includes(V.me);
 }
 
 // ---------------------------------------------------------------- events
@@ -177,6 +179,13 @@ document.addEventListener('click', (e) => {
   else if (a === 'guess' && V?.round) {
     const place = V.round.list[+b.dataset.i];
     if (place) confirmThen('guess:' + b.dataset.i, () => net.send({ type: 'guess', place }));
+  } else if (a === 'note' && V?.round) {
+    // a mark on the list, for this player only: it stays in this tab, and nothing is sent (notes.js)
+    const place = V.round.list[+b.dataset.i];
+    if (place) {
+      nextMark(state.local, V, place);
+      render();
+    }
   } else if (a === 'clock') net.send({ type: 'clock', pause: b.dataset.op === 'pause' });
   else if (a === 'calloff') confirmThen('calloff', () => net.send({ type: 'calloff' }));
   else if (a === 'endgame') confirmThen('endgame', () => net.send({ type: 'reset' }));
@@ -211,8 +220,9 @@ document.addEventListener('submit', (e) => {
 
 document.addEventListener('change', (e) => {
   const el = /** @type {HTMLInputElement} */ (e.target);
-  if (['rounds', 'minutes', 'withRoles'].includes(el.id) || el.dataset.pack) state.local.settingsChanged = true;
+  if (['rounds', 'minutes', 'withRoles', 'outsiders'].includes(el.id) || el.dataset.pack) state.local.settingsChanged = true;
   if (el.id === 'rounds') net.send({ type: 'settings', rounds: +el.value });
+  else if (el.id === 'outsiders') net.send({ type: 'settings', outsiders: +el.value });
   else if (el.id === 'minutes') net.send({ type: 'settings', minutes: +el.value });
   else if (el.id === 'withRoles') net.send({ type: 'settings', withRoles: el.value === '1' });
   else if (el.dataset.pack) {

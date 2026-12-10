@@ -8,9 +8,15 @@
 // accusing someone (every vote must be yes), the outsider by naming the place.
 // When the clock runs out, everyone votes for who they think it is.
 //
-// viewFor() keeps the round's secrets: it never tells the outsider the place,
-// never tells anyone else who the outsider is before the round's result (or the
-// moment a vote catches them), and never shows a vote before it's counted.
+// With the host's setting and 8 players or more, a round has two outsiders, who
+// don't know about each other. They're one side: they win or lose together, so
+// catching either one wins the round for the group, and a wrong guess at the place
+// by either loses it for both.
+//
+// viewFor() keeps the round's secrets: it never tells an outsider the place,
+// never tells anyone (the other outsider included) who an outsider is before the
+// round's result (or the moment a vote catches them), and never shows a vote
+// before it's counted.
 //
 // To add a new action: add a handler to ACTIONS below (return an error string to
 // refuse it), send it from the page with net.send({ type: 'yourAction', ... }),
@@ -23,11 +29,14 @@ export const MIN_SEATS = 3; // players a round needs
 export const MAX_SEATS = 10; // players in a round: anyone else watches
 export const MINUTE_CHOICES = [3, 5, 8, 10]; // the round's clock
 export const ROUND_CHOICES = [3, 5, 8, 10]; // rounds in a game
+export const OUTSIDER_CHOICES = [1, 2]; // outsiders in a round: two only with PAIR_FROM players or more
+export const PAIR_FROM = 8; // players a round needs for two outsiders: with fewer, the group would be too small to find them out
 export const VOTE_SECS = 45; // to vote on an accusation
 export const FINAL_SECS = 60; // to vote when the round's time is up
 export const LAST_SECS = 45; // for a caught outsider's last guess at the place
 // A round's points: the outsider scores more for a win than each member of the group does, and
-// whoever made an accusation that caught the outsider scores a bonus on top.
+// whoever made an accusation that caught the outsider scores a bonus on top. With two outsiders, each
+// scores for their side's win, and only someone in the group scores the bonus.
 export const POINTS = { outsider: 3, group: 1, accuser: 1 };
 export const TAKEOVER_AFTER = 20000; // ms someone must be gone before others can do without them
 export const NUDGE_AFTER = 30000; // ms the asker has before anyone can nudge them
@@ -36,7 +45,7 @@ export const PASS_AFTER = 90000; // ms the asker can hold the turn before the ho
 export const NEXT_AFTER = 10000; // ms a round's result is up before anyone who played it, not just the host, can move on
 export const MIN_LIST = 12; // the fewest places on the list: with fewer left that haven't come up tonight, all are back
 export const CHAT_MAX = 80; // messages kept
-export const LOG_MAX = 60; // questions kept for a round
+export const LOG_MAX = 150; // questions kept for a round: more than a round has time for, so its result can show them all
 export const STATE_VERSION = 1; // bump if the saved state's shape changes incompatibly
 // The phases of a round, while it's on: questions, an accusation's vote, the vote when time's up,
 // and a caught outsider's last guess.
@@ -67,7 +76,8 @@ const secs = (ms) => Math.ceil(ms / 1000);
 // ---------------------------------------------------------------- settings
 
 // withRoles: everyone but the outsider gets a role at the place as well as the place itself.
-export const defaultSettings = () => ({ packs: DEFAULT_PACKS.slice(), minutes: 8, rounds: 5, withRoles: true });
+// outsiders: 2 deals two outsiders to a round of PAIR_FROM players or more (and one to a smaller round).
+export const defaultSettings = () => ({ packs: DEFAULT_PACKS.slice(), minutes: 8, rounds: 5, withRoles: true, outsiders: 1 });
 
 /** Every place a game with these settings can pick from: [{ name, roles, pack }]. */
 export function placePool(settings) {
@@ -75,8 +85,8 @@ export function placePool(settings) {
 }
 
 /**
- * The settings `a` asks for ({ packs, minutes, rounds, withRoles }, any of them) on top of `current`:
- * the new settings, or why they can't be used.
+ * The settings `a` asks for ({ packs, minutes, rounds, withRoles, outsiders }, any of them) on top of
+ * `current`: the new settings, or why they can't be used.
  */
 export function changeSettings(current, a) {
   const next = { ...current };
@@ -98,17 +108,21 @@ export function changeSettings(current, a) {
     if (typeof a.withRoles !== 'boolean') return 'Unknown setting.';
     next.withRoles = a.withRoles;
   }
+  if (a.outsiders !== undefined) {
+    if (!OUTSIDER_CHOICES.includes(a.outsiders)) return 'Pick one outsider or two.';
+    next.outsiders = a.outsiders;
+  }
   return next;
 }
 
 /**
  * Sets up a new room with the settings its host used last time, as saved in their browser:
- * { packs, minutes, rounds, withRoles }. Anything that no longer works (a pack since removed, say)
- * stays at the default.
+ * { packs, minutes, rounds, withRoles, outsiders }. Anything that no longer works (a pack since
+ * removed, say) stays at the default.
  */
 export function useSavedSettings(S, saved) {
   if (!saved || typeof saved !== 'object') return S;
-  for (const f of ['packs', 'minutes', 'rounds', 'withRoles']) {
+  for (const f of ['packs', 'minutes', 'rounds', 'withRoles', 'outsiders']) {
     if (saved[f] === undefined) continue;
     const next = changeSettings(S.settings, { [f]: f === 'packs' && Array.isArray(saved.packs) ? saved.packs.filter((id) => typeof id === 'string' && has(PACKS, id)) : saved[f] });
     if (typeof next !== 'string') S.settings = next;
@@ -133,8 +147,11 @@ export function newGame(room, hostId) {
     settings: defaultSettings(),
     gameNo: 0, // games started in this room, so each has a number
     round: 0, // this game's round, from 1; a round the host called off doesn't count
+    dealt: 0, // rounds dealt in this room, called-off ones too, so each has a number of its own
     R: null, // the round in hand (see startRound), until the game ends
-    history: [], // this game's finished rounds: { r, place, outsider, name, end, by, target, guess, winner, left }
+    // this game's finished rounds: { r, place, outsider, name, others, caught, end, by, target, guess, winner, left }
+    // (outsider and name: the outsider the round's story is about; see endRound)
+    history: [],
     score: {}, // this game's points: id → { name, pts, asOut, outWon, catches }
     used: [], // places dealt in this room tonight, so later rounds deal others (kept from game to game)
     deadline: null, // whichever clock runs out next, for the network code (see expire)
@@ -164,9 +181,27 @@ export function normalizeState(S) {
   if (typeof S.paused !== 'boolean') S.paused = false;
   if (typeof S.recorded !== 'boolean') S.recorded = S.phase === 'over';
   if (typeof S.seq !== 'number') S.seq = 0;
+  if (typeof S.dealt !== 'number') S.dealt = 0;
   for (const p of Object.values(S.players || {})) if (typeof p.plays !== 'boolean') p.plays = true;
   for (const m of S.chat) if (!m.n) m.n = ++S.seq;
-  if (S.R && (!S.R.sameAs || typeof S.R.sameAs !== 'object')) S.R.sameAs = {};
+  // rounds from before there could be two outsiders had one, under `outsider`
+  for (const h of S.history) {
+    if (!Array.isArray(h.others)) h.others = [];
+    if (!Array.isArray(h.caught)) h.caught = [];
+  }
+  const R = S.R;
+  if (R) {
+    if (!R.sameAs || typeof R.sameAs !== 'object') R.sameAs = {};
+    if (!Array.isArray(R.outs)) R.outs = R.outsider ? [R.outsider] : [];
+    delete R.outsider;
+    if (!Array.isArray(R.caught)) R.caught = S.phase === 'last' || R.end === 'stolen' || R.end === 'cornered' ? R.outs.slice() : [];
+    if (R.lead === undefined) R.lead = R.end ? (R.outs[0] ?? null) : null;
+    if (typeof R.deal !== 'number') R.deal = S.dealt;
+    if (!R.asked || typeof R.asked !== 'object') {
+      R.asked = {};
+      for (const q of R.log || []) R.asked[q.to] = (R.asked[q.to] || 0) + 1;
+    }
+  }
   return S;
 }
 
@@ -255,8 +290,9 @@ function startGame(S, now) {
 
 /**
  * Deals a new round, numbered `number`: the players (see lineUp), a place none of tonight's rounds
- * had (while at least MIN_LIST are left that way), the outsider, and everyone else's role. A random
- * player asks first. Returns why it can't start, or null.
+ * had (while at least MIN_LIST are left that way), the outsider (two, with the setting and PAIR_FROM
+ * players or more), and everyone else's role. A random player asks first. Returns why it can't
+ * start, or null.
  */
 function startRound(S, now, number) {
   const why = cantDeal(S);
@@ -273,31 +309,40 @@ function startRound(S, now, number) {
   }
   const spot = fresh[rnd(fresh.length)];
   S.used.push(spot.name);
-  const outsider = ids[rnd(ids.length)];
+  const outs = [ids[rnd(ids.length)]];
+  if (S.settings.outsiders === 2 && ids.length >= PAIR_FROM) {
+    const rest = ids.filter((id) => id !== outs[0]);
+    outs.push(rest[rnd(rest.length)]);
+  }
   const roles = {};
   const deck = shuffled(spot.roles);
-  shuffled(ids.filter((id) => id !== outsider)).forEach((id, i) => {
+  shuffled(ids.filter((id) => !outs.includes(id))).forEach((id, i) => {
     roles[id] = S.settings.withRoles ? deck[i % deck.length] : '';
   });
   S.round = number;
+  S.dealt++;
   S.R = {
+    deal: S.dealt, // this round's number among every round dealt in the room (the page keeps a player's notes by it)
     ids, // the players in this round, in the order they came
     names: Object.fromEntries(ids.map((id) => [id, S.players[id].name])), // for the result, if someone leaves
     place: spot.name,
     list: fresh.map((p) => p.name).sort((a, b) => a.localeCompare(b)), // every place that could be in play
-    outsider,
-    roles, // everyone but the outsider: id → role ('' with roles off)
+    outs, // the outsiders: one, or two who don't know about each other
+    roles, // everyone but the outsiders: id → role ('' with roles off)
     q: { from: null, to: ids[rnd(ids.length)], at: now }, // to: who asks next; from: who just asked them, so can't be asked back
     log: [], // the round's questions: { n, from, to }
+    asked: {}, // how many questions each player has had this round: id → count (the log may have dropped early ones)
     nudge: noNudge(), // nudges for the asker: { n, by (who sent the latest), at }
     accused: {}, // who has made their accusation this round: id → true
     vote: null, // the accusation being voted on: { by, target, votes: id → true | false, at }
     accusations: [], // accusations voted on so far: { by, target, yes, no, none, passed }
     final: null, // the vote when time's up: { votes: id → id, counted }
+    caught: [], // the outsiders that vote caught, who have one last guess at the place
     end: null, // how the round ended (ENDS), and then:
+    lead: null, // the outsider its story is about: who was caught by an accusation, or named a place (see endRound)
     by: null, // who made the accusation that ended it
     target: null, // … and who it accused
-    guess: null, // the place the outsider named
+    guess: null, // the place an outsider named
     winner: null, // 'outsider' | 'group' | null (called off)
     gains: {}, // points this round: id → points
     left: 0, // ms left on the round's clock as it ended
@@ -323,11 +368,16 @@ function scoreRow(S, id) {
 
 /**
  * Ends the round: how (one of ENDS), and who scores what. `by` and `target`: who made the accusation
- * that ended it, and who it accused; `guess`: the place the outsider named.
+ * that ended it, and who it accused; `guess`: the place an outsider named; `lead`: the outsider the
+ * round's story is about (the one caught, or who named a place), if not the first.
+ * With two outsiders, they win or lose together: each scores for their side's win, and an outsider
+ * who caught the other with an accusation scores nothing for it.
  */
-function endRound(S, end, now, { by = null, target = null, guess = null } = {}) {
+function endRound(S, end, now, { by = null, target = null, guess = null, lead = null } = {}) {
   const R = S.R;
+  const isOut = (id) => R.outs.includes(id);
   R.end = end;
+  R.lead = lead ?? R.outs[0];
   R.by = by;
   R.target = target;
   R.guess = guess;
@@ -335,19 +385,25 @@ function endRound(S, end, now, { by = null, target = null, guess = null } = {}) 
   R.vote = null;
   R.winner = end === 'void' ? null : OUTSIDER_WINS.includes(end) ? 'outsider' : 'group';
   R.gains = {};
-  if (R.winner === 'outsider') R.gains[R.outsider] = POINTS.outsider;
+  const bonus = end === 'caught' && by && !isOut(by); // the accuser who caught an outsider, if they're one of the group
+  if (R.winner === 'outsider') for (const id of R.outs) R.gains[id] = POINTS.outsider;
   else if (R.winner === 'group') {
-    for (const id of R.ids) if (id !== R.outsider) R.gains[id] = POINTS.group;
-    if (end === 'caught' && by) R.gains[by] += POINTS.accuser;
+    for (const id of R.ids) if (!isOut(id)) R.gains[id] = POINTS.group;
+    if (bonus) R.gains[by] += POINTS.accuser;
   }
   if (end !== 'void') {
     for (const id of R.ids) scoreRow(S, id).pts += R.gains[id] || 0;
-    const out = scoreRow(S, R.outsider);
-    out.asOut++;
-    if (R.winner === 'outsider') out.outWon++;
-    if (end === 'caught' && by) scoreRow(S, by).catches++;
+    for (const id of R.outs) {
+      const out = scoreRow(S, id);
+      out.asOut++;
+      if (R.winner === 'outsider') out.outWon++;
+    }
+    if (bonus) scoreRow(S, by).catches++;
     // a round called off isn't one of the game's rounds: the next takes its number
-    S.history.push({ r: S.round, place: R.place, outsider: R.outsider, name: nameOf(S, R.outsider), end, by, target, guess, winner: R.winner, left: R.left });
+    S.history.push({
+      r: S.round, place: R.place, outsider: R.lead, name: nameOf(S, R.lead), others: R.outs.filter((id) => id !== R.lead), caught: R.caught.slice(),
+      end, by, target, guess, winner: R.winner, left: R.left,
+    });
   }
   Object.assign(S, { phase: 'reveal', ends: null, left: null, voteEnds: null, paused: false, revealAt: now });
   setDeadline(S);
@@ -394,15 +450,18 @@ function countAccusation(S, now) {
   R.accusations.push({ by: V.by, target: V.target, yes, no, none, passed });
   R.vote = null;
   S.voteEnds = null;
-  if (passed) return endRound(S, V.target === R.outsider ? 'caught' : 'framed', now, { by: V.by, target: V.target });
+  // catching either of two outsiders is enough: they're one side
+  const caught = R.outs.includes(V.target);
+  if (passed) return endRound(S, caught ? 'caught' : 'framed', now, { by: V.by, target: V.target, lead: caught ? V.target : null });
   S.phase = 'play';
   runClock(S, now);
   setDeadline(S);
 }
 
 /**
- * Counts the vote when time's up. If the outsider alone has the most votes, they're caught, but get one
- * last guess at the place; anything else (a tie at the top, someone else on top, no votes) and they win.
+ * Counts the vote when time's up. If everyone with the most votes is an outsider (the outsider alone;
+ * with two, either one alone or both tied), they're caught, but get one last guess at the place.
+ * Anything else (anyone else on top, even in a tie, or no votes) and the outsiders win.
  */
 function countFinal(S, now) {
   const R = S.R;
@@ -412,10 +471,12 @@ function countFinal(S, now) {
     if (t) n[t] = (n[t] || 0) + 1;
   }
   const top = Math.max(0, ...Object.values(n));
-  const leaders = Object.keys(n).filter((t) => n[t] === top);
+  const leaders = R.ids.filter((t) => n[t] === top);
   R.final.counted = true;
-  if (top > 0 && leaders.length === 1 && leaders[0] === R.outsider) {
-    if (away(S, R.outsider, now)) return endRound(S, 'cornered', now); // nobody to make the last guess
+  if (top > 0 && leaders.every((t) => R.outs.includes(t))) {
+    R.caught = leaders;
+    // nobody left to make the last guess
+    if (leaders.every((t) => away(S, t, now))) return endRound(S, 'cornered', now, { lead: leaders[0] });
     S.phase = 'last';
     S.voteEnds = now + LAST_SECS * 1000;
     S.deadline = lastLook(S, now);
@@ -424,15 +485,21 @@ function countFinal(S, now) {
   endRound(S, 'escaped', now);
 }
 
+/** Whether every outsider the vote caught has gone (see away), so none of them can make the last guess. */
+const allCaughtAway = (S, now) => S.R.caught.every((id) => away(S, id, now));
+
 /**
  * During a caught outsider's last guess, when the host looks again: when their time runs out, or once
- * they've been gone TAKEOVER_AFTER (then the group wins, rather than everyone waiting out the clock).
- * Nothing tells the rules when someone drops out, so while the outsider is here it looks again every
- * TAKEOVER_AFTER, which still ends it on time if they go in between.
+ * they've been gone TAKEOVER_AFTER (then the group wins, rather than everyone waiting out the clock);
+ * with two caught, once both have. Nothing tells the rules when someone drops out, so while one of
+ * them is here it looks again every TAKEOVER_AFTER, which still ends it on time if they go in between.
  */
 function lastLook(S, now) {
-  const p = S.players[S.R.outsider];
-  const gone = p && !p.online ? (p.offlineAt ?? 0) + TAKEOVER_AFTER : now + TAKEOVER_AFTER;
+  let gone = now;
+  for (const id of S.R.caught) {
+    const p = S.players[id];
+    gone = Math.max(gone, p && !p.online ? (p.offlineAt ?? 0) + TAKEOVER_AFTER : now + TAKEOVER_AFTER);
+  }
   return Math.min(S.voteEnds, gone);
 }
 
@@ -447,11 +514,11 @@ export function expire(S, now = Date.now()) {
   else if (S.phase === 'accuse') countAccusation(S, now);
   else if (S.phase === 'final') countFinal(S, now);
   else if (S.phase === 'last') {
-    if (now < S.voteEnds && !away(S, S.R.outsider, now)) {
+    if (now < S.voteEnds && !allCaughtAway(S, now)) {
       S.deadline = lastLook(S, now); // still here, or only just gone: look again later
       return false;
     }
-    endRound(S, 'cornered', now);
+    endRound(S, 'cornered', now, { lead: S.R.caught[0] });
   } else S.deadline = null;
   return true;
 }
@@ -594,6 +661,7 @@ const ACTIONS = {
     if (!askable(S, id).includes(target)) return `${nameOf(S, target)} just asked you. Ask someone else.`;
     R.log.push({ n: ++S.seq, from: id, to: target });
     if (R.log.length > LOG_MAX) R.log.splice(0, R.log.length - LOG_MAX);
+    R.asked[target] = (has(R.asked, target) ? R.asked[target] : 0) + 1;
     R.q = { from: id, to: target, at: now };
     R.nudge = noNudge();
   },
@@ -653,7 +721,7 @@ const ACTIONS = {
   vote(S, a, { id, R, phase, inRound, now }) {
     if (phase !== 'accuse') return 'There’s no vote on.';
     if (!inRound) return 'Only players in this round vote.';
-    if (id === R.vote.target) return 'Everyone else votes on whether you’re the outsider.';
+    if (id === R.vote.target) return `Everyone else votes on whether you’re ${R.outs.length > 1 ? 'an' : 'the'} outsider.`;
     if (id === R.vote.by) return 'You made the accusation, so your vote is yes.';
     if (typeof a.yes !== 'boolean') return 'Vote yes or no.';
     R.vote.votes[id] = a.yes;
@@ -670,16 +738,19 @@ const ACTIONS = {
     if (allIn(S, R.ids, R.final.votes, now)) countFinal(S, now);
   },
 
-  // The outsider names the place: { place }, one from the list. Any time outside a vote, and once caught.
+  // An outsider names the place: { place }, one from the list. Any time outside a vote; and once time's
+  // up, an outsider the vote caught (with two caught, the first guess counts). With two outsiders, a
+  // right guess wins the round for both, and a wrong one loses it for both.
   guess(S, a, { id, R, phase, now }) {
     if (phase === 'accuse' || phase === 'final') return 'Wait until the vote is over.';
     if (phase !== 'play' && phase !== 'last') return 'There’s no place to name right now.';
-    if (id !== R.outsider) return 'Only the outsider names the place.';
+    if (phase === 'last' && !R.caught.includes(id)) return `Only ${R.caught.map((x) => nameOf(S, x)).join(' or ')} can name the place now.`;
+    if (!R.outs.includes(id)) return R.outs.length > 1 ? 'Only an outsider names the place.' : 'Only the outsider names the place.';
     const place = typeof a.place === 'string' ? a.place : '';
     if (!R.list.includes(place)) return 'Pick one of the places on the list.';
     const right = place === R.place;
     const end = phase === 'last' ? (right ? 'stolen' : 'cornered') : right ? 'named' : 'wrong';
-    endRound(S, end, now, { guess: place });
+    endRound(S, end, now, { guess: place, lead: id });
   },
 
   // The host stops or starts the round's clock: { pause: true | false }.
@@ -797,9 +868,10 @@ export function viewFor(S, id, now = Date.now()) {
     players[pid] = { name: q.name, mark: q.mark || '', online: q.online, plays: !!q.plays };
   }
 
-  // Your card: the place and your role, or that you're the outsider. Only for players in the round, while it's on.
+  // Your card: the place and your role, or that you're an outsider (never who the other one is). Only
+  // for players in the round, while it's on.
   const card = live && mine
-    ? id === R.outsider ? { outside: true, place: null, role: null } : { outside: false, place: R.place, role: R.roles[id] || null }
+    ? R.outs.includes(id) ? { outside: true, place: null, role: null } : { outside: false, place: R.place, role: R.roles[id] || null }
     : null;
 
   let round = null;
@@ -807,12 +879,16 @@ export function viewFor(S, id, now = Date.now()) {
     const V = ph === 'accuse' ? R.vote : null;
     const F = R.final;
     round = {
+      deal: R.deal,
       ids: R.ids,
-      who: R.ids.map((pid) => ({ id: pid, name: nameOf(S, pid) })),
+      // with how many questions each has had this round, which everyone has seen asked
+      who: R.ids.map((pid) => ({ id: pid, name: nameOf(S, pid), asked: has(R.asked, pid) ? R.asked[pid] : 0 })),
+      outsiders: R.outs.length, // how many, not who: everyone knows the setting and how many play
       list: R.list,
       asker: ph === 'play' ? R.q.to : null,
       from: ph === 'play' ? R.q.from : null,
-      log: R.log.slice(-12),
+      // the latest questions, and once the round is over, all of them, for its result
+      log: ph === 'reveal' ? R.log : R.log.slice(-12),
       nudges: ph === 'play' ? R.nudge.n : 0,
       nudgeBy: ph === 'play' ? R.nudge.by : null,
       nudgeIn: ph === 'play' && S.players[R.q.to]?.online ? nudgeWait(S, now) : null,
@@ -827,12 +903,16 @@ export function viewFor(S, id, now = Date.now()) {
       voted: ph === 'final' ? Object.keys(F.votes) : null,
       myPick: ph === 'final' && has(F.votes, id) ? F.votes[id] : null,
       suspects: F?.counted ? R.ids.filter((pid) => has(F.votes, pid)).map((pid) => ({ from: pid, to: F.votes[pid] })) : null,
-      caught: ph === 'last' ? R.outsider : null, // the vote caught the outsider, who now has a last guess
+      // the outsiders the vote caught, who now have a last guess; with two outsiders and one caught,
+      // the other stays hidden until the result
+      caught: ph === 'last' ? R.caught : null,
       result: ph === 'reveal'
         ? {
           place: R.place,
-          outsider: R.outsider,
-          cards: R.ids.filter((pid) => pid !== R.outsider).map((pid) => ({ id: pid, role: R.roles[pid] || '' })),
+          outsider: R.lead, // the outsider the round's story is about
+          others: R.outs.filter((pid) => pid !== R.lead), // … and the other, with two
+          caught: R.caught,
+          cards: R.ids.filter((pid) => !R.outs.includes(pid)).map((pid) => ({ id: pid, role: R.roles[pid] || '' })),
           end: R.end,
           by: R.by,
           target: R.target,
@@ -855,7 +935,10 @@ export function viewFor(S, id, now = Date.now()) {
     roundNo: S.round,
     rounds: S.settings.rounds,
     gameNo: S.gameNo,
-    settings: { packs: S.settings.packs, minutes: S.settings.minutes, rounds: S.settings.rounds, withRoles: S.settings.withRoles, listSize: placePool(S.settings).length },
+    settings: {
+      packs: S.settings.packs, minutes: S.settings.minutes, rounds: S.settings.rounds, withRoles: S.settings.withRoles, outsiders: S.settings.outsiders,
+      listSize: placePool(S.settings).length,
+    },
     players,
     upNext: lineUp(S), // who'd play if a round started now
     // ms left on whichever clock runs out next: the round's, or a vote's (or the last guess's, whose
